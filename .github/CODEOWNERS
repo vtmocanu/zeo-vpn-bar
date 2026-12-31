@@ -26,6 +26,11 @@
 /Sources/EngineRunnerProtocol/ @vtmocanu
 /Sources/OpenConnectRunner/ @vtmocanu
 /Sources/COpenConnect/ @vtmocanu
+/Packages/OpenVPNRunner/ @vtmocanu
+/Sources/OpenVPNChannel/ @vtmocanu
+/Sources/OpenVPNEngine/ @vtmocanu
+/Sources/OpenVPNImport/ @vtmocanu
+/Sources/OpenVPNRecordCoding/ @vtmocanu
 /ThirdParty/ @vtmocanu
 
 # Signing, entitlements, bundle layout and build settings

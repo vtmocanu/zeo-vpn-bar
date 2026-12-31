@@ -73,7 +73,7 @@ Product UX and resilience may begin once networking plus at least one production
 
 ### 3. OpenVPN engine
 
-- **Status:** Draft PRD; implementation not started
+- **Status:** In progress. The engine is only in test builds made for it; no real VPN server has been tried
 - **Issue:** [#125](https://github.com/vtmocanu/zeo-vpn-bar/issues/125)
 - **PRD:** [prds/125-openvpn-engine.md](../prds/125-openvpn-engine.md)
 - **Dependencies:** Foundation M2 profile, M3 credential, M4 helper transport, M5 leases, and M6 runtime interfaces; networking contract before pushed network metadata integration
@@ -81,7 +81,7 @@ Product UX and resilience may begin once networking plus at least one production
   - Import and validation of `.ovpn` profiles
   - Safe ownership of embedded and referenced certificates, keys, and PKCS#12 identities
   - Username/password and private-key passphrase mapping to Keychain purposes
-  - OpenVPN management interface for credentials, state, and clean shutdown
+  - A private channel from the app to the runner for settings and credentials, and a clean shutdown
   - Prevention of unsafe script hooks and arbitrary path execution
   - Route suppression so the application remains the owner of declared split routes
   - Concurrent profiles and isolated runtime directories

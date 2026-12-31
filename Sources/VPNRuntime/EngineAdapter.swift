@@ -50,6 +50,12 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     case serverTooOld
     /// The server insists on a compression that is not allowed.
     case serverCompression
+    /// The server answered, but no connection came about, and no other reason
+    /// is known.
+    case handshakeFailed
+    /// The server said that it ends the connection, or a time without use that
+    /// was agreed with it is over.
+    case serverEnded
     /// The helper could not apply or keep the route plan; the report's
     /// failure token says why.
     case networkApplyFailed

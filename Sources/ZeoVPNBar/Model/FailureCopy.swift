@@ -94,7 +94,7 @@ struct FailureCopy: Equatable, Sendable {
         case .invalidMetadata:
             self.init("The network settings for this connection could not be used.", "If this keeps happening, ask your VPN administrator.")
         case .ipChangedOnReconnect:
-            self.init("The tunnel's address changed when the engine reconnected.", Self.tryAgain)
+            self.init("The VPN's address or other network settings changed when it reconnected.", Self.tryAgain)
         case .sessionRejected:
             self.init("The gateway rejected the VPN session.", "Try again to start a new sign-in.")
         case .invalidAuthResult:
@@ -136,6 +136,16 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The server is too old for a safe connection.", "Ask your VPN administrator to update the server.")
         case .serverCompression:
             self.init("The server demands compression that this profile does not allow.", "Ask your VPN administrator for a new file.")
+        case .handshakeFailed:
+            self.init(
+                "The server answered, but no connection came about.",
+                "Try again. If it happens again, ask your VPN administrator."
+            )
+        case .serverEnded:
+            self.init(
+                "The server ended the connection, or it was unused for too long.",
+                "Try again. If it happens again, ask your VPN administrator."
+            )
         case .networkApplyFailed:
             // Also when a route went missing or could not be checked later.
             self.init("The VPN stopped because its network setup failed, changed, or could no longer be verified.", Self.tryAgain)

@@ -113,7 +113,7 @@ struct ProfileDetailView: View {
             Button("Delete Profile", role: .destructive) { Task { await model.deleteProfile(profile.id) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Any connection is stopped, then its saved credentials, client certificate copy and helper lease are cleaned up. If a cleanup step fails, the profile stays under Pending deletion until it finishes. The profile's checks are deleted too. This cannot be undone.")
+            Text(verbatim: UIText.deletion(profile.backend))
         }
     }
 

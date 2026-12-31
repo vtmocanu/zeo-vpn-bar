@@ -63,7 +63,7 @@ In the window you can:
 - Open Helper, under This Mac in the sidebar, to see the privileged helper's state and its next step, and to install, remove, resume or recover it, once a build includes the live helper lane. The page refreshes when you return to the app and on Check Again. The sidebar item shows the state in short, with a mark after a failed action. A profile's page shows one line with Open Helper only while the helper prevents connecting.
 - Restore damaged profile storage from a valid backup, and restore or discard damaged cleanup records. Each problem has its own block with its actions, or the reason why a restore is not offered. You can also remove a retained copy of a restored file; removing that copy only works in the same session, not after a relaunch.
 
-In an unsigned build the embedded helper exits at once. Such a build reports "not included in this build", offers no helper actions and never shows Connect for an OpenConnect profile, because that engine needs the helper. An OpenVPN profile cannot connect in any build: it has no engine yet. Launching a second instance of the app is not prevented.
+In an unsigned build the embedded helper exits at once. Such a build reports "not included in this build", offers no helper actions and never shows Connect for an OpenConnect profile, because that engine needs the helper. An OpenVPN profile can connect only in a test build that has the OpenVPN engine. Launching a second instance of the app is not prevented.
 
 In a build with a usable helper, Connect offers a secure prompt for any missing
 login password or certificate passphrase. When both are
@@ -101,6 +101,8 @@ an unsigned app does not provide the helper needed to reach them.
 
 ### OpenVPN files
 
+For a guide from the file to the connection, see [OpenVPN: import a file and connect](openvpn.md). This part has the details.
+
 Only a build that defines `ZEOVPN_OPENVPN` has this import, and no normal build does yet. It saves an OpenVPN file as a profile. **In a build that has only the import, such a profile cannot connect**: the engine is not part of the app, and the profile says "OpenVPN engine not installed". For a build with the engine, see [Connecting with OpenVPN](#connecting-with-openvpn).
 
 Choose "Import OpenVPN File…" below the profile list, or "OpenVPN file" on the setup page. In such a build the editor of a new profile no longer offers OpenVPN, because an OpenVPN profile comes only from a file. If the file names other files, such as a certificate or a key, the window asks for each of them; the app opens none by itself. A PKCS#12 file (`pkcs12`) also needs its passphrase. If the OpenVPN file has no `ca`, the other certificates in the PKCS#12 file decide which server is accepted, and the window names them.
@@ -121,7 +123,7 @@ The profile's page and its editor show the servers. As long as the import can be
 
 ### Connecting with OpenVPN
 
-This part is a draft. It describes a build that defines `ZEOVPN_OPENVPN` and contains the OpenVPN engine. No released version does.
+This part describes a test build that contains the OpenVPN engine. No released version does.
 
 **What the VPN asks for** comes from the imported file, and Zeo asks for all of it before it connects:
 
@@ -235,7 +237,7 @@ Deleting a VPN deletes its checks. Restoring the profiles from a backup removes 
 The VPN engine recovers a brief drop by itself, with or without this option. When it cannot, the connection ends. With "Start a new connection automatically if this one ends" turned on, the app then starts a new one. The option is on the General tab of the profile editor, is off by default, and takes effect when you save, also for a connection that is already up.
 
 - Only an established connection starts a sequence. A first Connect that fails is not retried.
-- The app retries when the gateway cannot be reached, the route to it is unusable, the VPN stopped passing data, or the tunnel's address changed when the engine reconnected. It does not retry after any other failure, such as a rejected password, a server key mismatch, VPN routes that were lost or could not be applied, a session the gateway ended, a timeout or an engine error.
+- The app retries when the gateway cannot be reached, the connection to an OpenVPN server is lost, the route to it is unusable, the VPN stopped passing data, or the VPN's address or other network settings changed when it reconnected. It does not retry after any other failure, such as a rejected password, a server key mismatch, VPN routes that were lost or could not be applied, a session the gateway ended, a timeout or an engine error.
 - There are up to 5 tries, after 2, 5, 15, 30 and 60 seconds. The count starts again only after a connection has stayed up for 10 minutes. If the app finds at the end of a pause that the Mac slept during it, a full pause follows.
 - A profile gets at most 10 automatic tries in an hour, and at most 2 that may have signed in. Each of those can send a request to your phone.
 - The profile's row shows "Reconnecting, try 1 of 5" with Cancel, and its page also counts down to the next try. Connect on the page replaces a waiting retry; a try that is already under way is cancelled first, with Cancel.

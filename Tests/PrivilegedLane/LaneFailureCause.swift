@@ -49,6 +49,8 @@ enum LaneFailureCause {
         case .noCommonCipher: "noCommonCipher"
         case .serverTooOld: "serverTooOld"
         case .serverCompression: "serverCompression"
+        case .handshakeFailed: "handshakeFailed"
+        case .serverEnded: "serverEnded"
         case .networkApplyFailed: "networkApplyFailed"
         case .routeSliceBusy: "routeSliceBusy"
         }
@@ -66,6 +68,7 @@ enum LaneFailureCause {
         "engineCrashed", "engineExited", "helperStopped", "invalidMetadata", "ipChangedOnReconnect",
         "sessionRejected", "invalidAuthResult", "importUnusable", "keychainLocked", "keyPassphrase", "helperTooOld",
         "serverCertificate", "clientCertificate", "serverNotAnswering", "serverLost", "noCommonCipher", "serverTooOld", "serverCompression",
+        "handshakeFailed", "serverEnded",
     ]
 
     static func body(_ cause: RuntimeFailureCause) -> Data { Data((prefix + name(cause)).utf8) }

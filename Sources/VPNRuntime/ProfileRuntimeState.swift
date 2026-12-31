@@ -67,6 +67,8 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case noCommonCipher
     case serverTooOld
     case serverCompression
+    case handshakeFailed
+    case serverEnded
     case networkApplyFailed
     /// The helper refused the engine start: another routed engine is active.
     case routeSliceBusy
@@ -103,6 +105,8 @@ public enum RuntimeFailureCause: Equatable, Sendable {
         case .noCommonCipher: self = .noCommonCipher
         case .serverTooOld: self = .serverTooOld
         case .serverCompression: self = .serverCompression
+        case .handshakeFailed: self = .handshakeFailed
+        case .serverEnded: self = .serverEnded
         case .networkApplyFailed: self = .networkApplyFailed
         case .routeSliceBusy: self = .routeSliceBusy
         }

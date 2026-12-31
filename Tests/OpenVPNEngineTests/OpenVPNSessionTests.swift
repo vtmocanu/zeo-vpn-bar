@@ -33,6 +33,8 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     private var _approvals: [DNSProposalDigest] = []
     private var holdsNextStatus = false
     private var heldStatus: CheckedContinuation<Void, Never>?
+    private var holdsStop = false
+    private var heldStop: CheckedContinuation<Void, Never>?
 
     var starts: [Start] { lock.withLock { _starts } }
     var stops: Int { lock.withLock { _stops } }
@@ -50,6 +52,18 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
             holdsNextStatus = false
             defer { heldStatus = nil }
             return heldStatus
+        }
+        held?.resume()
+    }
+
+    /// The next stop gets its answer only when it is let go.
+    var isHoldingStop: Bool { lock.withLock { heldStop != nil } }
+    func holdNextStop() { lock.withLock { holdsStop = true } }
+    func releaseStop() {
+        let held = lock.withLock {
+            holdsStop = false
+            defer { heldStop = nil }
+            return heldStop
         }
         held?.resume()
     }
@@ -86,12 +100,18 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     }
 
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
-        let (status, isHeld) = lock.withLock {
-            defer { holdsNextStatus = false }
-            return (_stops > 0 ? Self.status(.exited) : _status ?? Self.status(.starting), holdsNextStatus)
+        var status: EngineStatusResult?
+        // One step under the lock: a release in between would find nothing.
+        await withCheckedContinuation { (question: CheckedContinuation<Void, Never>) in
+            let isHeld = lock.withLock {
+                status = _stops > 0 ? Self.status(.exited) : _status ?? Self.status(.starting)
+                defer { holdsNextStatus = false }
+                if holdsNextStatus { heldStatus = question }
+                return holdsNextStatus
+            }
+            if !isHeld { question.resume() }
         }
-        if isHeld { await withCheckedContinuation { held in lock.withLock { heldStatus = held } } }
-        return .success(status)
+        return .success(status!)
     }
 
     func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult> {
@@ -101,7 +121,15 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     }
 
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult> {
-        lock.withLock { _stops += 1 }
+        await withCheckedContinuation { (question: CheckedContinuation<Void, Never>) in
+            let isHeld = lock.withLock {
+                defer { holdsStop = false }
+                _stops += 1
+                if holdsStop { heldStop = question }
+                return holdsStop
+            }
+            if !isHeld { question.resume() }
+        }
         return .success(try! EngineStopResult(engineState: .stopping))
     }
 
@@ -581,6 +609,9 @@ struct OpenVPNSessionTests {
         (.gatewayUnreachable, .noAnswer, .serverNotAnswering), (.gatewayUnreachable, .unreachable, .gatewayUnreachable),
         (.sessionRejected, .clientCertificate, .clientCertificate), (.engineExited, .noCommonCipher, .noCommonCipher),
         (.engineExited, .serverTooOld, .serverTooOld), (.engineExited, .serverCompression, .serverCompression),
+        (.engineExited, .handshake, .handshakeFailed), (.engineExited, .endedByServer, .serverEnded),
+        (.engineExited, .invalidConfiguration, .importUnusable), (.engineExited, .other, .engineExited),
+        (.helperStopped, .endedByServer, .helperStopped), (.engineCrashed, .handshake, .engineCrashed),
         // A note never changes the helper's reason into another one.
         (.helperStopped, .noCommonCipher, .helperStopped), (.engineCrashed, .noAnswer, .engineCrashed),
     ] as [(EngineExitReason, OpenVPNNote, EngineFailureReason)])
@@ -589,6 +620,34 @@ struct OpenVPNSessionTests {
         let status = try EngineStatusResult(
             engineState: .exited, interfaceName: nil, metadata: nil, exitReason: exit, diagnostics: [line])
         #expect(OpenVPNSession.reason(status) == expected)
+    }
+
+    /// The server may end the connection while the user does.
+    @Test func aStopByTheUserIsNotCalledAnEndByTheServer() async throws {
+        let world = try await World()
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        await started
+        world.helper.say(TestHelper.status(.up, metadata: try metadata()))
+        #expect(await eventually { world.heard.kinds.count == 3 })
+        // The app has asked, and the answer that names the server is on its
+        // way when the user stops.
+        world.helper.holdNextStatus()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        world.helper.say(TestHelper.status(.exited, reason: .engineExited, note: .endedByServer, cleanupComplete: true))
+        world.helper.holdTheOneAfter()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        // The stop waits too, so the attempt can still say something.
+        world.helper.holdNextStop()
+        async let stopped: Void = world.session.stop()
+        #expect(await eventually { world.helper.isHoldingStop })
+        world.helper.releaseStatus()
+        await world.session.untilPollingEnded()
+        world.helper.releaseStop()
+        await stopped
+        await world.finish()
+        #expect(world.heard.kinds.count == 3)
     }
 
     /// Everything that was asked for reaches the runner, and nothing of it the

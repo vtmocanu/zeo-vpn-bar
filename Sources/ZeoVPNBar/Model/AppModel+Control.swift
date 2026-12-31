@@ -353,6 +353,8 @@ extension AppModel {
         case .noCommonCipher: return "noCommonCipher"
         case .serverTooOld: return "serverTooOld"
         case .serverCompression: return "serverCompression"
+        case .handshakeFailed: return "handshakeFailed"
+        case .serverEnded: return "serverEnded"
         case .networkApplyFailed: return "networkApplyFailed"
         case .routeSliceBusy: return "routeSliceBusy"
         }

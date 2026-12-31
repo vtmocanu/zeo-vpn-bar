@@ -452,6 +452,9 @@ actor OpenVPNSession: EngineSession {
 
     // MARK: Follow
 
+    /// For tests: returns once the helper's last answer was dealt with.
+    func untilPollingEnded() async { await polling?.value }
+
     private func poll() async {
         var last: EngineStatusResult?
         var wasUp = false
@@ -542,6 +545,9 @@ actor OpenVPNSession: EngineSession {
         case (.engineExited, .noCommonCipher?): .noCommonCipher
         case (.engineExited, .serverTooOld?): .serverTooOld
         case (.engineExited, .serverCompression?): .serverCompression
+        case (.engineExited, .handshake?): .handshakeFailed
+        case (.engineExited, .endedByServer?): .serverEnded
+        case (.engineExited, .invalidConfiguration?): .importUnusable
         default: EngineFailureReason(status.exitReason)
         }
     }

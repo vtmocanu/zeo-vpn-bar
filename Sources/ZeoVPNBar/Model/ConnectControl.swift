@@ -225,7 +225,7 @@ enum RuntimeText {
         case .engineExited: return "the engine exited"
         case .helperStopped: return "the helper stopped the engine"
         case .invalidMetadata: return "the gateway sent invalid network settings"
-        case .ipChangedOnReconnect: return "the tunnel address changed on reconnect"
+        case .ipChangedOnReconnect: return "the VPN's network settings changed on reconnect"
         case .sessionRejected: return "the gateway ended the session; sign in again"
         case .invalidAuthResult: return "the sign-in result could not be used"
         case .importUnusable: return "the imported settings or keys could not be used"
@@ -239,6 +239,8 @@ enum RuntimeText {
         case .noCommonCipher: return "the server and this profile have no common encryption"
         case .serverTooOld: return "the server is too old"
         case .serverCompression: return "the server demands compression that this profile does not allow"
+        case .handshakeFailed: return "the server answered, but no connection came about"
+        case .serverEnded: return "the server ended the connection, or it was unused for too long"
         case .networkApplyFailed: return "the route plan failed"
         case .routeSliceBusy: return "Disconnect incompatible connections or let helper recovery finish, then try again."
         }

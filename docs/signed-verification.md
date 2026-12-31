@@ -103,7 +103,8 @@ done
 
 Expected: OpenConnect profiles show their disconnected state with no Connect
 action; their details explain incomplete settings or the unavailable helper.
-OpenVPN profiles show the engine-not-installed state. `verify-app-bundle.sh`
+OpenVPN profiles show the engine-not-installed state in every build without
+the OpenVPN engine. `verify-app-bundle.sh`
 passes, and the slice loop prints nothing: `SystemKeychainBackend` is present
 and `InProcessTransport` absent from both architecture slices. The installed
 OpenConnect adapter does not turn a Development or Release build into a live

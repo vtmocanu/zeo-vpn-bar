@@ -13,6 +13,7 @@ private let ineligible: [RuntimeFailureCause] = [
     .runnerUntrusted, .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed,
     .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
     .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression,
+    .handshakeFailed, .serverEnded,
 ]
 
 private func report(
@@ -38,6 +39,13 @@ func anEstablishedConnectionThatEndsWithAnEligibleCauseIsRetried(cause: RuntimeF
 func aRouteFailureOrAnIncompatibleConnectionStops(cause: RuntimeFailureCause) {
     #expect(decide(report(cause)) == .stop(.causeNotEligible(cause)))
     #expect(decide(report(cause, connectedFor: nil), triesUsed: 1) == .stop(.causeNotEligible(cause)))
+}
+
+/// The server may have ended it on purpose, and both may need a person.
+@Test(arguments: [RuntimeFailureCause.serverEnded, .handshakeFailed])
+func anEndByTheServerIsNotFollowedByAnAutomaticTry(cause: RuntimeFailureCause) {
+    #expect(!ReconnectPolicy.isEligible(cause))
+    #expect(decide(report(cause)) == .stop(.causeNotEligible(cause)))
 }
 
 @Test(arguments: ineligible)
