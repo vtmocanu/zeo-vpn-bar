@@ -84,7 +84,9 @@ struct BoundCheckPacket: Hashable {
         let udp = start + header
         guard bytes[start + 9] == 17, bytes.count >= udp + 8, bytes[udp + 2] == 0, bytes[udp + 3] == 53 else { return false }
         let length = Int(bytes[udp + 4]) << 8 | Int(bytes[udp + 5])
-        guard length > 8, bytes.count >= udp + length,
+        // One whole IPv4 packet that holds just this datagram, and no fragment.
+        guard length > 8, bytes.count >= udp + length, Int(bytes[start + 2]) << 8 | Int(bytes[start + 3]) == header + length,
+              bytes[start + 6] & 0x3F == 0, bytes[start + 7] == 0,
               let asked = try? NetworkSpikeDNS.question(Data(bytes[(udp + 8)..<(udp + length)])) else { return false }
         return asked.type == 1 && asked.labels.joined(separator: ".") == FixtureCheckQuestion.name
     }
@@ -265,15 +267,20 @@ struct BoundCheckPlan {
               counts(seen(frames + [frames[0]], .tunnel(1)), to: inside, in: 1)[.query] == 2 else { throw GuardFailure.executableUnsafe }
         // The question that the gateway answers has the receipt before the known label.
         let server: [UInt8] = [198, 51, 100, 20]
-        /// A whole query: `ip` leaves the UDP length and checksum to its body.
+        /// A whole query: `ip` leaves the IPv4 length, and the UDP length and checksum, to its caller.
         func wholeQuery(_ name: String, type: UInt8 = 1, port: UInt16 = 53) -> [UInt8] {
             let dns: [UInt8] = [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0] + name.split(separator: ".").flatMap { label(String($0)) } + [0, 0, type, 0, 1]
-            return ip(17, server, port: port, [0, UInt8(8 + dns.count), 0, 0] + dns)
+            var bytes = ip(17, server, port: port, [0, UInt8(8 + dns.count), 0, 0] + dns)
+            bytes[3] = UInt8(bytes.count)
+            return bytes
         }
         let asked = wholeQuery(FixtureCheckQuestion.name)
+        func changed(_ index: Int, _ value: UInt8) -> [UInt8] { var bytes = asked; bytes[index] = value; return bytes }
         let notAnswered = [wholeQuery("n0053005300530054." + FixtureCheckQuestion.domain), wholeQuery(FixtureCheckQuestion.domain),
-                           wholeQuery(FixtureCheckQuestion.name, type: 28), wholeQuery(FixtureCheckQuestion.name, port: 4053), Array(asked.dropLast())]
+                           wholeQuery(FixtureCheckQuestion.name, type: 28), wholeQuery(FixtureCheckQuestion.name, port: 4053), Array(asked.dropLast()),
+                           changed(3, 0), changed(3, asked[3] - 1), changed(3, asked[3] + 1), changed(6, 0x20), changed(7, 1)]
         guard read(asked, .raw) == .packet(.init(kind: .query, destination: server, meantFor: server, isAnswered: true)),
+              read(changed(6, 0x40), .raw) == read(asked, .raw),
               notAnswered.allSatisfy({ read($0, .raw) == packet(.query, server, meantFor: server) }),
               server.map(String.init).joined(separator: ".") == FixtureCheckQuestion.server,
               BoundCheckNames.label(BoundCheckNames.query, FixtureCheckQuestion.server) + ".example.test" == FixtureCheckQuestion.domain,
