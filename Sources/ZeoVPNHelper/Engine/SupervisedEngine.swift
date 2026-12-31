@@ -1,4 +1,5 @@
 import EngineRunnerProtocol
+import FixtureDNSRecord
 import Foundation
 import PrivilegedIPC
 import VPNCore

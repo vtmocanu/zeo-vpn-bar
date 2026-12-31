@@ -408,7 +408,9 @@ struct DNSDriverTests {
         let rig = try Rig(grant: grant)
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsConfigured })
-        rig.decision.set(try decided(.approved([#require(DNSApproval.Yes(entry, gateways: #require(ProfileGateways(endpoints: [entry.endpoint], keys: [entry.serverPin])), approvedAt: wallNow))])))
+        let gateways = try #require(ProfileGateways(endpoints: [entry.endpoint], keys: [entry.serverPin]))
+        let yes = try #require(DNSApproval.Yes(entry, gateways: gateways, approvedAt: wallNow))
+        rig.decision.set(try decided(.approved([yes])))
         rig.driver.control.approvalChanged()
         #expect(rig.await { rig.driver.authorization.expiresAt == nil })
         // Past the grant's end nothing goes, and the driver does not spin.
