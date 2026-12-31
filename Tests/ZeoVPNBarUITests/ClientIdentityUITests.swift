@@ -308,7 +308,7 @@ struct ClientIdentityUITests {
         #expect(FileManager.default.fileExists(atPath: h.rig.paths.identityFile(replacement).path))
     }
 
-    @Test("a connect suspended before its runtime state exists still prevents releasing its certificate")
+    @Test("a connect suspended before its runtime state exists still prevents releasing its certificate", .offCooperativePool)
     func startInFlightRefusal() async throws {
         let identity = ClientIdentityID()
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
@@ -325,7 +325,7 @@ struct ClientIdentityUITests {
         try M8IdentityFixture.data.write(to: paths.identityFile(identity))
         adapter.arm()
         defer { adapter.gate.open() }
-        let starting = Task { await model.connect(profile.id) }
+        async let starting: Void = model.connect(profile.id)
         #expect(await eventually { adapter.gate.arrived })
         #expect(model.connectionStarts[profile.id] == 1)
         #expect(model.runtimeStates[profile.id]?.attemptID == nil)
@@ -335,12 +335,12 @@ struct ClientIdentityUITests {
         #expect(editor.formMessage == .certificateNeedsIdle)
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(identity).path))
         adapter.gate.open()
-        await starting.value
+        await starting
         #expect(await model.coordinator.state(of: profile.id).attemptID != nil)
         await model.disconnect(profile.id)
     }
 
-    @Test("an identity save marker survives a late ready mirror and dismissal cannot discard the copy being persisted")
+    @Test("an identity save marker survives a late ready mirror and dismissal cannot discard the copy being persisted", .offCooperativePool)
     func saveMarkerAndDismissal() async throws {
         let identity = ClientIdentityID()
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
@@ -359,7 +359,7 @@ struct ClientIdentityUITests {
         try M8IdentityFixture.data.write(to: paths.identityFile(identity))
         let editor = ProfileEditor(model: model, mode: .edit(profile.id))
         let replacement = try await Self.importFixture(editor, base: paths.baseDirectory)
-        let saving = Task { await editor.save() }
+        async let saving = editor.save()
         #expect(await eventually { gate.arrived })
         #expect(model.identitySaves.contains(profile.id))
         // Simulate a readiness query that was already completing.
@@ -370,7 +370,8 @@ struct ClientIdentityUITests {
         await editor.discard()
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(replacement).path))
         gate.open()
-        #expect(await saving.value)
+        let saved = await saving
+        #expect(saved)
         #expect(model.identitySaves.isEmpty)
         #expect(editor.importedIdentities.isEmpty)
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(replacement).path))
@@ -476,7 +477,7 @@ struct ClientIdentityUITests {
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(old).path))
     }
 
-    @Test("dismissal during an after-rename failure preserves both copies until the startup catalog decides")
+    @Test("dismissal during an after-rename failure preserves both copies until the startup catalog decides", .offCooperativePool)
     func indeterminateSaveDismissal() async throws {
         let old = ClientIdentityID()
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
@@ -496,11 +497,12 @@ struct ClientIdentityUITests {
         try M8IdentityFixture.data.write(to: paths.identityFile(old))
         let editor = ProfileEditor(model: model, mode: .edit(profile.id))
         let new = try await Self.importFixture(editor, base: paths.baseDirectory)
-        let saving = Task { await editor.save() }
+        async let saving = editor.save()
         #expect(await eventually { gate.arrived })
         await editor.discard()
         gate.open()
-        #expect(await saving.value == false)
+        let saved = await saving
+        #expect(!saved)
         #expect(editor.formMessage == .profileStore(.ioFailure(code: 5)))
         #expect(model.identityCleanupFailures.isEmpty)
         #expect(try await store.profile(id: profile.id)?.clientIdentityID == old)
@@ -513,7 +515,7 @@ struct ClientIdentityUITests {
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(new).path))
     }
 
-    @Test("dismissal during a pre-write busy, idle or validation refusal discards unused imports", arguments: ["busy", "idle", "invalid"])
+    @Test("dismissal during a pre-write busy, idle or validation refusal discards unused imports", .offCooperativePool, arguments: ["busy", "idle", "invalid"])
     func refusedSaveDismissal(_ refusal: String) async throws {
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
             endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
@@ -536,14 +538,15 @@ struct ClientIdentityUITests {
             editor.draft.backend = .openVPN
             editor.draft.openConnect?.serverPins = ["pin-sha256:AAAA"]
         }
-        let blocking = Task { try await store.upsert(profile) }
+        async let blocking: Void = store.upsert(profile)
         #expect(await eventually { gate.arrived })
-        let saving = Task { await editor.save() }
+        async let saving = editor.save()
         #expect(await eventually { editor.saving })
         await editor.discard()
         gate.open()
-        try await blocking.value
-        #expect(await saving.value == false)
+        try await blocking
+        let saved = await saving
+        #expect(!saved)
         if refusal == "busy" { #expect(editor.formMessage == .profileSaveBusy) }
         if refusal == "idle" { #expect(editor.formMessage == .certificateNeedsIdle) }
         // This programmatic backend mismatch reaches the second validation
@@ -604,9 +607,13 @@ final class M8IdentityGate: @unchecked Sendable {
     }
     func wait() {
         condition.lock()
+        defer { condition.unlock() }
         reached = true
-        while !released { condition.wait() }
-        condition.unlock()
+        // A test's time limit cannot end a blocked thread, so this ends itself.
+        let limit = Date(timeIntervalSinceNow: 30)
+        while !released {
+            guard condition.wait(until: limit) else { Issue.record("the gate was never opened"); return }
+        }
     }
     func open() {
         condition.lock()

@@ -2,6 +2,7 @@ import CredentialStore
 import CredentialStoreTestSupport
 import Foundation
 import ProfileStore
+import Testing
 import VPNCore
 import VPNRuntime
 
@@ -51,7 +52,10 @@ extension Acceptance {
                     held = true
                     return hold.release
                 }
-                release?.wait()
+                // A test's time limit cannot end a blocked thread.
+                if let release, release.wait(timeout: .now() + 30) == .timedOut {
+                    Issue.record("the held runtime was never released")
+                }
             }
         }
 
