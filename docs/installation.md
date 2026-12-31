@@ -3,11 +3,15 @@
 ## Requirements
 
 - macOS 15 Sequoia or newer. On an older version macOS refuses to open the app and names the version that it needs
-- Xcode 26.5 with Swift 6.3 or newer; CI is set up for Xcode 27.2 (Swift 6.4), and the package manifest refuses older Swift toolchains. Xcode 27.2 (Swift 6.4) defaults to the Swift Build system, which does not yet link the OpenConnect test bundle ([#7](https://github.com/vtmocanu/zeo-vpn-bar/issues/7)); until that is fixed, run `swift build`, `swift test` and `swift run` with `--build-system native` (put [Scripts/native-swift](../Scripts/native-swift) first on `PATH`, as CI does)
-- `devbox`, which provides the pinned `pkg-config` the OpenConnect stack build needs (`devbox install`)
+- Xcode 26.5 with Swift 6.3 or newer; CI is set up for Xcode 27.2 (Swift 6.4), and the package manifest refuses older Swift toolchains. Xcode 27.2 (Swift 6.4) defaults to the Swift Build system, which does not yet link the OpenConnect test bundle ([#7](https://github.com/vtmocanu/zeo-vpn-bar/issues/7)); until that is fixed, the tasks and scripts choose the native one themselves. If you call Swift yourself, use [Scripts/native-swift/swift](../Scripts/native-swift/swift) in place of `swift`
+- [`devbox`](https://www.jetify.com/docs/devbox/installing-devbox), which provides `task` and the pinned `pkg-config` the OpenConnect stack build needs (`devbox install`)
 - Rosetta 2 on Apple Silicon, for the OpenConnect stack's x86_64 self-test (`softwareupdate --install-rosetta`)
 
+Open Xcode once after installing it, accept its licence and let it finish its setup. `xcodebuild -version` must then print a version. If it says that it needs Xcode, choose it with `sudo xcode-select -s /Applications/Xcode.app`, with the path of your Xcode.
+
 ## Build from source
+
+This builds the unsigned app, which cannot connect to a VPN. For real connections, [build and sign it with your own Apple account](build-it-yourself.md) instead.
 
 The committed Xcode project is the canonical app and helper assembler. Build the unsigned universal Development product with:
 
@@ -37,16 +41,14 @@ real app connections still need the live helper lane below.
 
 This Development build omits `ZEOVPN_LIVE_XPC`, so it cannot register the daemon and its helper returns without starting a listener. The debug-only fake transport compiles into it, but the app does not construct or use it, and there is no signing fallback. The separate [signed local lane](live-helper-verification.md) supplies the live flag and has measured Apple Development registration, trusted helper health, and two OpenConnect tunnels up at the same time and torn down one after the other. In a separate build the user reported that one GlobalProtect login was saved, used again after a restart of the app, and forgotten. Other credential cases, the reverse disconnect order and negative/dedicated-account acceptance remain open; distribution acceptance is separate. See [Signing configurations](../Configurations/README.md) for build mechanics.
 
-SwiftPM remains the reusable-module and unit-test path. The tests link the OpenConnect stack and one module needs its headers, so build or reuse it first, with the pinned tools on `PATH` as above:
+SwiftPM remains the reusable-module and unit-test path. The tests link the OpenConnect stack and one module needs its headers, so both tasks build or reuse it first, with the pinned tools on `PATH` as above:
 
 ```bash
-export PATH="$PWD/Scripts/native-swift:$PATH"
-task deps:openconnect
-swift build
-swift test
+task build
+task test
 ```
 
-There is no SwiftPM application executable. A packaged, notarized application is not available yet. For real connections, [build and sign it with your own Apple account](build-it-yourself.md).
+There is no SwiftPM application executable. A packaged, notarized application is not available yet.
 
 The debug root and Accessibility harnesses are separate SwiftPM executables
 under `Tests/`. Build them as the desktop user with `task privileged:build`;

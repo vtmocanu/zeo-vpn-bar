@@ -25,9 +25,24 @@ The VPNs in these pictures are examples.
 
 There is no ready download yet. You can build Zeo on your own Mac and sign it with your own Apple account; with a free account you build it again every 7 days. See [Build Zeo with your own Apple account](docs/build-it-yourself.md).
 
+## What works today
+
+There are four kinds of builds. All of them are built from this source:
+
+| Build | What it can do |
+|---|---|
+| Unsigned (Quick Start below) | Look around: add and edit profiles, import a client certificate, define checks, and see example VPNs. **It cannot connect to a VPN.** |
+| [Signed with your own Apple account](docs/build-it-yourself.md) | Connects AnyConnect-compatible and GlobalProtect VPNs, also at the same time, and saves passwords in the Keychain if you ask for it. It shows the routes and DNS settings that the VPN sent, but does not apply them. |
+| Signed, as a route build | The same, and it installs the VPN's routes that pass its checks. It applies the VPN's DNS settings once you have [approved them](docs/approve-names.md). |
+| Signed, as a test build with OpenVPN | The same as a route build, and it is written to import `.ovpn` files and connect with them. **Not tried with a real VPN server.** See [OpenVPN](docs/openvpn.md). In every other build OpenVPN profiles cannot connect. |
+
+How far this has been tried: two OpenConnect tunnels at the same time, and one GlobalProtect password that was saved, used again after a restart of the app, and forgotten, all with builds signed with the project's own Apple account. Building with another Apple account, and installing an app with its own identifier, have not been tried. The records are in [local verification](docs/live-helper-verification.md).
+
+Also in the app: [automatic reconnect](docs/usage.md#automatic-reconnect), [checks](docs/usage.md#checks) that look up a name or open a connection on a schedule, [notifications](docs/usage.md#settings-and-notifications), and the [`zeovpn` command line tool](docs/usage.md#command-line). "Everything through this VPN" is planned and cannot be switched on.
+
 ## Quick Start
 
-The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Default builds omit the live helper. The explicit [signed local lane](docs/live-helper-verification.md) enables it. Measured there: two OpenConnect tunnels up at the same time and torn down one after the other. In a separate build the user reported that one GlobalProtect login was saved, used again after a restart of the app, and forgotten. Builds do not apply a VPN's routes or DNS unless a separate route build is made, and DNS there also needs an administrator's approval. The OpenVPN engine is only in a signed test build: the [build with your own Apple account](docs/build-it-yourself.md) with `ZEOVPN_ROUTE_SLICE=1 ZEOVPN_OPENVPN=1` added. It has not been tried with a real VPN server; see [OpenVPN](docs/openvpn.md). There is no packaged release. The separate [verification lane](docs/verification.md) exercises the engine independently.
+This makes the unsigned build. You need Xcode, `devbox` and, on Apple Silicon, Rosetta 2; see [Requirements](docs/installation.md#requirements).
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
@@ -38,6 +53,8 @@ open DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
 The first build also builds the pinned OpenConnect stack (about 10 minutes; cached per user afterwards). It needs `pkg-config`, which `devbox install` provides, and Rosetta 2 on Apple Silicon for the stack's x86_64 self-test.
+
+A shield appears in the menu bar; click it. To see it with content, turn on "Show example VPNs" at the end of its Settings page.
 
 The Development build is universal for Apple Silicon and Intel. It embeds an ad hoc helper and launch-daemon property list at the production bundle paths, but it omits the live flag and cannot register or contact the daemon; its helper returns without starting a listener. The debug-only fake in-process transport compiles into this build, but the app does not construct or use it. The signed local lane is a separate task.
 
@@ -55,18 +72,17 @@ let profile = try VPNProfile(
 )
 ```
 
-Routes, DNS policy and credentials are intentionally absent from this model; settings of one backend are in an optional `backendExtension`. Of the profile-persistence, credential-storage, and runtime-coordination stack the app builds at launch, only the helper-side lease coordinator, which runs inside the privileged helper process rather than the app, is not constructed alongside it; see [Architecture](docs/architecture.md). Test targets define fake `EngineAdapter` conformances for their own use; none of them reaches a shipped build.
+Credentials are intentionally absent from this model. Settings of one backend are in an optional `backendExtension`; routes, names and DNS servers that the user left out or added are in an optional `networkPolicyExtension`. What the VPN itself sends is never stored in a profile. Of the profile-persistence, credential-storage, and runtime-coordination stack the app builds at launch, only the helper-side lease coordinator, which runs inside the privileged helper process rather than the app, is not constructed alongside it; see [Architecture](docs/architecture.md). Test targets define fake `EngineAdapter` conformances for their own use; none of them reaches a shipped build.
 
 ## Development
 
-SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler. The tests link the OpenConnect stack, and one module needs its headers, so `task deps:openconnect` builds or reuses it before `swift build`. With Xcode 27.2, plain `swift build` and `swift test` do not work with that stack yet ([#7](https://github.com/vtmocanu/zeo-vpn-bar/issues/7)); [Scripts/native-swift](Scripts/native-swift) first on `PATH`, as below, selects the build system that does.
+SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler. The tests link the OpenConnect stack, and one module needs its headers, so `task build` and `task test` build or reuse it first.
 
 ```bash
 devbox install
-export PATH="$PWD/Scripts/native-swift:$PWD/.devbox/nix/profile/default/bin:$PATH"
-task deps:openconnect
-swift build
-swift test
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
+task build
+task test
 Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```

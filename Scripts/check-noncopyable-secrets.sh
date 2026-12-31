@@ -317,8 +317,8 @@ if in_parallel control_job 8; then fail 'control: a worker that ended early was 
 [[ -e "$temp_dir/workers/2" && -e "$temp_dir/workers/6" ]] || fail 'control: the wait did not cover a slow worker'
 [[ ! -e "$temp_dir/workers/5" ]] || fail 'control: a worker went on after its job failed'
 
-(cd "$root" && swift build >/dev/null) || fail 'swift build failed'
-bin="$(cd "$root" && swift build --show-bin-path)"
+(cd "$root" && Scripts/native-swift/swift build >/dev/null) || fail 'swift build failed'
+bin="$(cd "$root" && Scripts/native-swift/swift build --show-bin-path)"
 modules="$bin/Modules"
 [[ -d "$modules" ]] || fail "no module directory at $modules"
 

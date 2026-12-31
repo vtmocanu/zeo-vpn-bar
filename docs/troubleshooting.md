@@ -49,11 +49,15 @@ xcodebuild -version
 xcodebuild -project ZeoVPNBar.xcodeproj -scheme ZeoVPNBar -configuration Development -showBuildSettings
 ```
 
-The Development product intentionally disables signing. The `ZeoVPNBar-SignedIntegration` scheme is an Apple Development fixture without LLDB attachment. It cannot prove live daemon registration; see the signing configuration guide for the separate notarized live-lane prerequisites.
+The Development product intentionally disables signing. The `ZeoVPNBar-SignedIntegration` scheme is an Apple Development fixture without LLDB attachment. It has no working helper either. For a build that can connect, see [Build Zeo with your own Apple account](build-it-yourself.md).
 
 ## The helper does not run
 
-The embedded helper binary exits immediately unless it was built with `ZEOVPN_LIVE_XPC`, and no build configuration defines that condition, so unsigned and ad hoc builds cannot register or contact it. This is expected and must not be bypassed by weakening code-signing requirements.
+In an unsigned or ad hoc build the embedded helper exits at once, and the app says "not included in this build". This is expected and must not be bypassed by weakening code-signing requirements. [Build Zeo with your own Apple account](build-it-yourself.md) to get a helper that works.
+
+## A signed app no longer starts
+
+If you built it with a free Apple account, its permission from Apple has probably ended: that happens after 7 days. Build it again with the same team and the same identifier; see [Every 7 days, and to update](build-it-yourself.md#every-7-days-and-to-update). Do not delete the old app before its helper is removed; see [Remove the helper](build-it-yourself.md#remove-the-helper).
 
 ## The helper is not responding
 
@@ -86,9 +90,9 @@ A restore keeps a copy of the damaged file. Once the normal window with your pro
 
 ## VPN connections
 
-OpenConnect profiles can be configured, but current builds have no live helper
-and Connect is unavailable. OpenVPN reports that its engine is not installed,
-except in a test build that has it; for that build see
+In an unsigned build, OpenConnect profiles can be configured, but Connect is
+unavailable. OpenVPN reports that its engine is not installed, except in a test
+build that has it; for that build see
 [OpenVPN: if it does not work](openvpn.md#if-it-does-not-work).
 An incomplete OpenConnect profile needs its marked settings saved first.
 

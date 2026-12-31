@@ -88,7 +88,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 - OpenVPN profiles connect only in a test build with the OpenVPN engine. All other builds have only the OpenConnect engine.
 - Default builds omit the live privileged helper, so no profile can connect in them. The explicit signed local build enables it; see [local verification](docs/live-helper-verification.md).
-- A VPN's routes and DNS are reported but not applied, except in a separate route build, where DNS also needs an administrator's approval.
+- A VPN's routes and DNS are reported but not applied, except in a separate route build, where DNS also needs your approval.
 - Distribution signing and notarization are not done, and some acceptance checks of the live helper are still open; see [local verification](docs/live-helper-verification.md) and the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
 - Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint. While one copy is removing the helper, another cannot resume it.
 - `zeovpn logs --follow` follows helper lines best-effort: a repeated identical helper line that leaves the helper's retained window unchanged is not shown.
