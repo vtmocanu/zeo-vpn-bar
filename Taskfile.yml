@@ -124,8 +124,9 @@ tasks:
   test:
     desc: Run the unit tests
     cmds:
+      - python3 -B Scripts/test-check-test-folders.py
       - task: test:engine-driver
-      - swift test
+      - Scripts/check-test-folders.py swift test
       - task: test:live-session-runner
 
   test:tsan:
@@ -139,8 +140,8 @@ tasks:
     # run. A toolchain without this setting ignores it.
     cmds:
       - task: test:engine-driver
-      - swift test --scratch-path .build/tsan --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
-      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test --scratch-path .build/tsan --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - Scripts/check-test-folders.py swift test --scratch-path .build/tsan --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 Scripts/check-test-folders.py swift test --scratch-path .build/tsan --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
 
   test:engine-driver:
     desc: Build the unprivileged auth runner fixture for tests
@@ -152,7 +153,7 @@ tasks:
     desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
     cmds:
       - task: test:engine-driver
-      - swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
+      - Scripts/check-test-folders.py swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
@@ -335,7 +336,7 @@ tasks:
     cmds:
       - task: privileged:network-spike:route-controls
       - task: deps:openconnect
-      - swift test --filter NetworkSpike
+      - Scripts/check-test-folders.py swift test --filter NetworkSpike
 
   privileged:network-spike:route-controls:
     desc: Check native route echo delivery and ACK guards as desktop user without route mutations
