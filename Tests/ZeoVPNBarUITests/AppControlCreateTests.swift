@@ -194,20 +194,20 @@ struct AppControlCreateTests {
         let client = ControlSocketClient(location: location, answerTimeoutSeconds: 60)
 
         let specC = Self.spec(), specD = Self.spec("Profile D", pins: [Self.pinA, Self.pinA]), specE = Self.spec("Profile E")
-        let created = try await Task.detached { try client.createProfile(specC) }.value
+        let created = try await offPoolTask { try client.createProfile(specC) }.value
         #expect(h.model.profiles.contains { $0.id.rawValue == created.id })
 
-        let invalid = await Task.detached { () -> ControlClientError? in
+        let invalid = await onOwnThread { () -> ControlClientError? in
             do throws(ControlClientError) { _ = try client.createProfile(specD); return nil } catch { return error }
-        }.value
+        }
         guard case .refused(let refusal)? = invalid else { Issue.record("expected a refusal, got \(String(describing: invalid))"); return }
         #expect(refusal.code == .invalidProfile)
         #expect(refusal.fieldErrors == [ControlFieldError(field: "serverPin", index: 1, message: ProfileFieldError.duplicateServerPin.text)])
 
         h.model.manifestInRecovery = true
-        let blocked = await Task.detached { () -> ControlClientError? in
+        let blocked = await onOwnThread { () -> ControlClientError? in
             do throws(ControlClientError) { _ = try client.createProfile(specE); return nil } catch { return error }
-        }.value
+        }
         guard case .refused(let refusal)? = blocked else { Issue.record("expected a refusal, got \(String(describing: blocked))"); return }
         #expect(refusal.code == .profileCreationRefused)
         #expect(h.model.profiles.count == 1)

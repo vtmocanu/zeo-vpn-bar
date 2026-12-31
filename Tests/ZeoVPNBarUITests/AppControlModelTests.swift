@@ -244,7 +244,7 @@ struct AppControlModelTests {
         let location = ControlEndpointLocation(directory: base.path + "/ep")
         let endpoint = try AppControlEndpoint.open(model: h.model, location: location).get()
         defer { endpoint.stop() }
-        let status = try await Task.detached { try ControlSocketClient(location: location).status() }.value
+        let status = try await offPoolTask { try ControlSocketClient(location: location).status() }.value
         #expect(status.profiles.map(\.name) == ["Profile A"])
         #expect(status.profiles.first?.state == "disconnected")
         #expect(throws: AppControlEndpoint.UnavailableError(reason: .socket(.alreadyServed))) {
