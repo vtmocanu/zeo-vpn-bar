@@ -45,7 +45,7 @@ A profile's page starts with a status card. It says what is happening, why, and 
 
 In the window you can:
 
-- Create a profile: name, engine (OpenConnect or OpenVPN, fixed once created), and one to sixteen servers in the order they are tried, each with its own port. The editor has two tabs. General holds the name, the protocol, the GlobalProtect entry, the servers and the username; Sign-in and trust holds the authentication group, the client certificate and the server pins. Move a server with its up and down buttons or by dragging its handle; the first row is labelled First and the others Backup. An invalid entry is marked as you type, with its error under the field, and the footer counts the marked fields; Save keeps the editor open until they are fixed. Editing a profile can change everything but the engine.
+- Create a profile: name, engine (OpenConnect or OpenVPN, fixed once created), and one to sixteen servers in the order they are tried, each with its own port. The editor has three tabs. General holds the name, the protocol, the GlobalProtect entry, the servers and the username; Sign-in and trust holds the authentication group, the client certificate and the server pins; Checks holds the [checks of this VPN](#checks-of-a-vpn), once the profile is saved. Move a server with its up and down buttons or by dragging its handle; the first row is labelled First and the others Backup. An invalid entry is marked as you type, with its error under the field, and the footer counts the marked fields; Save keeps the editor open until they are fixed. Editing a profile can change everything but the engine.
 - Choose the profile's menu bar letter, on the General tab: 1 or 2 letters or digits. While the field is empty, it shows the letter the profile gets by itself. Two profiles cannot be given the same letter. If your choice is the letter another profile got by itself, that profile gets another one.
 - Save and connect: saves the profile, selects it, and connects once its settings check finishes. If Connect is not available, the profile stays saved and its page shows why. If you asked for another profile in the popover while the editor was open, the window shows that one instead; the saved profile still connects. A profile with an active attempt offers Save only.
 - Delete a profile, after a confirmation, which stops any attempt and moves it out of the catalog into a pending-deletion tombstone right away; removing its saved credentials and helper lease runs afterward, so a saved credential can outlive the deleted profile until that cleanup finishes. Until then the profile is under Pending deletion in the sidebar, with the outcome of each step and Retry Cleanup.
@@ -108,10 +108,11 @@ Both empty their fields when the screen locks or the Mac goes to sleep. If the a
 - **System lookup:** looks a name up with whichever resolver this Mac uses at that moment.
 - **Ask a resolver:** sends one unencrypted question to the resolver's address, port 53. It asks for IPv4 addresses, or for IPv6 when the network you expect is IPv6.
 - **Open a connection:** connects to a host and port, sends nothing, and closes.
+- **Website answers:** asks for one page and shows the status of the answer. See [Website answers](#website-answers).
 
 The expected result is optional. Without one, the check shows what it saw, without pass or fail. The form says where the check sends traffic, and **Try It Now** runs what you typed without saving it.
 
-A new check runs only when you ask, unless you choose another "Schedule for new checks" in [Settings](#settings-and-notifications). It can also run every 5, 15 or 60 minutes while the app is open; the first run comes after one interval, and after sleep a check that missed several times runs once.
+A new check runs every minute while the app is open, also when this Mac is on another network, unless you choose something else in its form: every 5, 15 or 60 minutes, or "Only when I ask". "Schedule for new checks" in [Settings](#settings-and-notifications) changes what the form starts with. For a check with a schedule, the first run comes after one interval, and after sleep a check that missed several times runs once. At most four checks run at a time, the others wait for their turn, and a check never runs twice at once. While a check runs every minute, a version of the app from before that schedule runs no checks, and leaves the file alone.
 
 A check with a schedule and an expected result can have "Notify me when this starts failing". You get a notification when two scheduled runs in a row failed. The check counts as failing until two scheduled runs in a row passed, and only then can it notify again; runs you start yourself do not count. While a check has this option, a version of the app from before the option runs no checks: it says that they were saved by a newer version, and leaves the file alone.
 
@@ -124,6 +125,51 @@ What a result does not say:
 While there is no sidebar, on the setup page and while the profiles need attention, **Checks…** at the bottom of the window opens the same page.
 
 A check only reads. It never connects or disconnects a VPN, and never changes DNS or routes.
+
+### Website answers
+
+This check is for this Mac only, not for a VPN. Type the address of a page, such as `https://example.org/status`. Without `https://` or `http://` it is `https`. An `http` address is asked for without encryption, and the form says so.
+
+An address with a user name, a password, a `?` or a `#` is refused, because those parts can hold a secret and checks are saved as plain text. The path is saved and shown as you typed it, so leave out a path that is itself a secret.
+
+It passes with:
+
+- **Success or redirect:** a status from 200 to 399. This is what a new check starts with.
+- **Success:** a status from 200 to 299.
+
+The check sends one request, directly and never through a proxy. It sends no cookies, no sign-in and no client certificate, follows no redirect, and reads only the header of the answer. For a redirect it shows the host that the answer names.
+
+What a result does not say:
+
+- **Answered** says nothing about what the page shows. A sign-in page or an error page can also answer with 200.
+- **The server's certificate is not trusted** can differ from your browser: the check uses this Mac's trust settings, but fetches no missing certificate. The page is then not asked for.
+- The check does not fetch revocation information. A revoked certificate may be accepted if that information is not available.
+- On a network that needs a proxy, the check can fail while your browser works. If the direct way fails, macOS itself may still contact a proxy that is set on this Mac, which then learns the server's address, port and, with `https`, its name; the check sends no request through it.
+
+While such a check exists, a version of the app from before it runs no checks, and leaves the file alone.
+
+### Checks of a VPN
+
+A VPN can have checks of its own, at most 16, and 48 for all VPNs together. This Mac keeps its own 16. Add them on the **Checks** tab when you edit the VPN; each one is saved at once, also if you then cancel the editor. The Checks page shows them in a group for each VPN, and the VPN's own page shows them too.
+
+Such a check uses only this VPN's tunnel, and never another way. It can ask a resolver, or open a connection. A connection to a name needs the address of the resolver to ask, because this Mac's own resolver could send the name outside the VPN. The name is sent unencrypted, so the VPN's network can read it.
+
+A check with a schedule runs once after the VPN connects, and then on its schedule while it stays connected. The run after connecting shows its result, but does not count towards the two failed runs of a notification, unless the check's scheduled time comes while that run still waits for its turn. A check without a schedule runs only when you ask. With many checks that time out, a round can take longer than a minute. A check that comes due while it already waits is not lined up a second time. A waiting check is dropped when the tunnel breaks or you change the check.
+
+**Skipped** is not a failure. It never marks the icon and never notifies. When the VPN disconnects or its tunnel breaks, its checks are skipped at once, and a failure they had is forgotten. A check is skipped while:
+
+- the VPN is not connected, or its tunnel is not ready, for example while it reconnects;
+- this version of the app sends no traffic through a VPN. That is so in every normal build today;
+- the VPN has no route to the address;
+- the address is an IPv6 address.
+
+What a result does not say:
+
+- A pass means that the host was reached through this VPN. Another program can use another way to the same address, for example a second VPN with a more exact route.
+- A network filter of another program can take over a connection before the way is chosen.
+- After sleep, or when this Mac loses its network, a VPN can look connected for a while although nothing gets through. Its checks can then fail instead of being skipped, and two scheduled failures in a row can notify you if the check has that option.
+
+Deleting a VPN deletes its checks. Restoring the profiles from a backup removes the checks of every VPN and keeps those of this Mac. While a VPN has a check, a version of the app from before these checks runs no checks at all, and leaves the file alone.
 
 ## Automatic reconnect
 
@@ -155,7 +201,7 @@ Settings, under This Mac in the main window's sidebar, has the app's own options
 - "Show profile names in notifications" is off by default, because notifications can show on the lock screen and while you share your screen. The app never puts a gateway's host, an address or text from the server into a notification. A profile's name is shown as you wrote it, so a profile named after a host shows that host once this option is on.
 - "Play a sound when a VPN drops" is on by default. The sound comes when a connection has ended without your doing and is still gone 5 seconds later, and when automatic reconnect gives up. The notification comes at once, as before.
 - "Play a sound when a VPN connects" is on by default. After a drop that automatic reconnect repaired within those 5 seconds, both sounds stay silent. The sound leaves no banner and no entry in Notification Center.
-- "Schedule for new checks" is "Only when I ask" by default. The form of a new check starts with it, and you can choose another there. The checks you already have keep theirs.
+- "Schedule for new checks" is "Every minute" by default. The form of a new check starts with it, and you can choose another there. The checks you already have keep theirs.
 
 macOS plays the sounds, so they follow your notification and Focus settings: without the permission there are none. Several VPNs at almost the same moment make one sound. There is none when you disconnect or quit, for a VPN that could not connect, or in demo mode. If sounds are turned off for the app in System Settings, the page says so and opens System Settings.
 

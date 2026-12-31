@@ -11,12 +11,14 @@ enum ProfileEditorTab: CaseIterable, Hashable {
     case general
     case signInAndTrust
     case routes
+    case checks
 
     var title: String {
         switch self {
         case .general: "General"
         case .signInAndTrust: "Sign-in and trust"
         case .routes: "Routes"
+        case .checks: "Checks"
         }
     }
 
@@ -194,6 +196,7 @@ struct ProfileEditorView: View {
         case .general: general
         case .signInAndTrust: signInAndTrust
         case .routes: LeftOutRoutesSection(editor: editor)
+        case .checks: EditorChecksTab(editor: editor)
         }
     }
 

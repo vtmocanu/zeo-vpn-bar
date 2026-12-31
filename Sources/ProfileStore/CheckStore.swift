@@ -204,11 +204,11 @@ extension ProfileStorePaths {
 /// The checks file: strict in both directions, so what cannot be understood
 /// completely is not run at all.
 ///
-/// Version 2 added the option to notify, and version 3 the checks of a VPN. A
-/// file is written in the lowest version that can hold it, which older versions
-/// of the app can use.
+/// Version 2 added the option to notify, version 3 the checks of a VPN, version
+/// 4 the schedule of every minute, and version 5 the check of a website. A file is written in the lowest
+/// version that can hold it, which older versions of the app can use.
 enum CheckFile {
-    private static let versions = 1...3
+    private static let versions = 1...5
 
     private struct Entry: Encodable {
         var id: String
@@ -218,6 +218,7 @@ enum CheckFile {
         var port: Int?
         var resolver: String?
         var name: String?
+        var address: String?
         var expect: String?
         var within: String?
         var timeoutSeconds: Int
@@ -238,6 +239,7 @@ enum CheckFile {
         static let query = "resolverQuery"
         static let lookup = "systemLookup"
         static let resolvedConnect = "resolvedConnect"
+        static let website = "website"
         static let anyAddress = "address"
         static let addressWithin = "addressWithin"
     }
@@ -245,7 +247,10 @@ enum CheckFile {
     static func encode(_ checks: [CheckDefinition]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
-        let version = checks.contains { $0.scope != .thisMac } ? 3 : checks.contains(where: \.notifiesWhenFailing) ? 2 : 1
+        let version = if checks.contains(where: { if case .website = $0.kind { true } else { false } }) { 5 }
+            else if checks.contains(where: { $0.schedule == .one }) { 4 }
+            else if checks.contains(where: { $0.scope != .thisMac }) { 3 }
+            else if checks.contains(where: \.notifiesWhenFailing) { 2 } else { 1 }
         return try encoder.encode(Root(schemaVersion: version, checks: checks.map(entry)))
     }
 
@@ -272,6 +277,10 @@ enum CheckFile {
         case .resolvedConnect(let endpoint, let resolver, let expect):
             entry.type = Name.resolvedConnect
             (entry.host, entry.port, entry.resolver) = (endpoint.host, Int(endpoint.port), resolver.rawValue)
+            entry.expect = expect?.rawValue
+        case .website(let site, let expect):
+            entry.type = Name.website
+            entry.address = site.text
             entry.expect = expect?.rawValue
         }
         return entry
@@ -305,7 +314,7 @@ enum CheckFile {
         else { return nil }
         var schedule: CheckDefinition.Schedule?
         if let minutes = fields.removeValue(forKey: "everyMinutes") {
-            guard let known = integer(minutes).flatMap(CheckDefinition.Schedule.init) else { return nil }
+            guard let known = integer(minutes).flatMap(CheckDefinition.Schedule.init), known != .one || version >= 4 else { return nil }
             schedule = known
         }
         var notifies = false
@@ -319,14 +328,14 @@ enum CheckFile {
             scope = .profile(profile)
         }
         // Whatever is left over is something this version does not understand.
-        guard let kind = kind(&fields), fields.isEmpty else { return nil }
+        guard let kind = kind(&fields, version: version), fields.isEmpty else { return nil }
         return try? CheckDefinition(
             id: CheckID(rawValue: id), revision: CheckRevision(rawValue: revision), kind: kind, timeout: timeout, schedule: schedule,
             notifiesWhenFailing: notifies, scope: scope
         )
     }
 
-    private static func kind(_ fields: inout [String: JSONValue]) -> CheckDefinition.Kind? {
+    private static func kind(_ fields: inout [String: JSONValue], version: Int) -> CheckDefinition.Kind? {
         switch take("type", &fields) {
         case Name.connect?:
             guard let endpoint = endpoint(&fields), let expect = connectExpectation(&fields) else { return nil }
@@ -344,6 +353,11 @@ enum CheckFile {
         case Name.lookup?:
             guard let name = name(&fields), let expect = lookupExpectation(&fields) else { return nil }
             return .systemLookup(name: name, expect: expect.value)
+        case Name.website? where version >= 5:
+            guard let text = take("address", &fields), let site = try? WebsiteAddress(text), site.text == text else { return nil }
+            guard fields["expect"] != nil else { return .website(site, expect: nil) }
+            guard let expect = take("expect", &fields).flatMap(CheckDefinition.WebsiteExpectation.init) else { return nil }
+            return .website(site, expect: expect)
         default:
             return nil
         }

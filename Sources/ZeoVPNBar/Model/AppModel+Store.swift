@@ -470,6 +470,7 @@ extension AppModel {
             profileMessages[id] = .unexpected
         }
         await reloadLists()
+        await removeChecks(ofMissing: [id])
         endControlDeletion(id)
         applyNotificationCertificates()
         if isConfirmedGone(id) {
@@ -551,6 +552,7 @@ extension AppModel {
     func restoreProfilesFromBackup() async {
         guard canRestoreProfiles, let checks else { return }
         reconnect.disarmAll()
+        let hadChecks = !checks.profiles.isEmpty
         var failure: UIMessage?
         do {
             try await checks.restoreProfiles(of: profileStore)
@@ -564,6 +566,8 @@ extension AppModel {
         } catch {
             failure = .unexpected
         }
+        // The VPNs' checks go first and do not come back.
+        if let reason = failure, hadChecks, case .ready? = checks.state, checks.profiles.isEmpty { failure = .checksWereCleared(reason) }
         // The restore clears the automatic options first, so they can be
         // cleared although it then failed.
         await readLocalPreferences()

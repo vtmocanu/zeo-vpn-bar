@@ -57,9 +57,10 @@ public struct LocalPreferences: Equatable, Sendable {
         tree.appPreference(preference)
     }
 
-    /// The schedule that the form of a new check starts with. Nil, the
-    /// default, runs a check only when asked.
-    public var newCheckSchedule: CheckDefinition.Schedule? { tree.newCheckSchedule }
+    /// The schedule that the form of a new check starts with: every minute by
+    /// default. Nil runs a check only when asked, also while it cannot be read
+    /// what the user chose.
+    public var newCheckSchedule: CheckDefinition.Schedule? { condition == .ready ? tree.newCheckSchedule : nil }
 
     /// The last notice the user got about this profile's certificate, which
     /// can be one that has been replaced since.
@@ -176,15 +177,17 @@ struct LocalPreferencesTree: Equatable, Sendable {
         root[Key.app] = .object(app)
     }
 
-    /// In minutes. A value that this build does not know reads as absent.
+    /// In minutes; 0 is only when asked. A value that this build does not know
+    /// reads as that too, so it never starts traffic nobody chose.
     var newCheckSchedule: CheckDefinition.Schedule? {
         get {
-            guard case .number(let token)? = Self.object(root[Key.app])[Key.newCheckSchedule] else { return nil }
+            guard let value = Self.object(root[Key.app])[Key.newCheckSchedule] else { return .one }
+            guard case .number(let token) = value else { return nil }
             return integerValue(from: token).flatMap { CheckDefinition.Schedule(rawValue: $0) }
         }
         set {
             var app = Self.object(root[Key.app])
-            app[Key.newCheckSchedule] = newValue.map { .number(String($0.rawValue)) }
+            app[Key.newCheckSchedule] = .number(String(newValue?.rawValue ?? 0))
             root[Key.app] = .object(app)
         }
     }

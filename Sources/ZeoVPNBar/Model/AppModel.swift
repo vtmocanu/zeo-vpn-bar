@@ -2,15 +2,18 @@ import AppControl
 import AppKit
 import CredentialStore
 import Foundation
+import LocalChecks
 import Observation
+import PrivilegedIPC
 import ProfileStore
 import VPNCore
 import VPNRuntime
 
 /// All callbacks enqueue into this stream, preserving each runtime's order.
 enum RuntimeEvent: Sendable {
-    case state(ProfileID, ProfileRuntimeState)
-    case details(ProfileID, RuntimeConnectionDetails)
+    /// `breaks`: how often the tunnel broke until then, for the checks.
+    case state(ProfileID, ProfileRuntimeState, breaks: UInt64)
+    case details(ProfileID, RuntimeConnectionDetails, breaks: UInt64)
     case ended(ProfileID, AttemptEndReport)
 }
 
@@ -127,7 +130,13 @@ final class AppModel {
     /// What each VPN reported last, also after it disconnected.
     private(set) var reportedNetworks: [ProfileID: ReportedNetwork] = [:]
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
+    /// The tunnels that the VPNs' checks may use now.
+    @ObservationIgnored var usableTunnels: [ProfileID: UsableTunnel] = [:]
+    /// The number of breaks that came with the last event of each profile.
+    @ObservationIgnored var tunnelBreaks: [ProfileID: UInt64] = [:]
     #if ZEOVPN_ROUTE_SLICE
+    /// Finds a tunnel's interface; tests replace it.
+    @ObservationIgnored var tunnelPath: @MainActor (TunnelInterfaceName) -> TunnelPath? = { TunnelPath(interfaceName: $0.rawValue) }
     /// The connected VPNs that have routes for the same addresses, also those
     /// whose line the user turned off.
     var routeOverlaps: [RouteOverlap] = []
@@ -341,6 +350,10 @@ final class AppModel {
         terminateApp = dependencies.terminate
         checks = dependencies.checks?()
         let (events, continuation) = AsyncStream.makeStream(of: RuntimeEvent.self, bufferingPolicy: .unbounded)
+        // Said here and not when the event is received: a check must not use a
+        // tunnel that broke while an earlier event is still worked on.
+        let noteTunnel: @Sendable (ProfileID, Bool) -> UInt64
+        if let checks { noteTunnel = checks.noteTunnel } else { noteTunnel = { _, _ in 0 } }
         coordinator = RuntimeCoordinator(
             profileStore: dependencies.profileStore,
             credentialStore: dependencies.credentialStore,
@@ -351,10 +364,10 @@ final class AppModel {
             timeouts: dependencies.timeouts,
             // Runs inside a profile runtime: it only enqueues.
             observer: { profileID, state in
-                continuation.yield(.state(profileID, state))
+                continuation.yield(.state(profileID, state, breaks: noteTunnel(profileID, !Self.isConnected(state))))
             },
             detailsObserver: { profileID, details in
-                continuation.yield(.details(profileID, details))
+                continuation.yield(.details(profileID, details, breaks: noteTunnel(profileID, Self.usableInterface(details) == nil)))
             },
             attemptEndObserver: { profileID, report in
                 continuation.yield(.ended(profileID, report))
@@ -445,6 +458,9 @@ final class AppModel {
     /// Loads both stores. Cleanup resumes only when the profiles and the
     /// cleanup records are both readable.
     func loadStores() async {
+        // Read before the profiles: a check is only ever added to a profile that
+        // exists, so one without a profile then is left over.
+        let withChecks = checks?.profiles ?? []
         do {
             try await profileStore.load()
         } catch let error as ProfileStoreError {
@@ -457,6 +473,7 @@ final class AppModel {
         await readStoreState()
         await resumeCleanupIfReady()
         await reloadLists()
+        await removeChecks(ofMissing: withChecks)
     }
 
     /// The checks still run and can notify, so their settings have to hold.
@@ -501,10 +518,12 @@ final class AppModel {
         let profileID: ProfileID
         let state: ProfileRuntimeState
         switch event {
-        case .details(let id, let details):
+        case .details(let id, let details, let breaks):
+            tunnelBreaks[id] = breaks
             detailsGeneration[id, default: 0] &+= 1
             connectionDetails[id] = details
             readRouteOverlaps()
+            readTunnels()
             notifyControlFollowers(id, details)
             return
         case .ended(let id, let report):
@@ -512,7 +531,8 @@ final class AppModel {
             notifications.handle { $0.attemptEnded(id, report, visible: $1) }
             notifications.sounds.handle { $0.attemptEnded(id, report) }
             return
-        case .state(let id, let value):
+        case .state(let id, let value, let breaks):
+            tunnelBreaks[id] = breaks
             profileID = id
             state = value
         }
@@ -537,6 +557,7 @@ final class AppModel {
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
         readRouteOverlaps()
+        readTunnels()
         reconnect.stateChanged(profileID, state)
         notifyOfState(profileID, state)
         let current = state.attemptID
@@ -566,5 +587,6 @@ final class AppModel {
             connectionDetails[profile.id] = details
         }
         readRouteOverlaps()
+        readTunnels()
     }
 }

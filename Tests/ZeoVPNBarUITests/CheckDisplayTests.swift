@@ -47,6 +47,54 @@ struct CheckDisplayTests {
         let lookUp = CheckDisplay(try Self.lookUp())
         #expect(lookUp.title == "Look up example.org" && lookUp.expectation == "No expectation, shows the result")
         #expect(lookUp.egress == "The name is sent to whichever resolver this Mac uses at that moment.")
+        let scheduled = CheckDisplay(try Check(kind: Self.lookUp().kind, schedule: .one))
+        #expect(scheduled.egress.hasSuffix(" It runs every minute while the app is open, also when this Mac is on another network."))
+    }
+
+    @Test("a website says what is asked for, and how")
+    func website() throws {
+        func display(_ typed: String, _ expect: Check.WebsiteExpectation?) throws -> CheckDisplay {
+            CheckDisplay(try Check(kind: .website(try WebsiteAddress(typed), expect: expect)))
+        }
+        let name = try display("example.org/status", .successOrRedirect)
+        #expect(name.title == "Ask for https://example.org/status" && name.expectation == "Expect success or a redirect within 3 s")
+        #expect(name.egress.hasPrefix("The name is looked up") && name.egress.contains("directly.") && name.egress.contains("may contact a proxy") && !name.egress.contains("not encrypted"))
+        let plain = try display("http://192.0.2.7", .success)
+        #expect(plain.expectation == "Expect success within 3 s" && plain.egress.hasPrefix("The page is asked for") && plain.egress.contains("not encrypted"))
+        #expect(try display("example.org", nil).expectation == "No expectation, shows the result")
+    }
+
+    @Test("a website's answer in words", arguments: [
+        (.answered(status: 200, redirect: nil), "Answered with status 200 · 21 ms"),
+        (.answered(status: 302, redirect: .host("login.example.com")), "Answered with status 302, a redirect to login.example.com that was not followed · 21 ms"),
+        (.answered(status: 302, redirect: .unnamed), "Answered with status 302, a redirect that was not followed · 21 ms"),
+        (.answered(status: 503, redirect: nil), "Answered with status 503, a server error · 21 ms"),
+        (.certificateNotTrusted, "The server's certificate is not trusted · 21 ms"), (.invalidResponse, "Not a valid answer · 21 ms"),
+    ] as [(CheckObservation, String)])
+    func websiteResult(observation: CheckObservation, text: String) throws {
+        #expect(Self.result(try Check(kind: .website(try WebsiteAddress("example.org"), expect: .success)), observation).text == text)
+    }
+
+    @Test("the form keeps a website, and says why an address is refused")
+    func websiteForm() throws {
+        var form = CheckForm(schedule: .one)
+        form.subject = .website
+        #expect(form.canNotify)
+        form.website = " example.org/status "
+        let check = try form.definition()
+        #expect(check.kind == .website(try WebsiteAddress("https://example.org/status"), expect: .successOrRedirect))
+        #expect(CheckForm(check).website == "https://example.org/status" && CheckForm(check).subject == .website)
+        for (typed, word) in [("", "address of a page"), ("me:secret@example.org", "password"), ("example.org/?a=b", "?"), ("224.0.0.1", "cannot go")] {
+            form.website = typed
+            do throws(CheckForm.Problem) {
+                _ = try form.definition()
+                Issue.record("\(typed) was taken")
+            } catch {
+                #expect(error.field == .website && error.text.contains(word), "\(typed)")
+            }
+        }
+        form.websiteExpectation = nil
+        #expect(!form.canNotify)
     }
 
     @Test("a result has the mark of its verdict, or none without an expectation")

@@ -18,6 +18,8 @@ struct SystemCheckTransport: CheckTransport {
         }
     }
 
+    func ask(for site: WebsiteAddress, at address: IPAddressLiteral) async -> AttemptOutcome { await WebsiteRequest.run(site, at: address) }
+
     func lookUp(_ name: String) -> any HostLookup { SystemHostLookup(name) }
 }
 

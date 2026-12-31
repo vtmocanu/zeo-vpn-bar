@@ -211,7 +211,9 @@ struct UIHarness {
             adapters: EngineAdapterRegistry(adapters: [engine]),
             clock: ContinuousClock(),
             timeouts: .default,
-            checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(transport: SampleTransport(), clock: ContinuousClock())) }
+            checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(
+                transport: SampleTransport(), tunnelSockets: { _ in SampleTunnel() }, clock: ContinuousClock()
+            )) }
         )
         if let lookAtServerKey { dependencies.lookAtServerKey = lookAtServerKey }
         return UIHarness(

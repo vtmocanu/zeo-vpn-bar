@@ -7,12 +7,14 @@ struct CheckForm: Equatable, Sendable {
         case systemLookup
         case resolver
         case connection
+        case website
 
         var title: String {
             switch self {
             case .systemLookup: return "System lookup"
             case .resolver: return "Ask a resolver"
             case .connection: return "Open a connection"
+            case .website: return "Website answers"
             }
         }
     }
@@ -37,6 +39,7 @@ struct CheckForm: Equatable, Sendable {
         case resolver
         case name
         case prefix
+        case website
     }
 
     struct Problem: Error, Equatable, Sendable {
@@ -52,22 +55,34 @@ struct CheckForm: Equatable, Sendable {
         }
     }
 
+    static func title(_ expect: CheckDefinition.WebsiteExpectation?) -> String {
+        switch expect {
+        case .successOrRedirect?: return "Success or redirect"
+        case .success?: return "Success"
+        case nil: return "No expectation, show the result"
+        }
+    }
+
     static func title(_ schedule: CheckDefinition.Schedule?) -> String {
         guard let schedule else { return "Only when I ask" }
-        return "Every \(schedule.rawValue) minutes"
+        return schedule == .one ? "Every minute" : "Every \(schedule.rawValue) minutes"
     }
 
     static func title(_ timeout: CheckDefinition.Timeout) -> String {
         timeout == .one ? "1 second" : "\(timeout.rawValue) seconds"
     }
 
+    /// This Mac, or the VPN whose tunnel the check uses.
+    let scope: CheckDefinition.Scope
     var subject = Subject.connection
     var host = ""
     var port = "443"
     var resolver = ""
     var name = ""
+    var website = ""
     var connectExpectation: CheckDefinition.ConnectExpectation? = .connects
     var lookupChoice = LookupChoice.anyAddress
+    var websiteExpectation: CheckDefinition.WebsiteExpectation? = .successOrRedirect
     var prefix = ""
     var timeout = CheckDefinition.Timeout.three
     var schedule: CheckDefinition.Schedule?
@@ -76,15 +91,33 @@ struct CheckForm: Equatable, Sendable {
     /// Whether the option to notify fits what is chosen. Kept while it does
     /// not, but not saved.
     var canNotify: Bool {
-        schedule != nil && (subject == .connection ? connectExpectation != nil : lookupChoice != .none)
+        guard schedule != nil else { return false }
+        switch subject {
+        case .connection: return connectExpectation != nil
+        case .website: return websiteExpectation != nil
+        case .resolver, .systemLookup: return lookupChoice != .none
+        }
+    }
+
+    /// What can be kept inside a VPN's tunnel: not a lookup by this Mac, and a
+    /// website not yet.
+    var subjects: [Subject] { scope == .thisMac ? Subject.allCases : [.resolver, .connection] }
+
+    /// A VPN's check asks for a name only at the resolver it is given.
+    var needsResolver: Bool {
+        guard scope != .thisMac, subject == .connection else { return false }
+        let host = trimmed(host)
+        return !host.isEmpty && IPAddressLiteral(rawValue: host) == nil
     }
 
     /// A new check.
-    init(schedule: CheckDefinition.Schedule? = nil) {
+    init(scope: CheckDefinition.Scope = .thisMac, schedule: CheckDefinition.Schedule? = nil) {
+        self.scope = scope
         self.schedule = schedule
     }
 
     init(_ check: CheckDefinition) {
+        scope = check.scope
         timeout = check.timeout
         schedule = check.schedule
         notifiesWhenFailing = check.notifiesWhenFailing
@@ -96,7 +129,6 @@ struct CheckForm: Equatable, Sendable {
             connectExpectation = expectation
             return
         case .resolvedConnect(let endpoint, let address, let expectation):
-            // Only a VPN has such a check, and the form is for this Mac's.
             subject = .connection
             (host, port, resolver) = (endpoint.host, String(endpoint.port), address.rawValue)
             connectExpectation = expectation
@@ -107,6 +139,10 @@ struct CheckForm: Equatable, Sendable {
         case .systemLookup(let domain, let expectation):
             subject = .systemLookup
             (name, expect) = (domain.rawValue, expectation)
+        case .website(let site, let expectation):
+            subject = .website
+            (website, websiteExpectation) = (site.text, expectation)
+            return
         }
         switch expect {
         case .anyAddress?: lookupChoice = .anyAddress
@@ -119,7 +155,7 @@ struct CheckForm: Equatable, Sendable {
     func definition(id: CheckID = CheckID()) throws(Problem) -> CheckDefinition {
         do {
             return try CheckDefinition(
-                id: id, kind: kind(), timeout: timeout, schedule: schedule, notifiesWhenFailing: notifiesWhenFailing && canNotify
+                id: id, kind: kind(), timeout: timeout, schedule: schedule, notifiesWhenFailing: notifiesWhenFailing && canNotify, scope: scope
             )
         } catch let error as CheckValidationError {
             throw problem(error)
@@ -130,6 +166,12 @@ struct CheckForm: Equatable, Sendable {
 
     private func kind() throws -> CheckDefinition.Kind {
         switch subject {
+        case .connection where needsResolver:
+            let name = try CheckDefinition.name(trimmed(host)).rawValue
+            return .resolvedConnect(
+                try CheckDefinition.endpoint(host: name, port: trimmed(port)), resolver: try CheckDefinition.resolver(trimmed(resolver)),
+                expect: connectExpectation
+            )
         case .connection:
             return .tcpConnect(try CheckDefinition.endpoint(host: trimmed(host), port: trimmed(port)), expect: connectExpectation)
         case .resolver:
@@ -139,6 +181,8 @@ struct CheckForm: Equatable, Sendable {
             )
         case .systemLookup:
             return .systemLookup(name: try CheckDefinition.name(trimmed(name)), expect: try lookupExpectation())
+        case .website:
+            return .website(try WebsiteAddress(trimmed(website)), expect: websiteExpectation)
         }
     }
 
@@ -154,15 +198,18 @@ struct CheckForm: Equatable, Sendable {
 
     private func problem(_ error: CheckValidationError) -> Problem {
         switch error {
-        // The form never saves the option where it does not fit, nor a check
-        // that only a VPN can have.
+        // The form never saves the option where it does not fit, nor a kind of
+        // check that its scope cannot have.
         case .invalidHost, .cannotNotify, .notForScope: return Problem(field: .host, text: "Enter a host name or an IP address.")
         case .invalidPort: return Problem(field: .port, text: "Enter a port from 1 to 65535.")
-        case .invalidName: return Problem(field: .name, text: "Enter a host name, such as example.org.")
+        case .invalidName: return Problem(field: subject == .connection ? .host : .name, text: "Enter a host name, such as example.org.")
         case .invalidResolver: return Problem(field: .resolver, text: "Enter the resolver's IP address.")
         case .invalidPrefix: return Problem(field: .prefix, text: "Enter a network, such as 198.51.100.0/24.")
+        case .invalidWebsite: return Problem(field: .website, text: "Enter the address of a page, such as https://example.org/status.")
+        case .websiteHasSignIn: return Problem(field: .website, text: "Leave out the user name and the password. A check does not sign in.")
+        case .websiteHasQuery: return Problem(field: .website, text: "Leave out everything from the first ? or #. It can hold a secret, and checks are saved as plain text.")
         case .destinationNotAllowed:
-            return Problem(field: subject == .resolver ? .resolver : .host, text: "A check cannot go to this address. Enter the address of one host.")
+            return Problem(field: subject == .website ? .website : subject == .resolver || needsResolver ? .resolver : .host, text: "A check cannot go to this address. Enter the address of one host.")
         }
     }
 }

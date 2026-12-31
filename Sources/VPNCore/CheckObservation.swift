@@ -1,5 +1,6 @@
 /// Everything a run can have seen. A closed set: nothing a network peer sent is
-/// kept except addresses that were parsed.
+/// kept except addresses that were parsed, a status, and the host of a redirect
+/// that could have been typed.
 public enum CheckObservation: Hashable, Sendable {
     // MARK: Opening a connection
 
@@ -34,6 +35,26 @@ public enum CheckObservation: Hashable, Sendable {
     case queryRefused
     /// The query could not be sent.
     case notSent
+
+    // MARK: Asking for a page
+
+    /// Where an answer sends whoever asked.
+    public enum Redirect: Hashable, Sendable {
+        case host(String)
+        /// No target, more than one, or none that can be named.
+        case unnamed
+    }
+
+    /// The server's answer, from 200 to 599. Nothing is said about the page.
+    case answered(status: Int, redirect: Redirect?)
+    /// Nothing was asked of this server.
+    case certificateNotTrusted
+    /// The encrypted connection was not made, for another reason.
+    case encryptionFailed
+    /// The server ended the connection without an answer.
+    case noResponse
+    /// What came is not the beginning of an HTTP answer, or too long for one.
+    case invalidResponse
 
     // MARK: Any run
 
@@ -70,6 +91,13 @@ extension CheckDefinition {
             switch expect {
             case .anyAddress: return addresses.isEmpty ? .failed : .pass
             case .addressWithin(let prefix): return addresses.contains(where: prefix.contains) ? .pass : .failed
+            }
+        case .website(_, let expect):
+            guard let expect else { return nil }
+            guard case .answered(let status, _) = observation else { return .failed }
+            switch expect {
+            case .successOrRedirect: return (200..<400).contains(status) ? .pass : .failed
+            case .success: return (200..<300).contains(status) ? .pass : .failed
             }
         }
     }

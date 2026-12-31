@@ -213,7 +213,7 @@ let package = Package(
             name: "VPNCoreTests",
             dependencies: ["VPNCore"]
         ),
-        .testTarget(name: "LocalChecksTests", dependencies: ["LocalChecks", "VPNCore"]),
+        .testTarget(name: "LocalChecksTests", dependencies: ["TestFolders", "LocalChecks", "VPNCore"]),
         .testTarget(
             name: "PrivilegedIPCTests",
             dependencies: ["TestFolders", "PrivilegedIPC"]

@@ -78,7 +78,7 @@ The Helper page in the main window shows "Paused", the popover shows "Helper: pa
 A file that the app keeps on this Mac could not be used. The app does not replace a damaged file by itself. Each problem has its own block, and more than one can show at the same time:
 
 - **Profiles could not be read.** The app could not open the profile list, for example because of its permissions. Fix the cause named in the block, then choose Try Again.
-- **The profile list is damaged.** With a valid backup, Restore from Backup brings the profiles back and keeps a copy of the damaged file. Without one, only Export Diagnostic… is offered; the exported report has no secrets. A restore is refused while the saved checks cannot be read; the message says what to do.
+- **The profile list is damaged.** With a valid backup, Restore from Backup brings the profiles back and keeps a copy of the damaged file. Without one, only Export Diagnostic… is offered; the exported report has no secrets. A restore is refused while the saved checks cannot be read; the message says what to do. It removes the checks of every VPN first, so they are gone also when the restore then fails.
 - **Your profiles were saved by a newer version.** Update the app. Restore is not offered, and the file stays as it is.
 - **Cleanup records are damaged.** Until they are restored or discarded, profiles cannot be changed, deleted or connected, and Restore from Backup is not offered for a damaged profile list. Try Restore Cleanup Records first. Discard… loses pending deletions and helper lease records: saved credentials of deleted profiles may stay in the Keychain, and helper leases may stay until the helper is removed. If only the cleanup records are damaged, this block shows above the profile's page instead.
 
@@ -124,6 +124,10 @@ root, real-gateway and accessibility checks.
 ## A check of a local address fails
 
 macOS 15 and later ask before an app may contact devices on your local network. Without that permission, a check of a local address may fail, for example with "Could not connect" or "The query could not be sent", the same as for a host that is not there. The app cannot tell the two apart. Look in System Settings, Privacy & Security, Local Network, and turn on Zeo VPN Bar.
+
+## A check of a VPN is skipped
+
+The row says why. "This VPN's tunnel is not ready" passes when the VPN has reconnected. "This version of the app sends no traffic through a VPN" stays: a normal build connects, but has no routes through the tunnel yet. "This VPN has no route to the address" means that the VPN's gateway did not send a route for it, or that another connected VPN holds that route.
 
 ## The checks file is damaged
 

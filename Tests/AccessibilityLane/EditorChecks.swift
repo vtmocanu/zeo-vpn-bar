@@ -86,7 +86,7 @@ struct EditorChecks {
     /// Never read what the open dialog lists: it can be long, and is the user's.
     static let fileLists: Set<String> = [kAXOutlineRole, kAXTableRole, kAXBrowserRole, kAXListRole, kAXGridRole]
     static let footer = ["Cancel", "Save", "Save and connect"]
-    static let tabs = ["General", "Sign-in and trust"]
+    static let tabs = ["General", "Sign-in and trust", "Checks"]
 
     // MARK: Steps
 
