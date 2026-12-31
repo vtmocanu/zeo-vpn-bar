@@ -50,6 +50,9 @@ public enum HelperRegistration {
 /// signed helper identity before activation.
 public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable {
     private let connection: NSXPCConnection
+    #if ZEOVPN_OPENVPN
+    private let interruptions = InterruptionCount()
+    #endif
 
     /// `invalidated` is called once the connection can no longer be used.
     public init(
@@ -69,6 +72,10 @@ public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable
         // accepts the pre-validated requirement value.
         connection.setCodeSigningRequirement(helperRequirement.value)
         connection.invalidationHandler = invalidated
+        #if ZEOVPN_OPENVPN
+        // Ordinary requests go on: the system starts the helper again.
+        connection.interruptionHandler = { [interruptions] in interruptions.add() }
+        #endif
         connection.resume()
     }
 
@@ -77,8 +84,13 @@ public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable
     }
 
     #if ZEOVPN_OPENVPN
-    public func send(_ request: Data, channel: FileHandle, over _: UInt64) async throws -> Data {
-        try await call(PrivilegedIPCChannelService.self) { $0.perform(request, channel: channel, withReply: $1) }
+    public var helperConnection: HelperConnectionNumber { HelperConnectionNumber(interruptions: interruptions.value) }
+
+    public func send(_ request: Data, channel: FileHandle, over connection: HelperConnectionNumber) async throws -> Data {
+        guard connection.interruptions == interruptions.value else {
+            throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
+        }
+        return try await call(PrivilegedIPCChannelService.self) { $0.perform(request, channel: channel, withReply: $1) }
     }
     #endif
 
@@ -109,4 +121,15 @@ public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable
         connection.invalidate()
     }
 }
+
+#if ZEOVPN_OPENVPN
+/// How often the helper has ended while a connection to it was open.
+private final class InterruptionCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count: UInt64 = 0
+
+    var value: UInt64 { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
+}
+#endif
 #endif

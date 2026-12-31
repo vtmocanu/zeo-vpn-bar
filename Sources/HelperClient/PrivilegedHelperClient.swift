@@ -13,8 +13,8 @@ public actor PrivilegedHelperClient {
     private let clientVersions: SupportedProtocolVersions
     private var negotiatedVersion = PrivilegedIPCWireContract.negotiationProtocolVersion
     /// The connection that ``negotiatedVersion`` was agreed on. Nil when it was
-    /// replaced meanwhile, so that it is not certain.
-    private var negotiatedConnection: UInt64?
+    /// replaced or interrupted meanwhile, so that it is not certain.
+    private var negotiatedConnection: HelperConnectionNumber?
 
     public init(
         transport: PrivilegedIPCTransport,
@@ -33,7 +33,7 @@ public actor PrivilegedHelperClient {
         let payload = PayloadEncoders.negotiateRequestPayload(
             NegotiateRequest(supportedProtocolVersions: clientVersions)
         )
-        let connection = transport.connectionNumber
+        let connection = transport.helperConnection
         let frame = try await roundTrip(
             protocolVersion: PrivilegedIPCWireContract.negotiationProtocolVersion,
             operation: .negotiate,
@@ -56,7 +56,7 @@ public actor PrivilegedHelperClient {
                 throw PrivilegedHelperClientError.malformedResponse
             }
             negotiatedVersion = negotiated.selectedProtocolVersion
-            negotiatedConnection = transport.connectionNumber == connection ? connection : nil
+            negotiatedConnection = transport.helperConnection == connection ? connection : nil
             return negotiated
         }
     }
