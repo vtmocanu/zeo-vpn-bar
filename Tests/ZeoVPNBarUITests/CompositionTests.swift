@@ -52,7 +52,7 @@ struct CompositionTests {
         #expect(HelperStatus.resolve(registration: observation.registration, probe: observation.probe) == .notIncludedInThisBuild)
     }
 
-    /// Only builds the graph: nothing is read before a model starts.
+    /// Starts no model, so no profile and no saved password is read.
     @Test("only a build with the switch offers an import")
     func importNeedsTheSwitch() {
         #if ZEOVPN_OPENVPN

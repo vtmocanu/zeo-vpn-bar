@@ -481,6 +481,8 @@ struct OpenVPNImportModelTests {
         let folder = harness.storeDirectory.appending(path: "openvpn")
         func settingsFiles() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) }
         #expect(try settingsFiles() == Set(ids.map(\.rawValue)) && harness.backend.itemCount == 2)
+        let settings = try Data(contentsOf: folder.appending(path: ids[1].rawValue))
+        let keys = harness.backend.storedAccounts.filter { $0.hasPrefix(ids[1].rawValue + ":") }
 
         let without = await harness.restarted(openVPN: false).model
         #expect(without.storeStatus == .ready && !without.manifestInRecovery)
@@ -491,7 +493,11 @@ struct OpenVPNImportModelTests {
         }
         await without.deleteProfile(ids[0])
         #expect(without.profileMessages[ids[0]] == nil && without.pendingDeletions.isEmpty)
-        #expect(harness.backend.itemCount == 1 && harness.backend.storedAccounts.allSatisfy { $0.hasPrefix(ids[1].rawValue + ":") })
+        #expect(keys.count == 1 && harness.backend.storedAccounts == keys)
+        // Before the next save, which would write both files again.
+        for file in [harness.paths.profilesFile, harness.paths.profilesBackupFile] {
+            #expect(try !String(contentsOf: file, encoding: .utf8).contains(ids[0].rawValue))
+        }
         let editor = ProfileEditor(model: without, mode: .edit(ids[1]))
         editor.draft.displayName = "Renamed"
         #expect(await editor.save())
@@ -501,7 +507,8 @@ struct OpenVPNImportModelTests {
 
         let with = await harness.restarted(openVPN: true).model
         #expect(with.storeStatus == .ready && with.profiles == without.profiles)
-        #expect(try settingsFiles() == [ids[1].rawValue])
+        #expect(try settingsFiles() == [ids[1].rawValue] && Data(contentsOf: folder.appending(path: ids[1].rawValue)) == settings)
+        #expect(harness.backend.storedAccounts == keys)
         guard case .complete = with.openVPNStates[ids[1]] else { Issue.record("the renamed import is not complete"); return }
     }
 }
