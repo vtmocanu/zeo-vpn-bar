@@ -121,8 +121,25 @@ final class SignInTests {
         #expect(client.isStillInItsFirstConnection)
     }
 
-    /// The server starts over: the token is the sign-in of the new connection.
+    /// The network was gone: the token is the sign-in of the new connection.
     @Test func aTokenReconnectsWithoutTheCode() throws {
+        let server = try TestServer(
+            keys, oneClient: true, options: ["keepalive 1 3", "auth-gen-token 0 external-auth"], signIn: { _ in .accept })
+        defer { server.stop() }
+        let client = try client(server, code: "123456")
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        server.freeze()
+        #expect(client.waitForReconnecting())
+        server.thaw()
+        #expect(client.waitForSecondConnection())
+        let requests = try #require(server.desk?.requests)
+        #expect(requests.first == Self.withCode)
+        #expect(requests.count >= 2 && requests.dropFirst().allSatisfy { $0.password.hasPrefix("SESS_ID") })
+    }
+
+    /// A server that says that it starts over takes its token back with that.
+    @Test func anAnnouncedRestartNeedsANewSignIn() throws {
         let server = try TestServer(
             keys, options: ["explicit-exit-notify 1", "persist-key", "auth-gen-token 0 external-auth"], signIn: { _ in .accept })
         defer { server.stop() }
@@ -130,10 +147,28 @@ final class SignInTests {
         defer { client.finish() }
         try #require(client.waitForConnection() != nil)
         server.restart()
-        #expect(client.waitForSecondConnection())
-        let requests = try #require(server.desk?.requests)
-        #expect(requests.first == Self.withCode)
-        #expect(requests.count == 2 && requests.dropFirst().allSatisfy { $0.password.hasPrefix("SESS_ID") })
+        #expect(client.waitForEnd() == .signInNeeded)
+        #expect(server.desk?.requests == [Self.withCode])
+    }
+
+    /// The helper is slow to read, and the server ends the connection meanwhile.
+    /// The library then stops by itself while a clock tick is due already.
+    @Test func anEndAfterASlowReportIsTheEndOfTheRun() throws {
+        let server = try TestServer(keys, signIn: { _ in .accept })
+        defer { server.stop() }
+        let desk = try #require(server.desk)
+        for _ in 0..<5 {
+            let client = try Client(keys, server) {
+                $0.username = "user.a"
+                $0.password = SecretBytes(copying: Array("first password".utf8))
+            } during: { event in
+                guard event == .connected else { return }
+                desk.endTheClient()
+                usleep(500_000)
+            }
+            defer { client.finish() }
+            #expect(client.waitForEnd() == .endedByServer)
+        }
     }
 
     /// The server gives a token, takes it at one renewal of the keys and refuses

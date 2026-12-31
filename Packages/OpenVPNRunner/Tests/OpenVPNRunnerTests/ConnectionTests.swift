@@ -16,7 +16,8 @@ final class Client: @unchecked Sendable {
     private var end: OpenVPNConnectionEnd?
 
     init(_ keys: TestKeys, _ server: TestServer, tcp: Bool = false, stopFirst: Bool = false,
-         change: (inout OpenVPNStart) throws -> Void = { _ in }) throws {
+         change: (inout OpenVPNStart) throws -> Void = { _ in },
+         during: @escaping @Sendable (OpenVPNConnectionEvent) -> Void = { _ in }) throws {
         var ends: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &ends) == 0)
         tunnel = ends[0]
@@ -27,7 +28,10 @@ final class Client: @unchecked Sendable {
         let box = Box()
         connection = try #require(OpenVPNConnection(
             gateway: gateway, allowsCBC: start.allowsCBC, allowsCompression: start.compression?.needsConsent == true, tunnel: otherEnd,
-            onEvent: { box.client?.add($0) }))
+            onEvent: { event in
+                box.client?.add(event)
+                during(event)
+            }))
         box.client = self
         if stopFirst { connection.stop() }
         let request = Request(start)

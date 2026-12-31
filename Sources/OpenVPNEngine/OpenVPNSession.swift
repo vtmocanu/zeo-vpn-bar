@@ -39,6 +39,8 @@ actor OpenVPNSession: EngineSession {
         var code: SecretBytes?
         var keyPassphrase: SecretBytes?
         var question: SecretBytes?
+        /// Of the open question. It goes back with the answer.
+        var cookie: SecretBytes?
     }
 
     nonisolated let events: AsyncStream<EngineEvent>
@@ -67,10 +69,9 @@ actor OpenVPNSession: EngineSession {
     /// to a question of the server is good for one start, whatever becomes of
     /// it.
     private var signIn = SignIn()
-    /// The open question and what goes back with the answer. The runner that
-    /// brought it has ended, and nothing runs while it is open.
+    /// The open question. The runner that brought it has ended, and nothing runs
+    /// while it is open.
     private var prompt: ChallengePromptID?
-    private var cookie: SecretBytes?
     private var questions: UInt32 = 0
     /// The helper has an engine for this attempt, or may have one because its
     /// answer was lost.
@@ -354,7 +355,7 @@ actor OpenVPNSession: EngineSession {
         self.channel = nil
         questions += 1
         prompt = id
-        cookie = question.takeCookie()
+        signIn.cookie = question.takeCookie()
         emit(.authenticationChallenge(form))
     }
 
@@ -375,7 +376,7 @@ actor OpenVPNSession: EngineSession {
     func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
         guard !isStopping, prompt == response.promptID, let answer = Self.answer(in: response) else { return .stalePrompt }
         prompt = nil
-        signIn.question = cookie.take()
+        signIn.question = signIn.cookie.take()
         signIn.code = consume answer
         startEnded = false
         Task { await self.startWithTheAnswer() }
@@ -438,7 +439,6 @@ actor OpenVPNSession: EngineSession {
         unsent = nil
         signIn = SignIn()
         prompt = nil
-        cookie = nil
     }
 
     private func stopEngine() async {

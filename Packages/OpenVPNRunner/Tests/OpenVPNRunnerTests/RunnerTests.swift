@@ -90,8 +90,9 @@ private final class Program: @unchecked Sendable {
 
     /// The app sees the end of the channel.
     var appSeesTheEnd: Bool {
-        var limit = timeval(tv_sec: 20, tv_usec: 0)
-        setsockopt(app, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        // The start has made this end one that does not wait.
+        var entry = pollfd(fd: app, events: Int16(POLLIN), revents: 0)
+        guard poll(&entry, 1, 20_000) == 1 else { return false }
         var byte: UInt8 = 0
         return recv(app, &byte, 1, 0) == 0
     }

@@ -1,6 +1,7 @@
 #include <zeo-openvpn3-defines.h>
 
 #include <client/ovpncli.hpp>
+#include <openvpn/time/time.hpp>
 #include <openssl/crypto.h>
 
 #include <algorithm>

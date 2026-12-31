@@ -229,7 +229,7 @@ struct OpenVPNProfileSection: View {
                 if !display.servers.isEmpty { OpenVPNList(title: "Imported servers", lines: display.servers) }
                 if display.asksForUsername {
                     OpenVPNUsernameField(model: model, profileID: profileID, saved: display.username ?? "")
-                        .id([profileID.rawValue.uuidString, display.username ?? ""])
+                        .id([profileID.rawValue, display.username ?? ""])
                 }
                 // Once it is time to warn, the page's own warning says it.
                 if let certificate = display.certificate, !certificate.warns, let expiry = certificate.expiry {

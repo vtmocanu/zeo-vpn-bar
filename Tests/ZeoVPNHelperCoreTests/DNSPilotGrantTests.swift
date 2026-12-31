@@ -143,9 +143,9 @@ struct DNSPilotGrantTests {
     @Test("names of the profile: approved apart from the gateway's, covered by an added name too, and published only while asked for")
     func profileNames() throws {
         func asking(_ names: [String], domains: [String] = ["corp.example", "lab.example"]) throws -> DNSPilotSubject {
-            let base = try subject(domains: domains)
+            let base = try subject()
             return try #require(DNSPilotSubject(profileID: base.profileID, endpoint: base.endpoint, serverCheck: base.serverCheck, servers: base.servers,
-                                                domains: base.domains, profileDomains: names.map(domain)))
+                                                domains: domains.map(domain), profileDomains: names.map(domain)))
         }
         func names(_ grant: DNSPilotGrant, _ asked: DNSPilotSubject) -> [String]? { grant.extraDomains(for: asked, uid: 501)?.map(\.rawValue) }
         let approved = try grant(entries: [asking(["one.example", "two.example"])])

@@ -33,8 +33,11 @@ stack_libraries=(openvpn3client ssl crypto lz4)
 # include/zeo-openvpn3-defines.h, which is included before anything else.
 # USE_TUN_BUILDER makes the library hand addresses, routes and DNS to its host.
 # Without it the library on macOS opens its own utun and runs route itself.
+# OPENVPN_IO_REQUIRES_STOP ends the library's loop at the end of a connection.
+# Without it a clock tick that is due at that moment comes again and again, and
+# the loop never ends.
 library_defines=(ASIO_STANDALONE USE_ASIO HAVE_LZ4 USE_OPENSSL USE_TUN_BUILDER
-    OPENVPN_CORE_API_VISIBILITY_HIDDEN)
+    OPENVPN_CORE_API_VISIBILITY_HIDDEN OPENVPN_IO_REQUIRES_STOP)
 frameworks=(CoreFoundation IOKit CoreServices SystemConfiguration)
 
 fail() {

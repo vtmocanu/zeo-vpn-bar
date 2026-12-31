@@ -150,9 +150,10 @@ struct EngineRequestEncodeTests {
     }
 
     private func openVPNGateways() throws -> ProfileGateways {
-        try #require(ProfileGateways(
+        let digest = try #require(OpenVPNTrustDigest(rawValue: Self.digestText))
+        return try #require(ProfileGateways(
             endpoints: [VPNEndpoint(host: "vpn.example.com", port: 1_194), VPNEndpoint(host: "backup.example.com", port: 443)],
-            checks: [.openVPNTrust(#require(OpenVPNTrustDigest(rawValue: Self.digestText)))]))
+            checks: [.openVPNTrust(digest)]))
     }
 
     @Test

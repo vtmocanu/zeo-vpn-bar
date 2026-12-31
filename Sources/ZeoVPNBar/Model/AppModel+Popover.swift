@@ -73,7 +73,7 @@ extension AppModel {
     /// or does not have the profile's engine.
     func noRouteWarning(for profile: VPNProfile) -> String? {
         #if ZEOVPN_ROUTE_SLICE
-        (profile.backend == .openConnect || importsOpenVPN) && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? noRoute : nil
+        (profile.backend == .openConnect || importsOpenVPN) && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? Self.noRoute : nil
         #else
         nil
         #endif

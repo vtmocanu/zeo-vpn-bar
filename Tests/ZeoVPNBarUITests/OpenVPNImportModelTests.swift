@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OpenVPNImport
+import PrivilegedIPC
 @testable import ProfileStore
 import SwiftUI
 import Testing
@@ -12,7 +13,7 @@ import VPNRuntime
 @Suite("OpenVPN import window", .timeLimit(.minutes(1)))
 @MainActor
 struct OpenVPNImportModelTests {
-    private static let fingerprint = Array(repeating: "AB", count: 32).joined(separator: ":")
+    private nonisolated static let fingerprint = Array(repeating: "AB", count: 32).joined(separator: ":")
 
     private static let staticKey: String = {
         let label = "OpenVPN Static key V1"
@@ -430,7 +431,7 @@ struct OpenVPNImportModelTests {
         #expect(delivery.questions == 0 && delivery.presented == 0)
     }
 
-    private static let authority = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
+    private nonisolated static let authority = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
 
     @Test("the approval of names says when the rules accept any server of an authority, and when they are not those of the file now", arguments: [
         (OpenVPN.ServerTrust.authority(authority, mark: .extendedKeyUsage, name: nil), NamesApprovalReview.RulesNote?.some(.anyServer)),
@@ -465,7 +466,7 @@ struct OpenVPNImportModelTests {
     private struct OneProposal: NamesApprovalService {
         let proposal: NamesProposal
         func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading { .init(waiting: proposal) }
-        func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer { .notCurrent }
+        func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, answer: NamesAnswerID, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer { .notCurrent }
         func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer { .done }
     }
 
@@ -509,7 +510,7 @@ struct OpenVPNImportModelTests {
     /// one with it.
     @Test("without the engine imports are listed, renamed and deleted with their keys, and nothing goes into recovery")
     func handledWithoutTheEngine() async throws {
-        let harness = try await UIHarness.make(profiles: [try UIFixtures.profile(UIFixtures.nameA)], openVPN: true)
+        var harness: UIHarness! = try await UIHarness.make(profiles: [try UIFixtures.profile(UIFixtures.nameA)], openVPN: true)
         var ids: [ProfileID] = []
         for name in ["First", "Second"] {
             let model = OpenVPNImportModel(app: harness.model)
@@ -524,7 +525,8 @@ struct OpenVPNImportModelTests {
         let settings = try Data(contentsOf: folder.appending(path: ids[1].rawValue))
         let keys = harness.backend.storedAccounts.filter { $0.hasPrefix(ids[1].rawValue + ":") }
 
-        let without = await harness.restarted(openVPN: false).model
+        let after = await harness.restarted(openVPN: false)
+        let without = after.model
         #expect(without.storeStatus == .ready && !without.manifestInRecovery)
         #expect(without.profiles == harness.model.profiles && without.profiles.map(\.displayName) == [UIFixtures.nameA, "First", "Second"])
         #expect(!without.importsOpenVPN)
@@ -545,10 +547,13 @@ struct OpenVPNImportModelTests {
         // It does not know the settings files, so it leaves them.
         #expect(try settingsFiles() == Set(ids.map(\.rawValue)))
 
-        let with = await harness.restarted(openVPN: true).model
+        // Nothing is removed while the first copy may still import.
+        harness = nil
+        #expect(await eventually { OpenVPNPresence(paths: after.paths).beginAlone() })
+        let with = await after.restarted(openVPN: true).model
         #expect(with.storeStatus == .ready && with.profiles == without.profiles)
         #expect(try settingsFiles() == [ids[1].rawValue] && Data(contentsOf: folder.appending(path: ids[1].rawValue)) == settings)
-        #expect(harness.backend.storedAccounts == keys)
+        #expect(after.backend.storedAccounts == keys)
         guard case .complete = with.openVPNStates[ids[1]] else { Issue.record("the renamed import is not complete"); return }
     }
 }
