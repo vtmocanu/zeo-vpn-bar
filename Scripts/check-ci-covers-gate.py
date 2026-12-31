@@ -20,15 +20,18 @@ CHECKED = {"test", "test:route-slice", "test:tsan"}
 # every job. With one, exactly these may be skipped, and must be.
 SKIPPED = ["app-and-lanes", "compile-checks", "route-slice-tests", "thread-sanitizer", "unit-tests"]
 REQUIRE = f"""          skipped='[]'
-          if [ -n "$TESTED_RUN" ]; then
+          if [[ "$TESTED_RUN" =~ ^[1-9][0-9]*$ ]]; then
             echo "These files were tested by run $TESTED_RUN."
             skipped='{json.dumps(SKIPPED)}'
           fi
           jq -e --argjson skipped "$skipped" 'del(.["already-tested"]) | length > 0
             and all(to_entries[]; .value.result == (if .key | IN($skipped[]) then "skipped" else "success" end))' <<<"$RESULTS" >/dev/null
 """
-RUNS_UNLESS_TESTED = ("${{ !cancelled() && needs.openconnect-stack.result == 'success'"
-                      " && needs.already-tested.outputs.run == '' }}")
+TESTED_RUN = ("      TESTED_RUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'"
+              " && needs.already-tested.result == 'success' && needs.already-tested.outputs.run || '' }}\n")
+RUNS_UNLESS_TESTED = ("${{ !cancelled() && needs.openconnect-stack.result == 'success' && (github.event_name != 'push'"
+                      " || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success'"
+                      " || needs.already-tested.outputs.run == '') }}")
 RUNS_ALWAYS = "github.event_name == 'workflow_dispatch' || !github.event.repository.private"
 
 
@@ -76,11 +79,12 @@ def main():
     jobs = set(re.findall(r"^  ([\w-]+):", body, re.M))
     needs = re.search(r"^  gate:\n(?:    .*\n)*?    needs: \[(.*)\]$", workflow, re.M)
     waited = set(re.split(r",\s*", needs[1])) if needs else set()
-    problems += [f"the job gate does not wait for {name}" for name in sorted(jobs - {"gate", "tested-files"} - waited)]
+    problems += [f"the job gate does not wait for {name}" for name in sorted(jobs - {"gate"} - waited)]
 
-    if REQUIRE not in body[body.index("\n  gate:\n"):] + "\n":
+    own = body[body.index("\n  gate:\n"):] + "\n"
+    if REQUIRE not in own or TESTED_RUN not in own:
         problems.append("the job gate does not require every job's success")
-    for name in sorted(jobs - {"gate", "tested-files"}):
+    for name in sorted(jobs - {"gate"}):
         condition = re.search(rf"^  {name}:\n(?:    .*\n)*?    if: (.*)$", body, re.M)
         if not condition or condition[1] != (RUNS_UNLESS_TESTED if name in SKIPPED else RUNS_ALWAYS):
             problems.append(f"the job {name} can be skipped for another reason")

@@ -53,14 +53,15 @@ jobs:
     permissions:
       contents: read
       actions: read
+      issues: read
+      pull-requests: read
     outputs:
-      tree: ${{ steps.find.outputs.tree }}
       run: ${{ steps.find.outputs.run }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - name: Look for a run that has tested exactly these files
         id: find
@@ -126,7 +127,7 @@ jobs:
           key: ${{ steps.key.outputs.entry }}
 
   unit-tests:
-    if: ${{ !cancelled() && needs.openconnect-stack.result == 'success' && needs.already-tested.outputs.run == '' }}
+    if: ${{ !cancelled() && needs.openconnect-stack.result == 'success' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
     needs: [already-tested, openconnect-stack]
     runs-on: xcode-27
     timeout-minutes: 60
@@ -152,7 +153,7 @@ jobs:
         run: Scripts/run-checked-tests.py test
 
   route-slice-tests:
-    if: ${{ !cancelled() && needs.openconnect-stack.result == 'success' && needs.already-tested.outputs.run == '' }}
+    if: ${{ !cancelled() && needs.openconnect-stack.result == 'success' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
     needs: [already-tested, openconnect-stack]
     runs-on: xcode-27
     timeout-minutes: 60
@@ -173,7 +174,7 @@ jobs:
         run: Scripts/run-checked-tests.py test:route-slice
 
   thread-sanitizer:
-    if: ${{ !cancelled() && needs.openconnect-stack.result == 'success' && needs.already-tested.outputs.run == '' }}
+    if: ${{ !cancelled() && needs.openconnect-stack.result == 'success' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
     needs: [already-tested, openconnect-stack]
     runs-on: xcode-27
     timeout-minutes: 60
@@ -197,7 +198,7 @@ jobs:
 
   # What must compile, and what must not.
   compile-checks:
-    if: ${{ !cancelled() && needs.openconnect-stack.result == 'success' && needs.already-tested.outputs.run == '' }}
+    if: ${{ !cancelled() && needs.openconnect-stack.result == 'success' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
     needs: [already-tested, openconnect-stack]
     runs-on: xcode-27
     timeout-minutes: 60
@@ -233,7 +234,7 @@ jobs:
         run: task build:live-xpc
 
   app-and-lanes:
-    if: ${{ !cancelled() && needs.openconnect-stack.result == 'success' && needs.already-tested.outputs.run == '' }}
+    if: ${{ !cancelled() && needs.openconnect-stack.result == 'success' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
     needs: [already-tested, openconnect-stack]
     runs-on: xcode-27
     timeout-minutes: 60
@@ -309,7 +310,7 @@ jobs:
     timeout-minutes: 5
     env:
       RESULTS: ${{ toJSON(needs) }}
-      TESTED_RUN: ${{ needs.already-tested.outputs.run }}
+      TESTED_RUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.already-tested.result == 'success' && needs.already-tested.outputs.run || '' }}
       TESTS: ${{ needs.unit-tests.outputs.tests }}
       TSAN_TESTS: ${{ needs.thread-sanitizer.outputs.tests }}
     steps:
@@ -317,7 +318,7 @@ jobs:
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
           skipped='[]'
-          if [ -n "$TESTED_RUN" ]; then
+          if [[ "$TESTED_RUN" =~ ^[1-9][0-9]*$ ]]; then
             echo "These files were tested by run $TESTED_RUN."
             skipped='["app-and-lanes", "compile-checks", "route-slice-tests", "thread-sanitizer", "unit-tests"]'
           fi
@@ -325,22 +326,7 @@ jobs:
             and all(to_entries[]; .value.result == (if .key | IN($skipped[]) then "skipped" else "success" end))' <<<"$RESULTS" >/dev/null
       # Both jobs run the whole suite, so a part that one of them lost shows here.
       - name: Compare the test counts
-        if: needs.already-tested.outputs.run == ''
+        if: env.TESTED_RUN == ''
         run: |
           echo "unit tests: $TESTS, under Thread Sanitizer: $TSAN_TESTS"
           [[ "$TESTS" =~ ^[1-9][0-9]*$ && "$TESTS" = "$TSAN_TESTS" ]]
-
-  # Its name records which files this run has tested in full, for already-tested
-  # on main. It runs only after a green gate, and tests nothing itself.
-  tested-files:
-    name: tested files ${{ needs.already-tested.outputs.tree }}
-    if: github.event_name == 'pull_request' && needs.already-tested.outputs.tree != ''
-    needs: [already-tested, gate]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Record the tree
-        env:
-          TREE: ${{ needs.already-tested.outputs.tree }}
-        run: echo "$TREE"
