@@ -29,6 +29,7 @@ actor OpenConnectSession: EngineSession {
     private var polling: Task<Void, Never>?
     private var lastStatus: EngineStatusResult?
     private var helperDiagnostics: [EngineDiagnosticLine] = []
+    private var helperDiagnosticsAppended: UInt64?
     private var lastPublishedDiagnostics = EngineDiagnostics.empty
     private var diagnostics: [EngineDiagnosticLine] = []
     /// Every app-side line appended this attempt, retained or not.
@@ -331,6 +332,8 @@ actor OpenConnectSession: EngineSession {
             case .success(let status):
                 guard !stopping else { return }
                 helperDiagnostics = status.diagnostics
+                // At its highest value the count stands still and says nothing.
+                helperDiagnosticsAppended = status.diagnosticsAppended.flatMap { $0 < EngineWireLimits.diagnosticsMaximumCount ? $0 : nil }
                 publishDiagnostics()
                 #if ZEOVPN_ROUTE_SLICE
                 // Before any state event, so the details are complete before
@@ -378,7 +381,8 @@ actor OpenConnectSession: EngineSession {
         // The count is part of the comparison: a repeated line that leaves
         // both windows unchanged is still a new line.
         let snapshot = EngineDiagnostics(
-            localAppended: diagnosticsAppended, localWindow: diagnostics, helperWindow: helperDiagnostics
+            localAppended: diagnosticsAppended, localWindow: diagnostics,
+            helperAppended: helperDiagnosticsAppended, helperWindow: helperDiagnostics
         )
         guard snapshot != lastPublishedDiagnostics else { return }
         lastPublishedDiagnostics = snapshot

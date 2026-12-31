@@ -13,6 +13,8 @@ public enum EngineWireLimits {
     public static let pkcs12ChunkCharacters = 4_096
     public static let pkcs12MaximumChunks = 10
     public static let diagnosticsMaximumLines = 16
+    /// Where the count of diagnostic lines stops: then it only says "at least".
+    public static let diagnosticsMaximumCount: UInt64 = 1_000_000_000
 }
 
 public enum EngineState: String, CaseIterable, Sendable {
@@ -94,6 +96,7 @@ public enum EngineResultError: Error, Equatable, Sendable {
     case invalidEngineState
     case inconsistentStatus
     case tooManyDiagnostics
+    case inconsistentDiagnosticsCount
 }
 
 /// An AnyConnect client certificate for one engine: the encrypted PKCS#12
@@ -346,16 +349,21 @@ public struct EngineStatusResult: Equatable, Sendable {
     public let exitReason: EngineExitReason?
     /// At most 16 lines.
     public let diagnostics: [EngineDiagnosticLine]
+    /// The lines this attempt has had, also those no longer in `diagnostics`.
+    /// On the wire on route-slice sessions only, where a helper always knows it.
+    public let diagnosticsAppended: UInt64?
     /// Route-slice sessions only.
     public let network: EngineNetworkReport?
 
-    /// An exit reason requires `exited`; metadata is absent while `starting`.
+    /// An exit reason requires `exited`; metadata is absent while `starting`;
+    /// the lines are the last ones of the count.
     public init(
         engineState: EngineState,
         interfaceName: TunnelInterfaceName?,
         metadata: EngineNetworkMetadata?,
         exitReason: EngineExitReason?,
         diagnostics: [EngineDiagnosticLine],
+        diagnosticsAppended: UInt64? = nil,
         network: EngineNetworkReport? = nil
     ) throws {
         guard exitReason == nil || engineState == .exited,
@@ -366,11 +374,17 @@ public struct EngineStatusResult: Equatable, Sendable {
         guard diagnostics.count <= EngineWireLimits.diagnosticsMaximumLines else {
             throw EngineResultError.tooManyDiagnostics
         }
+        if let count = diagnosticsAppended {
+            guard count <= EngineWireLimits.diagnosticsMaximumCount,
+                  UInt64(diagnostics.count) == min(count, UInt64(EngineWireLimits.diagnosticsMaximumLines))
+            else { throw EngineResultError.inconsistentDiagnosticsCount }
+        }
         self.engineState = engineState
         self.interfaceName = interfaceName
         self.metadata = metadata
         self.exitReason = exitReason
         self.diagnostics = diagnostics
+        self.diagnosticsAppended = diagnosticsAppended
         self.network = network
     }
 }

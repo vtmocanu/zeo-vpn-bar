@@ -76,6 +76,33 @@ struct RouteSliceNetworkReportTests {
         #expect(members["network"] == nil)
     }
 
+    @Test("a route-slice session carries the count of diagnostic lines, a number or null; v2 never does")
+    func diagnosticsCount() throws {
+        let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
+        #expect(PrivilegedIPCOperation.engineStatus.successResultKeys(protocolVersion: slice)
+            == ["diagnostics", "diagnosticsAppended", "engineState", "exitReason", "interfaceName", "metadata", "network"])
+        let lines = (0..<16).map { EngineDiagnosticLine(rawValue: "line \($0)")! }
+        func result(_ count: UInt64?) throws -> EngineStatusResult {
+            try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: lines, diagnosticsAppended: count)
+        }
+        for count in [nil, 16, 40, EngineWireLimits.diagnosticsMaximumCount] as [UInt64?] {
+            let payload = PayloadEncoders.engineStatusResultPayload(try result(count), routeSlice: true)
+            #expect(try ResultPayloadDecoders.decodeEngineStatus(payload, routeSlice: true) == result(count))
+        }
+        guard case .object(let v2) = PayloadEncoders.engineStatusResultPayload(try result(40)),
+              case .object(var members) = PayloadEncoders.engineStatusResultPayload(try result(40), routeSlice: true)
+        else { Issue.record("not an object"); return }
+        #expect(v2["diagnosticsAppended"] == nil)
+        #expect(members["diagnosticsAppended"] == .number("40"))
+        // Not the lines' count, over the bound, or not a plain whole number.
+        for bad in [.number("15"), .number("1000000001"), .number("-1"), .number("40.0"), .number("4e1"), .number("99999999999999999999"), .string("40")] as [JSONValue] {
+            members["diagnosticsAppended"] = bad
+            #expect(throws: (any Error).self) { try ResultPayloadDecoders.decodeEngineStatus(.object(members), routeSlice: true) }
+        }
+        members["diagnosticsAppended"] = nil
+        #expect(throws: (any Error).self) { try ResultPayloadDecoders.decodeEngineStatus(.object(members), routeSlice: true) }
+    }
+
     @Test("bounds: at most 32 skipped, overflow only beside a full list, counts bounded, unknown tokens and non-canonical prefixes refused")
     func bounds() throws {
         #expect(throws: (any Error).self) { try report(skipped: 33) }
@@ -517,7 +544,8 @@ struct RouteSliceNetworkReportTests {
             },
             addedDomains: own, ownDNSServers: [address("198.51.100.201"), address("198.51.100.202"), address("198.51.100.203")])
         let result = try EngineStatusResult(engineState: .exited, interfaceName: TunnelInterfaceName(rawValue: "utun1023"), metadata: metadata,
-                                            exitReason: .engineExited, diagnostics: diagnostics, network: network)
+                                            exitReason: .engineExited, diagnostics: diagnostics,
+                                            diagnosticsAppended: EngineWireLimits.diagnosticsMaximumCount, network: network)
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
         let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: slice, operation: .engineStatus,
                                                           body: .success(PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)))

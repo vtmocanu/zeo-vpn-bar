@@ -224,6 +224,17 @@ func engineResultGrammar() throws {
     #expect(throws: EngineResultError.tooManyDiagnostics) {
         try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: lines)
     }
+    // The lines are the last ones of the count, which has a highest value.
+    func counted(_ kept: Int, of count: UInt64) throws -> UInt64? {
+        try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: nil, exitReason: nil,
+                               diagnostics: Array(lines.prefix(kept)), diagnosticsAppended: count).diagnosticsAppended
+    }
+    for (kept, count) in [(0, 0), (3, 3), (16, 16), (16, 17), (16, EngineWireLimits.diagnosticsMaximumCount)] as [(Int, UInt64)] {
+        #expect(try counted(kept, of: count) == count)
+    }
+    for (kept, count) in [(0, 1), (3, 2), (3, 4), (15, 17), (16, 15), (16, EngineWireLimits.diagnosticsMaximumCount + 1)] as [(Int, UInt64)] {
+        #expect(throws: EngineResultError.inconsistentDiagnosticsCount) { try counted(kept, of: count) }
+    }
     let exited = try EngineStatusResult(
         engineState: .exited,
         interfaceName: TunnelInterfaceName(rawValue: "utun300"),

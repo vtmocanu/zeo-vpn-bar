@@ -272,6 +272,7 @@ extension AppModel {
             attempt: details.attemptID?.rawValue,
             localAppended: sources.localAppended,
             localWindow: sources.localWindow.map(\.rawValue),
+            helperAppended: sources.helperAppended,
             helperWindow: sources.helperWindow.map(\.rawValue)
         )
     }
