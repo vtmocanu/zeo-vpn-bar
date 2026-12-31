@@ -477,6 +477,38 @@ struct ClientIdentityRemovalTests {
         #expect(try await store.removeUnreferencedClientIdentities() == [identity])
     }
 
+    @Test("without a profile file no certificate file goes; with it again they are used, and one of a deleted VPN still goes")
+    func theSweepWaitsForAMissingProfileFile() async throws {
+        let base = Fixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let files = StoreFiles(base: base)
+        let (kept, deleted) = (ClientIdentityID(), ClientIdentityID())
+        try FileManager.default.createDirectory(at: files.paths.identitiesDirectory, withIntermediateDirectories: true)
+        for identity in [kept, deleted] { try Data([1]).write(to: files.paths.identityFile(identity)) }
+        let first = try await loadedStore(files)
+        try await first.upsert(profile(id: Fixtures.idA, name: "Profile A", identity: kept))
+        try await first.upsert(profile(id: Fixtures.idB, name: "Profile B", identity: deleted))
+        let saved = try files.readProfiles()
+
+        try FileManager.default.removeItem(at: files.paths.profilesFile)
+        let without = try await loadedStore(files)
+        #expect(try await without.removeUnreferencedClientIdentities().isEmpty)
+        #expect(identityFiles(files) == [kept.rawValue, deleted.rawValue].sorted())
+
+        try files.writeProfiles(saved)
+        let back = try await loadedStore(files)
+        #expect(try await back.removeUnreferencedClientIdentities().isEmpty)
+        #expect(try await back.profiles().compactMap(\.clientIdentityID) == [kept, deleted])
+        for identity in [kept, deleted] {
+            let read = try await back.readClientIdentity(identity)
+            #expect(bytes(of: read) == Data([1]))
+        }
+        let second = try #require(ProfileID(rawValue: Fixtures.idB))
+        try await back.deleteProfile(id: second, cleanupSteps: [])
+        #expect(try await back.removeUnreferencedClientIdentities() == [deleted])
+        #expect(identityFiles(files) == [kept.rawValue])
+    }
+
     @Test
     func theSweepIsRefusedInProfileOrManifestRecovery() async throws {
         let base = Fixtures.makeBase()
@@ -514,6 +546,7 @@ struct ClientIdentityRemovalTests {
         try FileManager.default.createSymbolicLink(at: files.paths.identitiesDirectory, withDestinationURL: elsewhere)
 
         let store = try await loadedStore(files)
+        try await store.upsert(profile(id: Fixtures.idA, name: "Profile A", identity: nil))
         // `O_DIRECTORY | O_NOFOLLOW` on a symbolic link fails with ENOTDIR here.
         await #expect(throws: ProfileStoreError.ioFailure(code: ENOTDIR)) {
             try await store.removeUnreferencedClientIdentities()

@@ -202,6 +202,32 @@ struct ProfilesFileSizeTests {
         #expect(try await store.update(old) { _ in newer } == newer)
     }
 
+    @Test("a profile counts as deleted only once the profiles (1) and the cleanup records (2) are durable", arguments: [1, 2])
+    func deletedOnlyWhenDurable(failing number: Int) async throws {
+        let files = StoreFiles(base: Fixtures.makeBase())
+        let kept = try Fixtures.profile(id: Fixtures.idA), deleted = try Fixtures.profile(id: Fixtures.idB, name: "B")
+        let first = ProfileStore(paths: files.paths)
+        try await first.load()
+        try await first.upsert(kept)
+        try await first.upsert(deleted)
+        try await first.deleteProfile(id: deleted.id, cleanupSteps: [])
+
+        // The next start does not know whether what it reads is durable.
+        let syncs = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let next = ProfileStore(paths: files.paths, migrators: [], writer: AtomicFileWriter { phase in
+            guard phase == .directorySync else { return }
+            let count = syncs.withLock { count in
+                count = count.map { $0 + 1 }
+                return count
+            }
+            if count == number { throw ProfileStoreError.ioFailure(code: EIO) }
+        })
+        try await next.load()
+        syncs.withLock { $0 = 0 }
+        await #expect(throws: ProfileStoreError.savedNotSynced) { try await next.deletedProfileIDs(among: [kept.id, deleted.id]) }
+        #expect(try await next.deletedProfileIDs(among: [kept.id, deleted.id]) == [deleted.id])
+    }
+
     @Test("a backup that would be too large once it is written is not offered, and nothing is cleared for it", arguments: [0, 1])
     func backupThatGrows(over: Int) async throws {
         let files = StoreFiles(base: Fixtures.makeBase())
