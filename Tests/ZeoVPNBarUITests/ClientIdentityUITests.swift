@@ -3,6 +3,7 @@ import CredentialStoreTestSupport
 import Foundation
 import OpenConnectEngine
 @testable import ProfileStore
+import os
 import Testing
 import VPNCore
 import VPNRuntime
@@ -476,7 +477,7 @@ struct ClientIdentityUITests {
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(old).path))
     }
 
-    @Test("dismissal during an after-rename failure preserves both copies until the startup catalog decides")
+    @Test("dismissal during a save that is in place but not confirmed keeps both copies until the startup catalog decides")
     func indeterminateSaveDismissal() async throws {
         let old = ClientIdentityID()
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
@@ -487,24 +488,37 @@ struct ClientIdentityUITests {
         try await AccFixtures.seed(paths, profiles: [profile])
         let gate = M8IdentityGate()
         defer { gate.open() }
+        // The app's start confirms the file as well; only the save is held here.
+        let isSaving = OSAllocatedUnfairLock(initialState: false)
         let store = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
-            if phase == .afterRename { gate.wait(); throw ProfileStoreError.ioFailure(code: 5) }
+            if phase == .directorySync, isSaving.withLock({ $0 }) { gate.wait(); throw ProfileStoreError.ioFailure(code: 5) }
         }))
         let (_, model) = Self.observedModel(paths: paths, store: store)
         await model.start()
+        let slot = try CredentialSlotDescriptor(id: CredentialSlotID(rawValue: "certificate-passphrase")!,
+            kind: .passphrase, persistencePolicy: .allowed, label: "Certificate passphrase")
+        try await model.credentialStore.save(profileID: profile.id, descriptor: slot,
+                                             binding: CredentialBinding(profile: profile), secret: accSecret("old-passphrase"))
         try FileManager.default.createDirectory(at: paths.identitiesDirectory, withIntermediateDirectories: true)
         try M8IdentityFixture.data.write(to: paths.identityFile(old))
         let editor = ProfileEditor(model: model, mode: .edit(profile.id))
         let new = try await Self.importFixture(editor, base: paths.baseDirectory)
+        isSaving.withLock { $0 = true }
         let saving = Task { await editor.save() }
         #expect(await eventually { gate.arrived })
         await editor.discard()
         gate.open()
         #expect(await saving.value == false)
-        #expect(editor.formMessage == .profileStore(.ioFailure(code: 5)))
+        #expect(editor.formMessage == .profileStore(.savedNotSynced))
+        // The certificate in use now never gets the passphrase of the old one.
+        let kept = try await model.credentialStore.loadSecret(profileID: profile.id, slotID: slot.id, binding: CredentialBinding(profile: profile))
+        switch consume kept {
+        case .absent: break
+        default: Issue.record("the old certificate's passphrase is still saved")
+        }
         #expect(model.identityCleanupFailures.isEmpty)
-        #expect(try await store.profile(id: profile.id)?.clientIdentityID == old)
-        #expect(try await store.removeUnreferencedClientIdentities().isEmpty)
+        #expect(try await store.profile(id: profile.id)?.clientIdentityID == new)
+        await #expect(throws: ProfileStoreError.savedNotSynced) { try await store.removeUnreferencedClientIdentities() }
         for identity in [old, new] { #expect(FileManager.default.fileExists(atPath: paths.identityFile(identity).path)) }
         let restarted = ProfileStore(paths: paths)
         try await restarted.load()
@@ -604,9 +618,13 @@ final class M8IdentityGate: @unchecked Sendable {
     }
     func wait() {
         condition.lock()
+        defer { condition.unlock() }
         reached = true
-        while !released { condition.wait() }
-        condition.unlock()
+        // A test's time limit cannot end a blocked thread, so this ends itself.
+        let limit = Date(timeIntervalSinceNow: 30)
+        while !released {
+            guard condition.wait(until: limit) else { Issue.record("the gate was never opened"); return }
+        }
     }
     func open() {
         condition.lock()

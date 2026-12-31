@@ -64,7 +64,8 @@ public actor OpenVPNProfiles {
         }
         do {
             return try await profiles.publishOpenVPNProfile(id, newName: name, endpoints: record.settings.endpoints)
-        } catch ProfileStoreError.writeVerificationFailed {
+        } catch ProfileStoreError.savedNotSynced, ProfileStoreError.writeOutcomeUnknown {
+            // The profile is or may be stored, so its keys and settings stay.
             throw Failure.unknown
         } catch {
             throw await remove(id) ? Failure.notSaved : .leftBehind

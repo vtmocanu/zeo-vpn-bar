@@ -32,6 +32,12 @@ public enum ProfileStoreError: Error, Equatable, Sendable {
     case ioFailure(code: Int32)
     /// Bytes written to disk did not decode back to the intended value.
     case writeVerificationFailed
+    /// A write failed and the file could not be read afterwards, so it is not
+    /// known whether the change is stored. Everything that depends on that file
+    /// is refused until it can be read.
+    case writeOutcomeUnknown
+    /// The change is in the file, but the file system did not confirm it.
+    case savedNotSynced
     /// The cleanup manifest on disk could not be decoded or validated.
     case manifestCorrupt
     /// The profile is tombstoned (deletion pending), so it cannot be re-added

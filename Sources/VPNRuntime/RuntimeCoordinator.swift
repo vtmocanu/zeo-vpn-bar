@@ -389,7 +389,11 @@ public actor RuntimeCoordinator {
             } catch {
                 // The manifest is written before the catalog, so a later failure
                 // may still have recorded the entry: proceed from it if present.
-                entry = try? await cleanupEntry(for: id)
+                // If that cannot be told, the store refuses new connections.
+                do { entry = try await cleanupEntry(for: id) } catch {
+                    await runtime.abandonDeletion()
+                    throw error
+                }
                 if entry == nil {
                     await runtime.abandonDeletion()
                     throw Self.mapStore(error)
@@ -400,7 +404,7 @@ public actor RuntimeCoordinator {
             await runtime.abandonDeletion()
             throw RuntimeError.profileNotFound
         }
-        await finish(entry, runtime: runtime)
+        try await finish(entry, runtime: runtime)
         do { _ = try await profileStore.removeUnreferencedClientIdentities() }
         catch { throw Self.mapStore(error) }
     }
@@ -425,7 +429,7 @@ public actor RuntimeCoordinator {
     public func retryCleanup(profileID: ProfileID, includingPermanentFailures: Bool) async throws {
         try await requireManifestReady()
         if let entry = try await cleanupEntry(for: profileID) {
-            await finish(
+            try await finish(
                 entry,
                 runtime: runtime(for: profileID),
                 includingPermanentFailures: includingPermanentFailures
@@ -451,8 +455,11 @@ public actor RuntimeCoordinator {
         } catch {
             throw Self.mapStore(error)
         }
+        // A deletion that cannot go on yet must not leave another profile's
+        // tunnel, routes and DNS behind.
+        var refusal: (any Error)?
         for entry in entries {
-            await finish(entry, runtime: runtime(for: entry.profileID))
+            do { try await finish(entry, runtime: runtime(for: entry.profileID)) } catch { refusal = refusal ?? error }
         }
 
         let orphans = try await unreferencedIntents()
@@ -464,6 +471,7 @@ public actor RuntimeCoordinator {
             _ = await runtime(for: profileID).recoverOrphanedIntents(orphans)
             await dropIfIdle(profileID)
         }
+        if let refusal { throw refusal }
         do { _ = try await profileStore.removeUnreferencedClientIdentities() }
         catch { throw Self.mapStore(error) }
     }
@@ -477,11 +485,14 @@ public actor RuntimeCoordinator {
         return created
     }
 
+    /// Removes nothing before the record of the deletion is durable: otherwise
+    /// a power cut could bring the profile back without its credentials.
     private func finish(
         _ entry: CleanupEntry,
         runtime: ProfileRuntime,
         includingPermanentFailures: Bool = false
-    ) async {
+    ) async throws {
+        do { try await profileStore.syncCleanupRecords() } catch { throw Self.mapStore(error) }
         if await runtime.driveDeletion(entry, includingPermanentFailures: includingPermanentFailures) {
             runtimes[entry.profileID] = nil
         }
@@ -567,7 +578,7 @@ public actor RuntimeCoordinator {
         case .profileChanged:
             return .settingsChanged
         case .notInRecovery, .backupUnavailable, .corruptOriginalUnretainable, .profileLimitExceeded,
-             .duplicateProfileID, .ioFailure, .writeVerificationFailed, .leaseIntentLimitExceeded,
+             .duplicateProfileID, .ioFailure, .writeVerificationFailed, .writeOutcomeUnknown, .savedNotSynced, .leaseIntentLimitExceeded,
              .leaseIntentConflict:
             return .profileStore(storeError)
         }

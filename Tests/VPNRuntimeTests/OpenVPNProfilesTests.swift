@@ -143,7 +143,7 @@ import VPNCore
         #expect(!(try String(contentsOf: rig.paths.openVPNFile(id), encoding: .utf8)).contains("secret-key-text"))
     }
 
-    @Test(arguments: 1...9)
+    @Test(arguments: 1...14)
     func aStoppedImportLeavesAllOrNothing(stop: Int) async throws {
         let rig = try Rig()
         _ = try await rig.start().openVPN.add(imported("b.example.com"), name: "Other VPN")
@@ -151,6 +151,49 @@ import VPNCore
         let (store, openVPN) = try await rig.start()
         try await openVPN.removeLeftovers()
         try await expectNothingLeftOver(rig, store, openVPN)
+    }
+
+    /// How the profile file ends after its new version is in place.
+    enum LateFailure: CaseIterable { case notSynced, unreadable }
+
+    /// The profile is stored, or may be, so nothing of it is removed.
+    @Test(arguments: LateFailure.allCases)
+    func aLateFailureOfTheProfileFileKeepsTheKeys(failure: LateFailure) async throws {
+        let rig = try Rig()
+        let file = rig.paths.profilesFile
+        func setReadable(_ readable: Bool) throws {
+            try FileManager.default.setAttributes([.posixPermissions: readable ? 0o600 : 0], ofItemAtPath: file.path)
+        }
+        let renames = Steps(), syncs = Steps()
+        let store = ProfileStore(paths: rig.paths, migrators: [], writer: AtomicFileWriter { phase in
+            // The settings file is written first, then the profile file.
+            switch (failure, phase) {
+            case (.notSynced, .directorySync):
+                if syncs.next() >= 2 { throw ProfileStoreError.ioFailure(code: EIO) }
+            case (.unreadable, .afterRename):
+                guard renames.next() == 2 else { return }
+                try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+                throw ProfileStoreError.ioFailure(code: EIO)
+            default: break
+            }
+        })
+        try await store.load()
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))
+        await #expect(throws: OpenVPNProfiles.Failure.unknown) {
+            try await openVPN.add(imported("a.example.com"), name: "Work VPN")
+        }
+        // Nor does a clean-up in the same run remove anything.
+        await #expect(throws: failure == .notSynced ? ProfileStoreError.savedNotSynced : .writeOutcomeUnknown) {
+            try await openVPN.removeLeftovers()
+        }
+        #expect(rig.keychain.itemCount == 2)
+        #expect(rig.settingsFiles.count == 1)
+
+        try setReadable(true)
+        let (after, again) = try await rig.start()
+        try await again.removeLeftovers()
+        #expect(try await after.profiles().count == 1)
+        try await expectNothingLeftOver(rig, after, again)
     }
 
     /// The keys are the only writes that the file steps above do not count.
@@ -174,7 +217,7 @@ import VPNCore
     /// A missing profile file may come back, so nothing is removed without it.
     @Test func leftoversStayUntilThereIsAProfileFile() async throws {
         let rig = try Rig()
-        _ = try? await rig.start(stop: 4).openVPN.add(imported("a.example.com"), name: "Work VPN")
+        _ = try? await rig.start(stop: 5).openVPN.add(imported("a.example.com"), name: "Work VPN")
         let (store, openVPN) = try await rig.start()
         try await openVPN.removeLeftovers()
         #expect(rig.settingsFiles.count == 1)
@@ -184,7 +227,7 @@ import VPNCore
         try await expectNothingLeftOver(rig, store, openVPN)
     }
 
-    @Test(arguments: 1...9)
+    @Test(arguments: 1...14)
     func aStoppedReplacementLeavesOneImport(stop: Int) async throws {
         let rig = try Rig()
         let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
@@ -214,7 +257,7 @@ import VPNCore
         let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
         let file = rig.paths.openVPNFile(id)
         let store = ProfileStore(paths: rig.paths, migrators: [], writer: AtomicFileWriter { phase in
-            guard phase == .afterRename || (phase == .beforeSync && damage == nil) else { return }
+            guard phase == .afterRename || (phase == .directorySync && damage == nil) else { return }
             if let damage { try Data(damage.utf8).write(to: file) }
             throw ProfileStoreError.ioFailure(code: EIO)
         })
@@ -261,9 +304,10 @@ import VPNCore
                 secret: SecretBytes(copying: Array("old".utf8)))
         }
         #expect(rig.keychain.itemCount == 6)
+        // The first sync is for the profile file.
         let syncs = Steps()
         let store = ProfileStore(paths: rig.paths, migrators: [], writer: AtomicFileWriter { phase in
-            if phase == .beforeSync, syncs.next() == 1 { throw ProfileStoreError.ioFailure(code: EIO) }
+            if phase == .directorySync, syncs.next() == 2 { throw ProfileStoreError.ioFailure(code: EIO) }
         })
         try await store.load()
         let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))

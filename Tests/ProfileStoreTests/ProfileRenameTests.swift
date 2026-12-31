@@ -104,6 +104,90 @@ struct ProfileRenameTests {
         #expect(try await bench.onDisk().map(\.displayName) == [name, "Other"])
     }
 
+    @Test("after a failed save the store has the settings that are on disk", arguments: [true, false])
+    func failedSave(isInPlace: Bool) async throws {
+        let failing = OSAllocatedUnfairLock(initialState: false)
+        let writer = AtomicFileWriter { phase in
+            if phase == (isInPlace ? .afterRename : .beforeRename), failing.withLock({ $0 }) { throw ProfileStoreError.ioFailure(code: EIO) }
+        }
+        let bench = try await Bench(try Fixtures.profile(), writer: writer)
+        defer { bench.remove() }
+        let newer = try Fixtures.profile(endpoints: [("192.0.2.9", 8443)])
+        failing.withLock { $0 = true }
+        if isInPlace {
+            try await bench.store.upsert(newer)
+        } else {
+            await #expect(throws: ProfileStoreError.ioFailure(code: EIO)) { try await bench.store.upsert(newer) }
+        }
+        failing.withLock { $0 = false }
+        #expect(try await bench.store.profiles() == [isInPlace ? newer : try Fixtures.profile()])
+        #expect(try await bench.store.profiles() == bench.onDisk())
+    }
+
+    @Test("a save that is in place but not confirmed says so, and the same save again confirms it")
+    func notSynced() async throws {
+        let failing = OSAllocatedUnfairLock(initialState: false)
+        let writer = AtomicFileWriter { phase in
+            if phase == .directorySync, failing.withLock({ $0 }) { throw ProfileStoreError.ioFailure(code: EIO) }
+        }
+        let old = try Fixtures.profile()
+        let bench = try await Bench(old, writer: writer)
+        defer { bench.remove() }
+        let newer = try Fixtures.profile(endpoints: [("192.0.2.9", 8443)])
+        failing.withLock { $0 = true }
+        await #expect(throws: ProfileStoreError.savedNotSynced) { try await bench.store.update(old) { _ in newer } }
+        #expect(try await bench.store.profiles() == [newer])
+        await #expect(throws: ProfileStoreError.savedNotSynced) { try await bench.store.removeUnreferencedClientIdentities() }
+        // Another change that starts from the old version is still refused.
+        let third = try Fixtures.profile(endpoints: [("192.0.2.10", 8443)])
+        await #expect(throws: ProfileStoreError.profileChanged) { try await bench.store.update(old) { _ in third } }
+        // The next run of the app does not know about the failed write.
+        let next = ProfileStore(paths: bench.files.paths, migrators: [], writer: writer)
+        try await next.load()
+        await #expect(throws: ProfileStoreError.savedNotSynced) { try await next.removeUnreferencedClientIdentities() }
+        failing.withLock { $0 = false }
+        #expect(try await bench.store.update(old) { _ in newer } == newer)
+        #expect(try await bench.store.removeUnreferencedClientIdentities().isEmpty)
+        #expect(try await bench.onDisk() == [newer])
+    }
+
+    @Test("the first run, without a folder, has nothing to confirm")
+    func firstRun() async throws {
+        let base = Fixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = ProfileStore(paths: StoreFiles(base: base).paths)
+        try await store.load()
+        #expect(try await store.removeUnreferencedClientIdentities().isEmpty)
+        try await store.syncCleanupRecords()
+    }
+
+    @Test("a lease record whose write failed is refused, also if it is in the file, and confirmed when it is recorded again")
+    func leaseRecord() async throws {
+        let failing = OSAllocatedUnfairLock<AtomicFileWriter.Phase?>(initialState: nil)
+        let writer = AtomicFileWriter { phase in
+            if phase == failing.withLock({ $0 }) { throw ProfileStoreError.ioFailure(code: EIO) }
+        }
+        let profile = try Fixtures.profile()
+        let bench = try await Bench(profile, writer: writer)
+        defer { bench.remove() }
+        let operation = try #require(OperationReference(rawValue: UUID().uuidString.lowercased()))
+        for phase in [AtomicFileWriter.Phase.beforeRename, .afterRename] {
+            failing.withLock { $0 = phase }
+            await #expect(throws: ProfileStoreError.ioFailure(code: EIO)) {
+                try await bench.store.recordLeaseIntent(profileID: profile.id, operation: operation)
+            }
+            #expect(try await bench.store.leaseIntents().count == (phase == .afterRename ? 1 : 0))
+        }
+        try await bench.store.clearLeaseIntent(profileID: profile.id, operation: operation)
+        failing.withLock { $0 = .directorySync }
+        for error in [ProfileStoreError.ioFailure(code: EIO), .savedNotSynced] {
+            await #expect(throws: error) { try await bench.store.recordLeaseIntent(profileID: profile.id, operation: operation) }
+        }
+        failing.withLock { $0 = nil }
+        try await bench.store.recordLeaseIntent(profileID: profile.id, operation: operation)
+        #expect(try await bench.store.leaseIntents().map(\.operation) == [operation])
+    }
+
     enum Obstacle: CaseIterable { case unreadable, foreign, fifo }
 
     @Test("while a failed write cannot be checked nothing else is written, and once it can, the new name counts", arguments: Obstacle.allCases)
@@ -136,8 +220,8 @@ struct ProfileRenameTests {
             await #expect(throws: ProfileStoreError.ioFailure(code: EACCES)) { try await bench.store.load() }
         }
 
-        // Connections still find the profile, but the list is not vouched for.
-        #expect(try await bench.store.profile(id: profile.id) != nil)
+        // No connection starts with settings that may not be the stored ones.
+        await #expect(throws: ProfileStoreError.writeOutcomeUnknown) { try await bench.store.profile(id: profile.id) }
         let unknown = await bench.store.listing()
         #expect(throws: ProfileStoreError.self) { try unknown.result.get() }
         await #expect(throws: ProfileStoreError.self) { try await bench.store.upsert(profile) }
