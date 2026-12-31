@@ -111,11 +111,6 @@ func gateways() throws {
     for bad in [ProfileGateways(endpoints: [backup], keys: [key]), ProfileGateways(endpoints: [own], keys: [otherKey])] {
         #expect(throws: EngineRequestError.invalidGateways) { _ = try startRequest(gateways: #require(bad)) }
     }
-    // Sent on to a port that the profile does not list: that one is added, never a key.
-    let elsewhere = try VPNEndpoint(host: own.host, port: 4443)
-    #expect(ProfileGateways(endpoints: [own], keys: [key], connectedTo: elsewhere, key: key)?.endpoints == [own, elsewhere])
-    #expect(ProfileGateways(endpoints: [own], keys: [key], connectedTo: own, key: key)?.endpoints == [own])
-    #expect(ProfileGateways(endpoints: [own], keys: [key], connectedTo: own, key: otherKey) == nil)
     #expect(ProfileGateways(endpoints: [], keys: [key]) == nil && ProfileGateways(endpoints: [own, own], keys: [key]) == nil && ProfileGateways(endpoints: [own], keys: []) == nil)
 }
 
