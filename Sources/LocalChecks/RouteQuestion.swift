@@ -56,7 +56,8 @@ enum RouteQuestion {
         guard !isOver() else { return .unknown }
         guard write(descriptor, message, message.count) == message.count else {
             // The system says here too that there is no route.
-            return errno == ESRCH ? .none : .unknown
+            let hasNoRoute = errno == ESRCH
+            return hasNoRoute && !isOver() ? .none : .unknown
         }
         var buffer = [UInt8](repeating: 0, count: 2048)
         // Every such socket hears of every change of a route as well.
