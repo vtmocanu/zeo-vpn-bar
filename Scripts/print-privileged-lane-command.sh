@@ -16,16 +16,16 @@ if [[ ($# == 2 || $# == 3) && "$1" == --live && "$2" == /* ]]; then
 elif [[ ($# == 1 || $# == 2) && "$1" == --route-slice-cases ]]; then
     role=--route-slice-cases
     if [[ $# == 2 ]]; then
-        if [[ "$2" == dns-pilot || "$2" == dns-pilot-store-restart || "$2" == dns-pilot-sleep || "$2" == network-leave-out || "$2" == network-local-range || "$2" == network-silent-vpn || "$2" == names-while-connected ]]; then pilot="$2"; else readiness="$2"; fi
+        if [[ "$2" == dns-pilot || "$2" == dns-pilot-store-restart || "$2" == dns-pilot-sleep || "$2" == network-leave-out || "$2" == network-local-range || "$2" == network-silent-vpn || "$2" == names-while-connected || "$2" == names-approved ]]; then pilot="$2"; else readiness="$2"; fi
         [[ -n "$pilot" || "$readiness" =~ ^(production-readiness|invalidation-drift):(getaddrinfo|dscacheutil|multiResolver)(,(getaddrinfo|dscacheutil|multiResolver))*$ || "$readiness" == network-bound-check ]] \
-            || { echo 'The bound-socket case takes network-bound-check, the left-out routes network-leave-out, a later local network network-local-range, a silent gateway network-silent-vpn, names approved while connected names-while-connected. Measurement 18 takes production-readiness: or invalidation-drift: with <getaddrinfo|dscacheutil|multiResolver>[,...]; the DNS pilot takes dns-pilot, dns-pilot-store-restart or dns-pilot-sleep.' >&2; exit 64; }
+            || { echo 'The bound-socket case takes network-bound-check, the left-out routes network-leave-out, a later local network network-local-range, a silent gateway network-silent-vpn, names approved while connected names-while-connected, an approval over several connections names-approved. Measurement 18 takes production-readiness: or invalidation-drift: with <getaddrinfo|dscacheutil|multiResolver>[,...]; the DNS pilot takes dns-pilot, dns-pilot-store-restart or dns-pilot-sleep.' >&2; exit 64; }
     fi
 elif [[ $# -ge 1 && "$1" == --network-spike ]]; then
     role=--network-spike
     shift
     spike_args=("$@")
 elif [[ $# != 0 ]]; then
-    echo 'Usage: print-privileged-lane-command.sh [--network-spike [--batches ID,...] | --live /absolute/outside-repository/config.json [A|B|AB] | --route-slice-cases [production-readiness:API,... | invalidation-drift:API,... | network-bound-check | network-leave-out | network-local-range | network-silent-vpn | names-while-connected | dns-pilot | dns-pilot-store-restart | dns-pilot-sleep]]' >&2
+    echo 'Usage: print-privileged-lane-command.sh [--network-spike [--batches ID,...] | --live /absolute/outside-repository/config.json [A|B|AB] | --route-slice-cases [production-readiness:API,... | invalidation-drift:API,... | network-bound-check | network-leave-out | network-local-range | network-silent-vpn | names-while-connected | names-approved | dns-pilot | dns-pilot-store-restart | dns-pilot-sleep]]' >&2
     exit 64
 fi
 

@@ -323,6 +323,27 @@ with the run's files. The case measures the time from the signal that asks the
 agent for the yes. It reads the system's state and does not
 show that a program's lookup was answered.
 
+### Approved names lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases names-approved`
+runs one case alone (PRD #4): four connections, one after the other, through
+one helper and one stand-in gateway. Each disconnect must remove the
+connection's resolver entry, guard, routes and tunnel. The gateway and the
+stored approval stay on purpose; the last clean-up removes them.
+
+1. Connected without an approval; the agent gives the yes, and the names come
+   into place.
+2. The names are in place from the start, without a question. Then the agent
+   takes the approval back, as the app does. The resolver entry, the guard and
+   the host routes must go and stay away for 31 seconds, on the same
+   connection.
+3. Nothing is published, and the VPN asks again.
+4. The profile leaves out the gateway's names and has one of its own. After a
+   yes, the resolver entry holds only that one.
+
+Like the case above, it reads the system's state. A helper that starts again
+between two connections and the switch for the gateway's routes are not tested.
+
 ### Left-out routes lane case (not yet run)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-leave-out`
