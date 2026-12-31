@@ -3,7 +3,7 @@
 - **Issue:** [#138](https://github.com/vtmocanu/zeo-vpn-bar/issues/138)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Not started. No code, and none of the four proofs has been made. It was the second milestone of [PRD #133](133-website-check.md) until 2026-12-31.
+- **Status:** In progress. The app side of the way through the tunnel is written with unit tests; no check uses it. None of the four proofs has been made. It was the second milestone of [PRD #133](133-website-check.md) until 2026-12-31.
 - **Depends on:** PRD #133 (the kind of check, for this Mac) and PRD #53 (a VPN's own checks). The root test of PRD #53 passed on 2026-12-31.
 
 ## Problem
@@ -58,4 +58,5 @@ Blocked by: M1, PRD #133's check for this Mac, and the root test of PRD #53 (pas
 ## Decision Log
 
 - **Its own PRD** (2026-12-31). PRD #133 can be finished without the proofs.
+- **TLS through a socket of the app** (2027-01-01). Network.framework cannot take over a socket that is already bound to the tunnel. So the app makes the bound connection itself, and Apple's TLS reaches it through a private Unix socket that takes one connection of this app. No port is opened, and the certificate is checked against the typed name as for this Mac. The four proofs decide whether this is used.
 - **This Mac first.** Keeping TLS and the certificate check inside one tunnel is not proven yet.
