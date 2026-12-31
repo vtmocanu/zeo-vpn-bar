@@ -125,17 +125,13 @@ struct TunnelCheckTests {
     func addressOutsideEveryVPN() async throws {
         for text in [loopback, "0.0.0.0", "224.0.0.1", "255.255.255.255"] {
             let bad = try address(text), good = try address("198.51.100.7")
-            // Alone, it means that the name leads nowhere in this VPN: a failure for a check that expects anything.
-            let answers: [(found: [IPAddressLiteral], isSkipped: Bool)] = [([bad], false), ([bad, good], true), ([good, bad], true)]
-            for (found, isSkipped) in answers {
+            for found in [[bad], [bad, good], [good, bad]] {
                 let tunnel = FakeTunnel(answer: .addresses(found), connections: [text: .connected, "198.51.100.7": .connected])
                 for check in [try Self.named(), try Self.named(.isRefused)] {
-                    let seen = await Self.end(check, tunnel)
-                    if isSkipped {
-                        #expect(seen == .skipped(.routedElsewhere(nil)), "\(text)")
-                    } else {
-                        #expect(try Self.observation(seen) == .incomplete, "\(text)")
-                    }
+                    // A failure for a check that expects anything, so it is never hidden.
+                    let seen = try Self.observation(await Self.end(check, tunnel))
+                    #expect(seen == .incomplete, "\(text)")
+                    #expect(check.verdict(for: seen) == .failed)
                 }
                 #expect(tunnel.connection.attemptCount == 0)
             }

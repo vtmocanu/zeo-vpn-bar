@@ -194,12 +194,10 @@ enum CheckRun {
     ) async -> Finding {
         guard !addresses.contains(where: tunnel.isLeftOut) else { return .skipped(.localNetwork) }
         // An answer can hold an address the form would refuse: this Mac itself, or
-        // one that is no single host. Another program that uses it is not in the VPN,
-        // so what the others say does not count. With no other one, the name leads
-        // nowhere in this VPN, and that stays a failure. IPv6 gets no socket.
-        let found = addresses.filter { $0.family == .ipv4 }
-        let usable = found.filter { CheckDestination.isAllowed($0, in: scope) }
-        guard usable.isEmpty || usable.count == found.count else { return .skipped(.routedElsewhere(nil)) }
+        // one that is no single host. It is never tried, and another program may use
+        // it, so the others cannot make a pass. IPv6 gets no socket.
+        let usable = addresses.filter { $0.family == .ipv4 }
+        guard usable.allSatisfy({ CheckDestination.isAllowed($0, in: scope) }) else { return .cutOff(.incomplete) }
         var withoutWay: Set<IPAddressLiteral> = []
         for address in usable {
             guard !isOver() else { return .cutOff(.timedOut) }
