@@ -426,19 +426,19 @@ done
 # the library only that a program which uses it as the runner does has both. The
 # licence texts name them, too; they are compared as a whole below.
 openvpn_licenses="$bundled_licenses/openvpn"
-openvpn_search() {
+bundle_search() {
     local status=0 found
     found="$(LC_ALL=C grep -r -a -l -F -- "$1" "$app")" || status=$?
     [[ "$status" -le 1 ]] || fail "the search for \"$1\" in the app failed"
-    [[ "$openvpn" == NO ]] || found="$(awk -v licenses="$openvpn_licenses/" 'index($0, licenses) != 1' <<<"$found")"
     printf '%s' "$found"
 }
-[[ "$(openvpn_search SystemKeychainBackend)" == *"$app_executable"* ]] \
+[[ "$(bundle_search SystemKeychainBackend)" == *"$app_executable"* ]] \
     || fail 'the search for the OpenVPN library cannot read the app'
 expected_place=''
 [[ "$openvpn" == NO ]] || expected_place="$openvpn_runner"
 for text in 'OpenVPN core' 'OpenSSL 3.'; do
-    found="$(openvpn_search "$text")"
+    found="$(bundle_search "$text")"
+    [[ "$openvpn" == NO ]] || found="$(awk -v licenses="$openvpn_licenses/" 'index($0, licenses) != 1' <<<"$found")"
     [[ "$found" == "$expected_place" ]] || fail "the app contains a part of the OpenVPN engine in another place than expected, or lacks it (\"$text\"): $found"
 done
 if [[ "$openvpn" == YES ]]; then
@@ -481,7 +481,7 @@ for binary in "$app_executable" "$helper" "${runners[@]}" "$cli"; do
 done
 expected_place=''
 [[ "$proof" == NO ]] || expected_place="$app_executable"
-found="$(openvpn_search "$proof_marker")"
+found="$(bundle_search "$proof_marker")"
 [[ "$found" == "$expected_place" ]] || fail "the OpenVPN proof mode is in another place than expected: $found"
 
 engine=''
