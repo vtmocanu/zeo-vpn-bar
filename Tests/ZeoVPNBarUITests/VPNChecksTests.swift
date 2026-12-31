@@ -112,10 +112,10 @@ struct VPNChecksTests {
         let check = try Self.check(1), rig = await Rig([check])
         rig.tunnel.answer(.refused, at: Self.host(1))
         try await rig.connect()
-        rig.model.isOnline = { false }
+        rig.model.networkPeriod = { nil }
         for _ in 0..<2 { await rig.round() }
         #expect(rig.model.lastRuns[check.id]?.result.verdict == .failed && rig.model.failing.isEmpty)
-        rig.model.isOnline = { true }
+        rig.model.networkPeriod = { 0 }
         var slept = true
         rig.model.didSleep = {
             defer { slept = false }

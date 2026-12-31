@@ -47,7 +47,7 @@ Acceptance examples:
   - Two rounds that overlap can share one run and get the same result. Each result counts once, by its number. This is separate from the page's rule, which shows the newest result.
   - Each time a check becomes failing is a failure of its own, known by the number of the result that confirmed it.
   - Only the saved version counts. Editing the check starts from nothing.
-  - A result counts only when the Mac had a network during the whole run, as far as the system told the app, and did not sleep during it. After a sleep, what is due waits 30 seconds, as in the VPN health check, and then counts: so a short wake runs nothing, and a check of every hour still counts on a Mac that sleeps between its runs. What was counted before the sleep stays.
+  - A result counts only when the Mac had a network during the whole run, as far as the system told the app, and did not sleep during it. After a sleep, what is due waits 30 seconds, as in the VPN health check, and then counts: so a short wake starts nothing new (a round that already runs goes on, and does not count), and a check of every hour still counts on a Mac that sleeps between its runs. What was counted before the sleep stays.
 - **`CheckRunner`** does not change: the schedule waits for its own answer, also in a run it shares.
 - **`NotificationPlanner`** gets a fourth kind, with one notification for the whole app and not one per profile. Input: the checks that are failing now.
   - It keeps which failures the user was notified of or has seen: the failure, not the check, so an answer of the system that comes late cannot count for a newer failure of the same check.

@@ -61,8 +61,10 @@ struct CheckFailuresTests {
             await model.start()
             for check in checks { #expect(await model.save(check) == nil) }
             model.failuresWereCounted = { [weak self] in self?.counted += 1 }
-            model.isOnline = { [weak self] in self?.isOnline ?? true }
-            model.networkLosses = { [weak self] in self?.networkLosses ?? 0 }
+            model.networkPeriod = { [weak self] in
+                guard let self else { return 0 }
+                return isOnline ? networkLosses : nil
+            }
             model.didSleep = { [weak self] in
                 defer { self?.slept = false }
                 return self?.slept ?? false

@@ -82,10 +82,9 @@ final class ChecksModel {
     @ObservationIgnored var sleep: @Sendable (ContinuousClock.Instant) async throws -> Void = {
         try await Task.sleep(until: $0, clock: .continuous)
     }
-    /// Without a network a failed check says nothing about what it checks.
-    @ObservationIgnored var isOnline: @MainActor () -> Bool = { true }
-    /// How often the network went away.
-    @ObservationIgnored var networkLosses: @MainActor () -> UInt64 = { 0 }
+    /// Another number after every loss of the network; nil without one. A check
+    /// that failed then says nothing about what it checks.
+    @ObservationIgnored var networkPeriod: @MainActor () -> UInt64? = { 0 }
     /// Whether the Mac slept since the last call; tests replace it.
     @ObservationIgnored var didSleep: @MainActor () -> Bool
     /// How often a sleep was noticed.
@@ -96,7 +95,7 @@ final class ChecksModel {
     /// The same value before and after a run: nothing disturbed it.
     private struct Calm: Equatable {
         let sleeps: Int
-        let losses: UInt64
+        let network: UInt64
     }
 
     private struct ScheduledRun {
@@ -423,11 +422,13 @@ final class ChecksModel {
             quietUntil = now().advanced(by: HealthMonitor.quietAfterWake)
         }
         if let until = quietUntil, now() >= until { quietUntil = nil }
-        return quietUntil == nil && isOnline() ? Calm(sleeps: sleeps, losses: networkLosses()) : nil
+        guard quietUntil == nil, let network = networkPeriod() else { return nil }
+        return Calm(sleeps: sleeps, network: network)
     }
 
     /// Whether the Mac woke only now: the checks then wait for their next run.
-    /// Call right before the runner gets them, since they can have waited.
+    /// Call right before the runner gets them, since they can have waited. A
+    /// round that it has already goes on, and its results do not count.
     private func postpone(_ checks: [CheckDefinition]) -> Bool {
         _ = undisturbed()
         guard !isStopped, let quietUntil else { return false }
