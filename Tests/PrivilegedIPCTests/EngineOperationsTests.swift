@@ -161,12 +161,8 @@ func engineStateAndExitAllowlistsAreExact() {
     #expect(EngineWireLimits.diagnosticsMaximumLines == 16)
 }
 
-/// Exit reasons a route-slice build adds after the frozen set.
-#if ZEOVPN_ROUTE_SLICE
+/// Exit reasons for sessions with routes, after the frozen set.
 private let routeSliceOnlyExitReasons = ["networkApplyFailed"]
-#else
-private let routeSliceOnlyExitReasons: [String] = []
-#endif
 
 @Test
 func tunnelInterfaceNameGrammar() {

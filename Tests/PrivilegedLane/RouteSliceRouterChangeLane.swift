@@ -1,4 +1,4 @@
-#if DEBUG && ZEOVPN_ROUTE_SLICE
+#if DEBUG
 import Darwin
 import Foundation
 import PrivilegedLaneSupport

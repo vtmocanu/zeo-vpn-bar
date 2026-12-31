@@ -99,7 +99,6 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The gateway rejected the VPN session.", "Try again to start a new sign-in.")
         case .invalidAuthResult:
             self.init("The result of the sign-in could not be used.", Self.tryAgain)
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed:
             // Also when a route went missing or could not be checked later.
             self.init("The VPN stopped because its network setup failed, changed, or could no longer be verified.", Self.tryAgain)
@@ -108,7 +107,6 @@ struct FailureCopy: Equatable, Sendable {
                 "The helper refused the start while an incompatible connection or its own recovery was active.",
                 "Disconnect incompatible connections or let helper recovery finish, then try again."
             )
-        #endif
         }
     }
 

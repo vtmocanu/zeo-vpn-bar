@@ -62,7 +62,10 @@ extension AppModel {
                 queue.finish(with: .helperResult(ControlHelperResult(outcome: outcome, helper: state, message: message)))
                 controlHelperQueues[key] = nil
             }
-            if case .ready = helperStatus { return finish(.resumed, "The helper is not paused.") }
+            switch helperStatus {
+            case .ready, .outdated: return finish(.resumed, "The helper is not paused.")
+            default: break
+            }
             guard helperStatus.actions.contains(.resumeHelper) else {
                 return finish(.refused, "Resume Helper is not available now. " + helperStatus.summary)
             }
@@ -232,7 +235,7 @@ extension AppModel {
         case .approvalRequired: return "approvalRequired"
         case .unreachableOrUntrusted: return "unreachableOrUntrusted"
         case .notResponding: return "notResponding"
-        case .incompatible: return "incompatible"
+        case .incompatible, .outdated: return "incompatible"
         case .unavailable: return "unavailable"
         case .paused: return "paused"
         case .ready: return "ready"
@@ -302,7 +305,7 @@ final class HelperInstallWaiter {
         switch status {
         case .ready:
             finish(.ready, state)
-        case .incompatible, .notIncludedInThisBuild:
+        case .incompatible, .outdated, .notIncludedInThisBuild:
             finish(.failed, state, message: status.summary)
         case .notInstalled:
             finish(.failed, state, message: "The helper was not approved, or was removed, while waiting.")

@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import VPNCore
 import VPNRuntime
 
@@ -20,4 +19,3 @@ struct OtherDNSQuestion: Equatable, Sendable {
         await Task.detached { OtherDNSDisplay(DNSInventory.read(), names: names) }.value
     }
 }
-#endif

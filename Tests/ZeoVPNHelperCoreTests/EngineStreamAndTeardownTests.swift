@@ -336,32 +336,11 @@ struct EngineTeardownTests {
         _ = fixture.stop(first, profileA, attempt(1))
         #expect(await eventually { fixture.state(first, profileA, attempt(1)) == .exited })
         #expect(fixture.harness.processes.killedFromHelper.contains(7_001), "the fallback kill ran")
-        #if ZEOVPN_ROUTE_SLICE
-        // Route-slice builds keep the unproven engine record and refuse new
+        // The helper keeps the unproven engine record and refuses new
         // engines instead of quarantining the UID and clearing the record.
         #expect(try fixture.journalEngine(first) != nil)
         #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities.isEmpty)
         #expect(fixture.coordinator.currentHealth().mode == .quiescing)
-        #else
-        #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities == [34_000])
-        #expect(try fixture.journalEngine(first) == nil)
-
-        // While survivors remain, the UID is not reused.
-        let second = try fixture.lease(profileB, 2)
-        _ = try await fixture.startUp(second, profileB, attempt(2), address: "198.51.100.11")
-        #expect(fixture.harness.processes.launches.last?.uid == 34_001)
-        #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities == [34_000], "a failed sweep keeps the quarantine")
-        _ = fixture.stop(second, profileB, attempt(2))
-        #expect(await eventually { fixture.state(second, profileB, attempt(2)) == .exited })
-
-        // Once a sweep finds it empty, the quarantine is released.
-        fixture.harness.processes.stubbornSurvivors = false
-        fixture.harness.processes.setSurvivors([], for: 34_000)
-        let third = try fixture.lease(profileA, 3)
-        _ = try await fixture.startUp(third, profileA, attempt(3), address: "198.51.100.12")
-        #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities.isEmpty)
-        #expect(fixture.harness.processes.launches.last?.uid == 34_000)
-        #endif
     }
 
     @Test

@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
 
@@ -194,4 +193,3 @@ final class ResolverRenderingReader: @unchecked Sendable {
         return Int32(clamping: total)
     }
 }
-#endif

@@ -73,6 +73,12 @@ Restarting the helper can interrupt a VPN tunnel that an earlier copy of the app
 
 Then choose Check Again. On start, the new helper attempts to tear down the VPN engines its journal recorded for the previous run before it serves any request. The attempt can leave cleanup pending: a record it cannot clear stays in its journal, and an engine account that still has processes is kept out of use. The app never restarts the helper by itself, because a helper it cannot reach may still hold another session's tunnel. To avoid this when updating, use Remove Helper before replacing the app, then Install Helper in the new one.
 
+## The helper is incompatible
+
+The Helper page shows "Incompatible" when the running helper belongs to another version of the app, for example an earlier one that kept running after an update. Connect is then not available. If the page still shows Remove Helper, the earlier helper answers: you can disconnect its VPNs, and remove it once no VPN is connected. Without that button, only the two ways below help. Turn Zeo VPN Bar off and on in System Settings > General > Login Items & Extensions, or restart the Mac; both can interrupt a VPN that is still connected. Then choose Check Again.
+
+An earlier helper can also show "Paused". After Resume Helper the page then says "Incompatible", not "Ready", and the same steps apply.
+
 ## The helper is paused after it was installed again
 
 The Helper page in the main window shows "Paused", the popover shows "Helper: paused", `zeovpn status --json` reports `paused`, and `zeovpn helper install` ends refused (exit 5). Removing the helper pauses it first, and the paused mode is kept on disk with the helper's records, which removal does not delete. A helper registered again later starts in that mode, so it refuses new connections until someone resumes it: resuming is always an explicit step. Choose Resume Helper in the app, or run `zeovpn helper resume`; either one leaves the paused mode, and the helper then reads as ready. If the helper refuses because its records need manual recovery, the app says so and offers Check Again; see the message on the Helper page.
@@ -109,7 +115,7 @@ The status card on a failed profile's page gives the cause and a next step:
 - **Waiting for the Keychain.** Unlock this Mac and choose Try again. It does not mean that the saved credential is wrong.
 - **Can't connect yet**, or an engine that is not installed: the card gives the reason instead of a Connect button.
 
-In a build with routes, the VPN's page also says why a route or name is not in use:
+The VPN's page also says why a route or name is not in use:
 
 - **would capture the gateway, a resolver or this Mac's router.** Traffic to the VPN's own server, to a DNS server of this Mac or to its router would have gone into the VPN, and the helper found no route that keeps it outside. It left that range out; the other ranges work. See which route leads there now with `route -n get` and the address. The usual causes are another VPN or a script that added routes: disconnect or stop it, then connect again.
 - **the local networks, the routing table or the system resolvers could not be read**, or **the network changed** while the routes were set: no routes were applied. Connect again once the network is stable.
@@ -134,10 +140,9 @@ wrong password. Get a new certificate from its issuer and choose **Replace…**
 in the profile editor. "Details not available" on the certificate card means
 that the app does not know the date; choose **Show details** there.
 
-Connection details separate the applied host addresses/MTU from received
-routes, DNS and domains. **Received, not applied** does not establish that VPN
-destinations are routed or names resolve through the tunnel. Diagnostics are
-bounded to the current attempt and clear when it ends; they contain fixed
+Connection details show the applied host addresses and MTU apart from what the
+VPN server sent. The two cards on the VPN's page say how many routes and names
+are in use, and what was left out and why. Diagnostics are bounded to the current attempt and clear when it ends; they contain fixed
 engine messages, not gateway credentials or raw response bodies. The
 [verification guide](verification.md) records measured results and pending
 root, real-gateway and accessibility checks.
@@ -148,7 +153,7 @@ macOS asks before an app may contact devices on your local network. Without that
 
 ## A check of a VPN is skipped
 
-The row says why. "This VPN's tunnel is not ready" passes when the VPN has reconnected. "This version of the app sends no traffic through a VPN" stays: a normal build connects, but has no routes through the tunnel yet. "This VPN has no route to the address" means that the VPN's gateway did not send a route for it, that you switched the route off, or that another connected VPN holds it. "In a local network that this VPN leaves out" means that this Mac is in a network with the same addresses. The check runs again when the Mac has left that network.
+The row says why. "This VPN's tunnel is not ready" passes when the VPN has reconnected. "This VPN has no route to the address" means that the VPN's gateway did not send a route for it, that you switched the route off, or that another connected VPN holds it. "In a local network that this VPN leaves out" means that this Mac is in a network with the same addresses. The check runs again when the Mac has left that network.
 
 ## The checks file is damaged
 

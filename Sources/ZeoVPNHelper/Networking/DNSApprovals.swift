@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import CryptoKit
 import FixtureDNSRecord
 import Foundation
@@ -162,4 +161,3 @@ struct WaitingDNSProposal: Sendable {
         return DNSProposalDigest(rawValue: hash.finalize().map { String(format: "%02x", $0) }.joined())
     }
 }
-#endif

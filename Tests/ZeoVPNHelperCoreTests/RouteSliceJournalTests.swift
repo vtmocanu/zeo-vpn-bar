@@ -4,10 +4,10 @@ import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
 
-// Journal schemas v3 and v5 (provisional, route-only). Every build refuses
-// the network engine key in a v1 or v2 file; only route-slice builds read v3
-// and v5. A route-slice build writes v5 only while an engine record exists;
-// route-slice builds from before M2 wrote v3 and read only up to v3.
+// Journal schemas v3 and v5 (provisional, route-only). The network
+// engine key is refused in a v1 or v2 file. v5 is written only while an engine
+// record exists; helpers from before M2 wrote v3 and read only up to v3, and
+// helpers without routes read only up to v2.
 // Values are synthetic documentation addresses.
 
 private let attempt = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000003")!
@@ -35,8 +35,8 @@ private func journal(version: Int, network: String?) -> String {
 
 private func decode(_ text: String) throws -> LeaseJournalSnapshot { try LeaseJournalCodec.decode(Data(text.utf8)) }
 
-/// An engine-free journal's exact bytes. Route-slice builds must write
-/// exactly these; every build must read them.
+/// An engine-free journal's exact bytes. The helper must write
+/// exactly these, because older helpers read them.
 private func engineFreeFixture() -> String {
     "{\"leases\":[{\"createOperationID\":\"\(operationID(1).rawValue)\",\"leaseID\":\"\(syntheticLeaseID(1).rawValue)\","
         + "\"phase\":\"removing\",\"profileID\":\"\(profileA.rawValue)\"}],\"mode\":\"quiescing\",\"quarantinedIdentities\":[34001],"
@@ -65,7 +65,6 @@ struct RouteSliceJournalTests {
 
     @Test("unknown keys in the v3 structures are refused")
     func unknownKeys() {
-        // Refused in every build: by version in unflagged builds, by key in route-slice builds.
         #expect(throws: (any Error).self) {
             try decode(journal(version: 3, network: "{\"protectionRoutes\":[\(route(extra: ",\"extra\":1"))]}"))
         }
@@ -74,7 +73,7 @@ struct RouteSliceJournalTests {
         }
     }
 
-    @Test("every build reads, and writes byte for byte, the engine-free fixture")
+    @Test("the engine-free fixture is read, and written byte for byte")
     func engineFreeFixtureAcrossBuilds() throws {
         #expect(try decode(engineFreeFixture()) == engineFreeSnapshot())
         #expect(String(decoding: try LeaseJournalCodec.encode(engineFreeSnapshot()), as: UTF8.self) == engineFreeFixture())
@@ -88,8 +87,7 @@ struct RouteSliceJournalTests {
         #expect(snapshot.leases.first?.engine?.holdsNetworkState == false)
     }
 
-    #if ZEOVPN_ROUTE_SLICE
-    @Test("unknown v3 keys are refused as invalid contents in route-slice builds")
+    @Test("unknown v3 keys are refused as invalid contents")
     func unknownKeysRefusedByKey() {
         #expect(throws: LeaseJournalError.invalidContents) {
             try decode(journal(version: 3, network: "{\"protectionRoutes\":[\(route(extra: ",\"extra\":1"))]}"))
@@ -142,7 +140,7 @@ struct RouteSliceJournalTests {
         #expect(try LeaseJournalCodec.decode(data) == snapshot)
     }
 
-    @Test("route-slice builds read v1, v2, v3 and v5, write v5 while an engine exists, and keep protection routes")
+    @Test("the helper reads v1, v2, v3 and v5, writes v5 while an engine exists, and keeps protection routes")
     func versionThreeRoundTrip() throws {
         #expect(LeaseJournalSnapshot.currentSchemaVersion == 5)
         let snapshot = try decode(journal(version: 3, network: "{\"protectionRoutes\":[\(route()),\(route("2001:db8::9/128", gateway: "fe80::1", scope: 4, phase: "removing"))]}"))
@@ -154,7 +152,7 @@ struct RouteSliceJournalTests {
         #expect(try decode(journal(version: 5, network: "{\"protectionRoutes\":[\(route())]}")).schemaVersion == 5)
     }
 
-    @Test("an engine-free journal is written as v2, readable by every build, with every other member kept")
+    @Test("an engine-free journal is written as v2, readable by every helper, with every other member kept")
     func engineFreeWritesVersionTwo() throws {
         let tombstones = [LeaseJournalSnapshot.Tombstone(createOperationID: operationID(9), profileID: profileA)]
         let leases = [LeaseJournalSnapshot.Lease(leaseID: syntheticLeaseID(1), profileID: profileA, createOperationID: operationID(1),
@@ -164,7 +162,7 @@ struct RouteSliceJournalTests {
         let data = try LeaseJournalCodec.encode(snapshot)
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(object["schemaVersion"] as? Int == 2)
-        // The exact members an unflagged helper writes for the same contents.
+        // The exact members a helper without routes writes for the same contents.
         #expect(Set(object.keys) == ["leases", "mode", "quarantinedIdentities", "schemaVersion", "tombstones"])
         #expect(try LeaseJournalCodec.decode(data) == snapshot)
         let empty = LeaseJournalSnapshot(schemaVersion: 5, mode: .active, leases: [], tombstones: [], quarantinedIdentities: [])
@@ -222,29 +220,11 @@ struct RouteSliceJournalTests {
         // The same destination unscoped and scoped are different keys.
         #expect(try decode(journal(version: 3, network: "{\"protectionRoutes\":[\(route()),\(route(scoped: false))]}")).leases.count == 1)
     }
-    #else
-    @Test("other builds refuse to write network state into a v2 journal")
-    func unflaggedEncoderRefusesNetwork() throws {
-        var snapshot = try decode(journal(version: 2, network: nil))
-        snapshot.leases[0].engine?.network = .init(protectionRoutes: [])
-        #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.encode(snapshot) }
-    }
-
-    @Test("other builds refuse a v3 or v5 journal by its version, before interpreting it", arguments: [3, 5])
-    func versionThreeRefused(version: Int) {
-        #expect(LeaseJournalSnapshot.currentSchemaVersion == 2)
-        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) {
-            try decode(journal(version: version, network: "{\"protectionRoutes\":[\(route())]}"))
-        }
-        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try decode("{\"schemaVersion\":\(version),\"anything\":true}") }
-    }
-    #endif
 }
 
-// Schema v5, the route-slice writer version from M2 on, and the atomic
-// protection-route transfer. Every format is named explicitly, so these run
-// in both builds; `preM2RouteSlice` models the route-slice helper released
-// before M2.
+// Schema v5, the writer version with routes from M2 on, and the atomic
+// protection-route transfer. Every format is named explicitly;
+// `preM2RouteSlice` models the helper with routes from before M2.
 
 private func protection(_ destination: String = "203.0.113.9/32", interface: UInt32 = 4, scoped: Bool = true,
                         phase: LeaseJournalSnapshot.ProtectionRoute.Phase = .applied) -> LeaseJournalSnapshot.ProtectionRoute {
@@ -530,7 +510,7 @@ struct RouteSliceChangingJournalTests {
 }
 
 // M3 D1: schema v6 carries one engine's scoped resolver and its loopback
-// reject guards. A route-slice build writes v6 while any engine, live or
+// reject guards. The helper writes v6 while any engine, live or
 // exited, still holds such a record, and only then; every other reader
 // refuses v6 by its version.
 

@@ -199,7 +199,6 @@ struct ClientCertificateDetailsTests {
         let row = try #require(w.model.popoverRows.first)
         let icon = w.model.menuBarIcon, control = w.model.connectControl(for: w.profile)
         #expect(row.warning == text)
-        #if ZEOVPN_ROUTE_SLICE
         // Cleanup an ended attempt still owes comes first, on its own line.
         var ended = RuntimeConnectionDetails.empty
         ended.endedNetwork = EndedNetworkSummary(attemptID: AttemptID(), report: nil, cleanupConfirmed: false)
@@ -218,7 +217,6 @@ struct ClientCertificateDetailsTests {
         #expect(w.model.popoverRows.first?.warnings == [RouteReportDisplay.partlyLocal, text])
         w.model.runtimeStates[w.profile.id] = before
         w.model.connectionDetails[w.profile.id] = nil
-        #endif
 
         w.clock.now = date("2026-11-01T12:00:00Z")
         w.model.refreshCertificateExpiry()

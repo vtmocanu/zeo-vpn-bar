@@ -130,10 +130,8 @@ private actor DemoSession: EngineSession {
         later {
             $0.emit(.authenticated)
             $0.emit(.metadataReceived($0.script.metadata))
-            #if ZEOVPN_ROUTE_SLICE
             if let report = $0.script.report(leavingOut: $0.leftOut, adding: $0.added, names: $0.names, servers: $0.servers,
                                                  usesRoutes: $0.usesRoutes, usesNames: $0.usesNames) { $0.emit(.networkReported(report)) }
-            #endif
             $0.emit(.tunnelUp(interfaceName: $0.script.interface))
         }
     }
@@ -149,7 +147,6 @@ private actor DemoSession: EngineSession {
     private func emit(_ kind: EngineEventKind) { continuation.yield(EngineEvent(attemptID: attemptID, kind: kind)) }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 extension DemoScript {
     /// The example's own routes and the added ones, without those that are off. An example reports no
     /// route inside another, so each is off as a whole or not at all. Its DNS is
@@ -173,4 +170,3 @@ extension DemoScript {
         )
     }
 }
-#endif

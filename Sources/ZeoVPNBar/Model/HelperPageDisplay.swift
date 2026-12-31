@@ -61,9 +61,10 @@ struct HelperPageDisplay: Equatable, Sendable {
             (title, sidebar) = ("Not responding", "Not responding")
             // Has the ways to restart it, and what a restart can interrupt.
             body = status.summary
-        case .incompatible:
+        case .incompatible, .outdated:
             (title, sidebar) = ("Incompatible", "Incompatible")
-            body = "The installed helper cannot be used by this version of the app."
+            // Has the ways to start the right one, and what they can interrupt.
+            body = status.summary
         case .unreachableOrUntrusted:
             (title, sidebar) = ("Unreachable or untrusted", "Unreachable or untrusted")
             body = "Zeo VPN Bar could not reach the installed helper, or could not confirm that it is its own, so it cannot use it now."

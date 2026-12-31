@@ -8,9 +8,7 @@ struct ConnectionDetailsView: View {
         if hasHost || hasCards || !details.receivedRows.isEmpty {
             VStack(alignment: .leading, spacing: 16) {
                 if hasHost { host.pageCard() }
-                #if ZEOVPN_ROUTE_SLICE
                 if let cards = details.cards { RouteCardsView(cards: cards) }
-                #endif
                 if !details.receivedRows.isEmpty { received.pageCard() }
             }
         }
@@ -19,11 +17,7 @@ struct ConnectionDetailsView: View {
     private var hasHost: Bool { details.interface != nil || !details.hostRows.isEmpty }
 
     private var hasCards: Bool {
-        #if ZEOVPN_ROUTE_SLICE
         return details.cards != nil
-        #else
-        return false
-        #endif
     }
 
     private var host: some View {
@@ -50,12 +44,7 @@ struct ConnectionDetailsView: View {
     private var received: some View {
         VStack(alignment: .leading, spacing: 10) {
             heading("Reported by the VPN gateway")
-            #if ZEOVPN_ROUTE_SLICE
             if !hasCards { Text("Waiting for the helper's report on routes and DNS.").font(.subheadline) }
-            #else
-            Text("Received, not applied").font(.subheadline)
-            note("Routes and DNS are recorded only. They do not configure this Mac's routing or name resolution.")
-            #endif
             // The cards have the rest.
             grid { rows(hasCards ? details.receivedRows.filter { ConnectionDetailsDisplay.addressRows.contains($0.id) } : details.receivedRows) }
             if details.overflow, !hasCards { note("Additional received entries were omitted by the engine.") }

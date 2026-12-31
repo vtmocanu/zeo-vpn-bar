@@ -30,16 +30,9 @@ elif [[ $# != 0 ]]; then
 fi
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# The S7 route-slice lane is staged only from its own build path; every other
-# role only from the normal lane's.
 lane_dir="$root/.build/privileged-lane/debug"
-build_task='task privileged:build'
-if [[ "$role" == --route-slice-cases ]]; then
-    lane_dir="$root/.build/privileged-lane-route-slice/debug"
-    build_task='task privileged:route-slice:build'
-fi
 [[ -x "$lane_dir/ZeoVPNPrivilegedLane" ]] \
-    || { echo "Run $build_task first." >&2; exit 1; }
+    || { echo 'Run task privileged:build first.' >&2; exit 1; }
 product="$(cd "$lane_dir" && pwd -P)/ZeoVPNPrivilegedLane"
 if [[ "$role" == --network-spike ]]; then
     if [[ ${#spike_args[@]} -gt 0 ]]; then "$product" --network-spike-plan "${spike_args[@]}";

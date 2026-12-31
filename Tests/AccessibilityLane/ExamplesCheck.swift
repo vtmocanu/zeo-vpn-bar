@@ -210,7 +210,6 @@ final class ExamplesCheck {
                 guard try !hasRow(Self.hidden), try contains("1 hidden", in: popover.open()) else { throw LiveStop.failed("vpn-is-listed-after-hiding") }
             },
             LiveStep(id: "shared-address-line", seconds: 35) { [self] in
-                #if ZEOVPN_ROUTE_SLICE
                 let (first, second) = (Self.shared[0], Self.shared[1])
                 func line() throws -> (page: String, other: String)? {
                     let texts = try x.descendants(popover.open()).flatMap(x.names)
@@ -230,9 +229,6 @@ final class ExamplesCheck {
                 // Only the line is off; the page still says it.
                 try popover.close()
                 try waitPage("Same addresses as " + shown.other, "shared-addresses-gone-from-the-page")
-                #else
-                throw LiveStop.blocked("build-without-routes")
-                #endif
             },
             LiveStep(id: "failed-check-badge", seconds: 35) { [self] in
                 _ = try x.clock.wait(5, "icon-does-not-say-it") { try iconSays(Self.failed) ? true : nil }

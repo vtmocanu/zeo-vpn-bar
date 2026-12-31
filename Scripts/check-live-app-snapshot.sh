@@ -137,12 +137,10 @@ case "${1:-}" in
         chmod 600 "$3"
         ;;
     --seal)
-        [[ "$#" -eq 6 ]] || fail 'seal requires app, signing copy, frozen profile, build mode and build log'
-        [[ "$5" == normal || "$5" == route-slice ]] || fail 'seal build mode is invalid'
-        [[ -f "$6" && ! -L "$6" ]] || fail 'build log is missing or unsafe'
-        # The mode and the compiler log the verifier read are bound into the receipt.
-        printf 'mode %s\n' "$5"
-        shasum -a 256 "$6" | awk '{print "build-log " $1}'
+        [[ "$#" -eq 5 ]] || fail 'seal requires app, signing copy, frozen profile and build log'
+        [[ -f "$5" && ! -L "$5" ]] || fail 'build log is missing or unsafe'
+        # The compiler log the verifier read is bound into the receipt.
+        shasum -a 256 "$5" | awk '{print "build-log " $1}'
         validate_signing "$3"
         shasum -a 256 "$3" | awk '{print "signing " $1}'
         app="$2"

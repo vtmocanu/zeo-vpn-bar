@@ -500,7 +500,7 @@ extension NetworkOwnership {
     /// with an unresolved write, so no later transaction can see the state
     /// without the marks.
     ///
-    /// The recovery barrier (with `evidence`; route-slice builds): when the
+    /// The recovery barrier (with `evidence`): when the
     /// release may write any protection (the releasing attempt holds one, or
     /// another lease, connected or connecting, is in the table, so the plan may delete, transfer or
     /// install records others hold), every other journaled attempt must be

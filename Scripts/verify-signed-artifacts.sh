@@ -78,20 +78,10 @@ verify_effective_entitlements() {
     done
 }
 
-# Modules that contain route-slice code. RunnerTrust contains none: the
-# global define may reach it unused and is not checked there.
-route_slice_modules=(HelperClient ZeoVPNBarUI ZeoVPNHelperCore VPNRuntime OpenConnectEngine PrivilegedIPC OpenConnectRunnerCore)
-route_slice_marker='ZEOVPN-ROUTE-SLICE-BUILD-v1'
-
-require_live_mode() {
-    [[ "$1" == normal || "$1" == route-slice ]] || fail "unknown live build mode: $1"
-}
-
 # Read compiler invocations, rather than showBuildSettings: project settings
 # alone do not establish which flags reached the package targets.
 verify_live_build_log() {
-    local log="$1" mode="$2" module arch line normalized found
-    require_live_mode "$mode"
+    local log="$1" module arch line normalized found
     [[ -f "$log" && ! -L "$log" ]] || fail 'live build compiler log is missing'
     for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
         for arch in arm64 x86_64; do
@@ -110,46 +100,6 @@ verify_live_build_log() {
             done <"$log"
             [[ "$found" == YES ]] || fail "$module $arch compiler invocation is missing"
         done
-    done
-    if [[ "$mode" == route-slice ]]; then
-        for module in "${route_slice_modules[@]}"; do
-            for arch in arm64 x86_64; do
-                found=NO
-                while IFS= read -r line; do
-                    [[ "$line" == *'swiftc '* && "$line" == *" -module-name $module "* \
-                        && "$line" == *" -target $arch-apple-macos"* ]] || continue
-                    found=YES
-                    normalized=" ${line//-D /-D} "
-                    [[ "$normalized" == *' -DZEOVPN_ROUTE_SLICE '* ]] \
-                        || fail "$module $arch compiler invocation omits ZEOVPN_ROUTE_SLICE"
-                done <"$log"
-                [[ "$found" == YES ]] || fail "$module $arch compiler invocation is missing"
-            done
-        done
-    else
-        # Normal mode: no compiler invocation of any module may carry it.
-        while IFS= read -r line; do
-            [[ "$line" == *'swiftc '* ]] || continue
-            normalized=" ${line//-D /-D} "
-            [[ "$normalized" != *' -DZEOVPN_ROUTE_SLICE '* ]] \
-                || fail 'a normal live build compiler invocation enables ZEOVPN_ROUTE_SLICE'
-        done <"$log"
-    fi
-}
-
-# The route-slice marker is required in both slices of a route-slice run's
-# app and helper, and rejected in every other build.
-verify_route_slice_marker() {
-    local executable="$1" label="$2" mode="$3" arch text
-    require_live_mode "$mode"
-    [[ -f "$executable" ]] || fail "$label executable is missing"
-    for arch in arm64 x86_64; do
-        text="$(strings -a -arch "$arch" "$executable")" || fail "cannot read $label $arch slice"
-        if grep -F "$route_slice_marker" <<<"$text" >/dev/null; then
-            [[ "$mode" == route-slice ]] || fail "$label $arch slice includes the route-slice marker"
-        else
-            [[ "$mode" == normal ]] || fail "route-slice $label $arch slice omits the route-slice marker"
-        fi
     done
 }
 
@@ -171,15 +121,9 @@ verify_live_code() {
 }
 
 if [[ "${1:-}" == '--check-live-build-log' ]]; then
-    [[ "$#" -eq 3 ]] || fail 'usage: --check-live-build-log LOG MODE'
-    verify_live_build_log "$2" "$3"
-    printf '%s\n' "Live package compiler flags verified for both architectures ($3 mode)."
-    exit 0
-fi
-if [[ "${1:-}" == '--check-route-slice-marker' ]]; then
-    [[ "$#" -eq 4 ]] || fail 'usage: --check-route-slice-marker EXECUTABLE LABEL MODE'
-    verify_route_slice_marker "$2" "$3" "$4"
-    printf '%s\n' "Route-slice marker verified for both architectures ($4 mode)."
+    [[ "$#" -eq 2 ]] || fail 'usage: --check-live-build-log LOG'
+    verify_live_build_log "$2"
+    printf '%s\n' "Live package compiler flags verified for both architectures."
     exit 0
 fi
 if [[ "${1:-}" == '--check-live-code' ]]; then
@@ -225,15 +169,13 @@ if [[ "${1:-}" == '--check-signing-order' ]]; then
     exit 0
 fi
 
-live_log=''; selected_profile=''; signing_config=''; live_mode=normal
+live_log=''; selected_profile=''; signing_config=''
 if [[ "${1:-}" == '--live' ]]; then
-    [[ "$#" -eq 6 ]] || fail 'usage: verify-signed-artifacts.sh --live APP BUILD_LOG FROZEN_PROFILE SIGNING_CONFIG MODE'
+    [[ "$#" -eq 5 ]] || fail 'usage: verify-signed-artifacts.sh --live APP BUILD_LOG FROZEN_PROFILE SIGNING_CONFIG'
     app="$2"
     live_log="$3"
     selected_profile="$4"
     signing_config="$5"
-    live_mode="$6"
-    require_live_mode "$live_mode"
 else
     [[ "$#" -eq 1 ]] || fail 'usage: verify-signed-artifacts.sh APP'
     app="$1"
@@ -290,11 +232,7 @@ for binary in "$app" "$helper" "$runner" "$cli"; do
             || fail 'per-architecture signature is not hardened Apple Development'
     done
 done
-if [[ "$live_mode" == route-slice ]]; then
-    "$script_dir/verify-app-bundle.sh" --route-slice --signed "$app_team" "$app_bundle_id" "$app"
-else
-    "$script_dir/verify-app-bundle.sh" --signed "$app_team" "$app_bundle_id" "$app"
-fi
+"$script_dir/verify-app-bundle.sh" --signed "$app_team" "$app_bundle_id" "$app"
 embedded_profile="$app/Contents/embedded.provisionprofile"
 if [[ -n "$selected_profile" ]]; then
     "$script_dir/check-live-app-snapshot.sh" --check-signing "$signing_config"
@@ -324,11 +262,8 @@ verify_effective_entitlements "$helper"
 verify_effective_entitlements "$runner"
 verify_effective_entitlements "$cli"
 if [[ -n "$live_log" ]]; then
-    verify_live_build_log "$live_log" "$live_mode"
+    verify_live_build_log "$live_log"
     verify_live_code "$app/Contents/MacOS/ZeoVPNBar" app SystemKeychainBackend LiveXPCTransport ReopeningTransport LiveHelperStatusSource
     verify_live_code "$helper" helper LeaseCoordinator LiveHelperListener
 fi
-# Outside a route-slice live run, live_mode is normal and the marker is refused.
-verify_route_slice_marker "$app/Contents/MacOS/ZeoVPNBar" app "$live_mode"
-verify_route_slice_marker "$helper" helper "$live_mode"
-printf '%s\n' "Signed-artifact requirements, flags, and entitlements verification passed (build mode: $live_mode)."
+printf '%s\n' "Signed-artifact requirements, flags, and entitlements verification passed."

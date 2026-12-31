@@ -211,7 +211,7 @@ struct EngineEnvironment: Sendable {
     /// How long the helper waits for a sweeper or a killed child.
     var reapTimeout: Duration = .seconds(5)
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
-    /// Protection-route cleanup; only route-slice builds journal routes.
+    /// The routing table. Unavailable unless set: nothing is read or changed.
     var routes: any RouteTable = UnavailableRouteTable()
     var interfacePresence: any InterfacePresenceObserver = UnknownInterfacePresenceObserver()
     /// M3 D1d: startup DNS cleanup. Both default to unavailable, so a
@@ -238,14 +238,12 @@ struct EngineEnvironment: Sendable {
     /// A test seam: runs in a start, between registering the engine and
     /// claiming its lease, with no lock held. Nil in production.
     var leaseClaimProbe: (@Sendable () -> Void)? = nil
-    #if ZEOVPN_ROUTE_SLICE
     /// M3 D2c-2: wall-clock seconds for fixture activation expiry, the
     /// activation owner's liveness probe, and one rendering reader per DNS
     /// driver.
     var wallSeconds: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }
     var fixtureOwnerProbe: any FixtureOwnerProbe = ProcessOwnerProbe.production
     var renderingReader: @Sendable () -> ResolverRenderingReader = { ResolverRenderingReader.production() }
-    #endif
 }
 
 /// A thread per engine; delayed work on a global queue.

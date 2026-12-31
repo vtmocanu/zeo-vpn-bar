@@ -38,20 +38,14 @@ enum LaneFailureCause {
         case .ipChangedOnReconnect: "ipChangedOnReconnect"
         case .sessionRejected: "sessionRejected"
         case .invalidAuthResult: "invalidAuthResult"
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: "networkApplyFailed"
         case .routeSliceBusy: "routeSliceBusy"
-        #endif
         }
     }
 
     static let names: Set<String> = baseNames.union(sliceNames)
 
-    #if ZEOVPN_ROUTE_SLICE
     private static let sliceNames: Set<String> = ["networkApplyFailed", "routeSliceBusy"]
-    #else
-    private static let sliceNames: Set<String> = []
-    #endif
 
     private static let baseNames: Set<String> = [
         "userCancelled", "authenticationRejected", "helperDenied-helper", "helperDenied-leaseIntentNotRecorded",

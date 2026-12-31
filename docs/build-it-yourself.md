@@ -9,7 +9,7 @@ What was tried, on 30 December 2026: steps 1 to 4 in a fresh copy of the source,
 - **A free Apple account means building again every 7 days.** Apple's permission for the app (its provisioning profile) then ends, and macOS no longer starts the app. See [Every 7 days, and to update](#every-7-days-and-to-update).
 - **The app is for the Mac that built it.** Do not pass it on to others.
 - **One Zeo per Mac.** The helper's name, the profile folder and the folder for the `zeovpn` tool are the same in every build. Do not run two copies.
-- **A normal build does not apply the VPN's routes or DNS.** It brings the tunnel up and shows what the gateway sent. A route build (step 4) also installs the routes that pass its checks. For DNS it needs your approval: connect the VPN and choose Review… on its page. Zeo asks again when the names, the DNS servers, the VPN server or its key change. See [Approve a VPN's names](approve-names.md). Until then names are looked up with the DNS that your Mac already uses, which may not know the VPN's internal names. Routes and DNS servers of your own are in the editor of a route build; see [Usage](usage.md#profiles).
+- **The app applies the VPN's routes that pass its checks. It uses the VPN's names only after you have approved them:** connect the VPN and choose Review… on its page. Zeo asks again when the names, the DNS servers, the VPN server or its key change. See [Approve a VPN's names](approve-names.md). Until then names are looked up with the DNS that your Mac already uses, which may not know the VPN's internal names. Routes and DNS servers of your own are in the editor; see [Usage](usage.md#profiles).
 - **The helper runs as root.** Read what you build, and build only commits from this repository's `main` branch.
 
 ## What you need
@@ -84,7 +84,7 @@ export ZEOVPN_LIVE_RUN="run-$(date +%Y%m%d-%H%M)"
 task app:build-live
 ```
 
-The first build takes longer, because it also builds OpenConnect. For a route build, put `ZEOVPN_ROUTE_SLICE=1` before `task`. The task checks the signatures, the identifiers and the profile, and stops if one does not fit. The finished app is here:
+The first build takes longer, because it also builds OpenConnect. The task checks the signatures, the identifiers and the profile, and stops if one does not fit. The finished app is here:
 
 ```bash
 open ".build/live-app/$ZEOVPN_LIVE_SHA/$ZEOVPN_LIVE_RUN/DerivedData/Build/Products/Integration"
@@ -135,7 +135,7 @@ This follows from the code and has not been tried. Do steps 1 to 4 while the **n
 4. Disconnect every VPN and [remove the helper](#remove-the-helper). If the app says that a cleanup is not finished, finish it first: while records of a connection are left, an older helper can refuse all of its records.
 5. Build the older version as in step 4 above, and install it as in step 5.
 
-From a route build to a normal build of the same version, only steps 4 and 5 are needed. Your VPNs stay as they are; their settings for routes and names are kept and have no effect there.
+If the older version was built without split routing, the settings for routes and names that it can read are kept and have no effect there.
 
 ## When you change the identifier or the team
 

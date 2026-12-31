@@ -29,8 +29,8 @@
 #   suites have finite readiness waits (30 s) that host CPU contention
 #   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
 #   trade a trustworthy verdict for speed.
-# - One scratch path per build variant: .build (default flags), .build/live-xpc,
-#   .build/route-slice and .build/tsan. SwiftPM recompiles everything when the
+# - One scratch path per build variant: .build (default flags), .build/live-xpc
+#   and .build/tsan. SwiftPM recompiles everything when the
 #   flags of a scratch path change, so variants that share one path make each
 #   gate rebuild what the last one had built.
 # - Swift is called as Scripts/native-swift/swift, by path. It picks the build
@@ -91,7 +91,6 @@ tasks:
       - task: check:move-only-secrets
       - task: check:forged-removal
       - task: build:live-xpc
-      - task: test:route-slice
       - task: test:tsan
       - task: privileged:self-test:checks
       - task: app:build
@@ -144,7 +143,7 @@ tasks:
 
   test:
     desc: Run the unit tests
-    # At most 32 at once, here and in test:route-slice. Unbounded, thousands of
+    # At most 32 at once. Unbounded, thousands of
     # tests in one process open more than 1024 descriptors for a moment, and
     # OpenConnect, which waits with select(), then loses its connection.
     cmds:
@@ -172,12 +171,6 @@ tasks:
     cmds:
       - task: deps:openconnect
       - Scripts/native-swift/swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
-
-  test:route-slice:
-    desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
-    cmds:
-      - task: test:engine-driver
-      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
@@ -255,7 +248,7 @@ tasks:
       - Scripts/renew-app-profile.sh {{if eq (.UPDATE | default "0") "1"}}--update{{end}}
 
   app:build-live:
-    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_ROUTE_SLICE=1 for a route-slice run)
+    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only)
     cmds:
       - Scripts/build-live-app.sh
 
@@ -287,21 +280,14 @@ tasks:
       - task: deps:openconnect
       - Scripts/build-privileged-lane.sh
 
-  privileged:route-slice:build:
-    desc: Build the standalone route-slice test lane (PRD #4 S7) into its own path as the desktop user
-    cmds:
-      - task: deps:openconnect
-      - Scripts/build-privileged-lane.sh --route-slice
-
   privileged:route-slice:self-test:
-    desc: Verify the route-slice lane and the normal lane refuse each other's entry roles (run app:build first)
+    desc: Check the refusals, arguments and printed commands of the lane's cases with routes (run app:build first)
     cmds:
       - task: privileged:build
-      - task: privileged:route-slice:build
       - Scripts/check-route-slice-lane.sh
 
   privileged:route-slice:command:
-    desc: Print the route-slice lane staging and run commands without executing sudo
+    desc: Print the staging and run commands of the lane's cases with routes without executing sudo
     cmds:
       - Scripts/print-privileged-lane-command.sh --route-slice-cases
 

@@ -5,8 +5,7 @@ public enum PrivilegedIPCWireContract {
     public static let negotiationProtocolVersion: UInt16 = 0
     /// Provisional "v2 plus route slice" (PRD #4 route-only slice). Reserved
     /// identifier: its numeric value implies no later protocol's features;
-    /// `operationProfile(of:)` maps it to the v2 operation set. Offered only by
-    /// route-slice builds. Bumped from 0x7F01 when the network report gained
+    /// `operationProfile(of:)` maps it to the v2 operation set. Bumped from 0x7F01 when the network report gained
     /// the owner skip and the takeover failure (M2), from 0x7F02 when it
     /// gained `dns` (M3 D2b), from 0x7F03 when `dns` gained its plan and
     /// skipped domains and the `notApplied` state (M3 D5), from 0x7F04 when
@@ -27,18 +26,14 @@ public enum PrivilegedIPCWireContract {
     /// `usesGatewayRoutes` (M4), and from 0x7F0D when names could start
     /// right after the user's yes (`starting` in the answer of `dns.approve`,
     /// `starting` and `lastStart` in the report's `dns`). 0x7F09 was M5 alone and
-    /// is in no installed build. Mismatched slice builds so
+    /// is in no installed build. Mismatched versions so
     /// refuse at negotiation instead of at a status decode. Only the current value is
-    /// offered, so an app and helper from different slice builds negotiate
-    /// v2. The helper then serves an ordinary v2 session (no `network`, a
-    /// slice engine's status is a conflict, v2 stop still cleans up), and a
-    /// slice app does not fall back: it starts no engine on that session.
+    /// offered, so an app and a helper with different ones negotiate v2.
+    /// The helper then serves an ordinary v2 session (no `network`, the
+    /// status of an engine with routes is a conflict, v2 stop still cleans
+    /// up), and the app does not fall back: it starts no engine on it.
     public static let routeSliceProtocolVersion: UInt16 = 0x7F0E
-    #if ZEOVPN_ROUTE_SLICE
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
-    #else
-    public static let supportedProtocolVersions: [UInt16] = [1, 2]
-    #endif
 
     /// The operation-protocol version whose operations a negotiated version
     /// speaks.
@@ -220,20 +215,14 @@ public enum PrivilegedIPCErrorCode: String, CaseIterable, Sendable {
     case notFound
     case quiescing
     case internalFailure
-    #if ZEOVPN_ROUTE_SLICE
     /// A route-slice start beside an engine of the other kind, one being
     /// recovered, or a journaled engine not admitted as a slice engine.
     /// Route-slice sessions only.
     case routeSliceBusy
-    #endif
 
     /// Values that exist only on route-slice sessions.
     public var isRouteSliceOnly: Bool {
-        #if ZEOVPN_ROUTE_SLICE
         self == .routeSliceBusy
-        #else
-        false
-        #endif
     }
 }
 

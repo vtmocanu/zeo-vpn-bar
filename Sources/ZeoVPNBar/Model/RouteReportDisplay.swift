@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import PrivilegedIPC
 import VPNCore
 import VPNRuntime
@@ -277,18 +276,3 @@ extension EngineNetworkReport {
             && usesGatewayRoutes == policy?.usesGatewayRoutes ?? true && usesGatewayNames == policy?.usesGatewayNames ?? true
     }
 }
-#else
-import VPNCore
-
-extension AppModel {
-    func popoverWarning(for profileID: ProfileID) -> String? { nil }
-    func namesWait(for profileID: ProfileID) -> Bool { false }
-    func namesWork(for profileID: ProfileID) -> Bool { false }
-    func namesNeedNewConnection(for profileID: ProfileID) -> Bool { false }
-    func namesStart(_ hint: NamesApprovalState.Reconnect, for profileID: ProfileID) -> NamesStart? {
-        hint.attempt == runtimeStates[profileID]?.attemptID ? NamesStart(hint, report: nil, answer: nil) : nil
-    }
-    func policyChangedSinceConnect(_ profileID: ProfileID) -> Bool { false }
-    func localRanges(of profileID: ProfileID) -> Set<IPPrefix> { [] }
-}
-#endif

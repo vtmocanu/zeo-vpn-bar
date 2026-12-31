@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
 import Testing
@@ -207,4 +206,3 @@ struct ProcessOwnerProbeTests {
         #expect(!probe.isAlive(owner(child, seconds, micros)))
     }
 }
-#endif

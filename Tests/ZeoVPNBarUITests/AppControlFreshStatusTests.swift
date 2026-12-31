@@ -32,6 +32,14 @@ struct AppControlFreshStatusTests {
         #expect(answer.frames.last == .end(profileCount: 0))
     }
 
+    @Test("an older helper that holds VPNs is incompatible, and its leases are still counted")
+    func outdatedHelperLeases() async throws {
+        let (rig, _) = try await AppControlHelperInstallTests.rig(AppControlHelperInstallTests.outdated)
+        let answer = await AppControlHandler(model: rig.model).answer(Self.refresh, stillWanted: { true })
+        #expect(Self.app(answer)?.helper == "incompatible")
+        #expect(Self.app(answer)?.helperLeases == 2)
+    }
+
     @Test("plain status reads nothing and is not marked fresh")
     func plainStatusDoesNotRead() async throws {
         let (rig, _) = try await AppControlHelperInstallTests.rig(FixedHelperStatusSource.ready)
@@ -50,6 +58,7 @@ struct AppControlFreshStatusTests {
         HelperObservation(registration: .unknown, probe: nil),
         AppControlHelperInstallTests.paused,
         AppControlHelperInstallTests.incompatible,
+        AppControlHelperInstallTests.outdated,
         FixedHelperStatusSource.ready,
     ])
     func neverRegisters(_ observation: HelperObservation) async throws {

@@ -8,7 +8,6 @@ import VPNCore
 // Route slice S4a, client side: route-slice-only wire values are accepted
 // only on a session negotiated at the route-slice version.
 
-#if ZEOVPN_ROUTE_SLICE
 private final class AnsweringTransport: PrivilegedIPCTransport, @unchecked Sendable {
     let selected: UInt16
     private let lock = NSLock()
@@ -38,11 +37,17 @@ private final class AnsweringTransport: PrivilegedIPCTransport, @unchecked Senda
             body = .success(PayloadEncoders.engineStatusResultPayload(try EngineStatusResult(
                 engineState: .exited, interfaceName: nil, metadata: nil, exitReason: .networkApplyFailed, diagnostics: []),
                 routeSlice: PrivilegedIPCWireContract.isRouteSlice(selected)))
+        case .health:
+            body = .success(PayloadEncoders.healthResultPayload(try activeHealth()))
         default: throw CancellationError()
         }
         return WireEnvelopeCodec.encodeResponseFrame(requestID: requestID, protocolVersion: operation == .negotiate ? 0 : selected,
                                                      operation: operation, body: body)
     }
+}
+
+private func activeHealth() throws -> HealthResult {
+    try HealthResult(mode: .active, buildVersion: #require(HelperBuildVersion(rawValue: "0.0.1")), activeLeaseCount: 0)
 }
 
 private func startRequest() throws -> EngineStartRequest {
@@ -79,7 +84,7 @@ struct RouteSliceClientTests {
         await #expect(throws: PrivilegedHelperClientError.malformedResponse) { try await client.engineStatus(statusRequest()) }
     }
 
-    @Test("a route-slice app never falls back: against a v2 helper it sends no engine.start")
+    @Test("the app never falls back: against a v2 helper it sends no engine.start")
     func noFallbackStart() async throws {
         let transport = AnsweringTransport(selected: 2)
         let client = try PrivilegedHelperClient(transport: transport)
@@ -89,5 +94,17 @@ struct RouteSliceClientTests {
         }
         #expect(transport.operations == [.negotiate])
     }
+
+    @Test("a helper without the version for a start still gives its health, and is known not to start VPNs",
+          arguments: [UInt16(1), 2, PrivilegedIPCWireContract.routeSliceProtocolVersion])
+    func whatAnOlderHelperCanDo(selected: UInt16) async throws {
+        let transport = AnsweringTransport(selected: selected)
+        let client = try PrivilegedHelperClient(transport: transport)
+        #expect(await !client.canStartEngines)
+        _ = try await client.negotiate()
+        let expected = try activeHealth()
+        #expect(try await client.health() == expected)
+        #expect(await client.canStartEngines == (selected == PrivilegedIPCWireContract.routeSliceProtocolVersion))
+        #expect(transport.operations == [.negotiate, .health])
+    }
 }
-#endif

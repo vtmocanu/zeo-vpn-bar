@@ -15,11 +15,7 @@ enum TunnelSession {
     /// GlobalProtect without ESP. When ESP does not come up, the library opens
     /// the HTTPS tunnel once with no retry, and one failure there ends the
     /// session; over TLS alone a broken stream takes the retrying reconnect.
-    #if ZEOVPN_ROUTE_SLICE
     static let globalProtectTLSOnly = true
-    #else
-    static let globalProtectTLSOnly = false
-    #endif
     static func run(
         _ start: borrowing TunnelStartCommand, descriptor: Int32,
         tunnelDescriptor: Int32, identityDescriptor: Int32, budget: RunnerStreamBudget,

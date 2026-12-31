@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import VPNCore
 
 /// One address as a number that can be compared. The families never mix: every
@@ -143,4 +142,3 @@ struct AddressRange: Hashable, Sendable {
         return result
     }
 }
-#endif

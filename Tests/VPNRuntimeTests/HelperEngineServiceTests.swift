@@ -7,15 +7,9 @@ import VPNCore
 import VPNRuntime
 
 // A route-slice client starts engines only on a slice session.
-#if ZEOVPN_ROUTE_SLICE
 private let sessionVersion = PrivilegedIPCWireContract.routeSliceProtocolVersion
 private let supportedVersions: [UInt16] = [1, 2, PrivilegedIPCWireContract.routeSliceProtocolVersion]
 private let routeSlice = true
-#else
-private let sessionVersion: UInt16 = 2
-private let supportedVersions: [UInt16] = [1, 2]
-private let routeSlice = false
-#endif
 
 actor EngineWireTransport: PrivilegedIPCTransport {
     enum Mode: Sendable {

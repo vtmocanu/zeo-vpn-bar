@@ -83,10 +83,8 @@ struct OpenConnectRuntimeStack {
     let tunnelFrames: TunnelFrameCapture
     let identityFiles: LaneIdentityFileSystem
     let sentinels: LaneProfileSentinels
-    #if ZEOVPN_ROUTE_SLICE
-    /// The route-slice helper's in-memory routing table.
+    /// The helper's in-memory routing table.
     var routes: IntegrationRouteTable?
-    #endif
 
     @MainActor
     static func make(
@@ -104,9 +102,7 @@ struct OpenConnectRuntimeStack {
         final class ProcessBox: @unchecked Sendable {
             var value: LaneProcesses?
             var fixture: LaneRunnerFixture?
-            #if ZEOVPN_ROUTE_SLICE
             var routes: IntegrationRouteTable?
-            #endif
         }
         let box = ProcessBox()
         let sandbox = try HelperSandbox(fileSystem: identityFiles, engineEnvironment: { base in
@@ -127,8 +123,7 @@ struct OpenConnectRuntimeStack {
                 processes: processes, channels: CapturingTunnelChannels(capture: tunnelFrames), scheduler: ThreadEngineScheduler()
             )
             environment.networkServices = IntegrationNetworkServices()
-            #if ZEOVPN_ROUTE_SLICE
-            // A route-slice helper proves its gateway's route and applies
+            // The helper proves its gateway's route and applies
             // pushed routes before it reports up.
             let presence = IntegrationInterfacePresence(interfaces: interfaces)
             let routes = IntegrationRouteTable(isOpen: { presence.isOpen(index: $0) })
@@ -136,7 +131,6 @@ struct OpenConnectRuntimeStack {
             environment.routes = routes
             environment.interfacePresence = presence
             environment.networkSnapshot = IntegrationNetworkSnapshot()
-            #endif
             return environment
         })
         let processes = try #require(box.value)
@@ -163,9 +157,7 @@ struct OpenConnectRuntimeStack {
             credentials: credentials, adapter: adapter, paths: paths, client: client, model: model,
             arguments: arguments, events: events, tunnelFrames: tunnelFrames, identityFiles: identityFiles,
             sentinels: LaneProfileSentinels())
-        #if ZEOVPN_ROUTE_SLICE
         world.routes = box.routes
-        #endif
         try await world.addProfile(gateway: gateway, id: world.profileID)
         await model.start()
         return world

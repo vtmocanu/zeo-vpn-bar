@@ -41,8 +41,6 @@ public enum CheckSkip: Hashable, Sendable {
     case notConnected
     /// Connecting, reconnecting or disconnecting, or its routes are not there.
     case notReady
-    /// This build of the app sends no traffic through a VPN.
-    case noRoutesInThisBuild
     /// The system took nothing for this address through the tunnel.
     case noRoute
     /// An address it needs is in a local network that the VPN leaves out.

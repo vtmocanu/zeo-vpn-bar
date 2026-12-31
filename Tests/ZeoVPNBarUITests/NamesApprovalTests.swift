@@ -586,7 +586,6 @@ struct NamesApprovalTests {
         #expect(model.namesApprovals[b.profile.id]?.takeBackProblem == .failed)
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     @Test("the popover says that names wait, from the helper's report alone")
     func popover() async throws {
         let b = try await Self.bench(nil)
@@ -899,7 +898,6 @@ struct NamesApprovalTests {
         #expect(RouteReportDisplay(try Self.startReport(starting: other), ended: false).dnsState == "DNS starting: you approved the names")
         #expect(RouteReportDisplay(try Self.startReport(starting: other), ended: true).dnsState != "DNS starting: you approved the names")
     }
-    #endif
 
     @Test("the page tells an earlier approval, a change and a first question apart")
     func texts() throws {

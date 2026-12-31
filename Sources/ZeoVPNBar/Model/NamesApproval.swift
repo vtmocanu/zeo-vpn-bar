@@ -331,10 +331,8 @@ struct NamesEvidence: Equatable, Sendable {
 extension NamesEvidence {
     init(_ details: RuntimeConnectionDetails) {
         self.init(attempt: details.attemptID)
-        #if ZEOVPN_ROUTE_SLICE
         (dns, hold) = (details.network?.dns, details.network?.dnsHold)
         (ended, isCleanedUp) = (details.endedNetwork?.attemptID, details.endedNetwork?.cleanupConfirmed == true)
-        #endif
     }
 }
 

@@ -33,7 +33,7 @@ enum LaneRole: String {
     case liveAgent = "--live-agent"
     case publicPin = "--public-pin"
     case routeStability = "--route-stability-probe"
-    /// The standalone route-slice lane's cases; only a route-slice build accepts it.
+    /// The cases with routes and names.
     case routeSliceCases = "--route-slice-cases"
 
     var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver || self == .networkSpikeWorker || self == .networkSpike || self == .networkSpikeVerify || self == .networkSpikeCleanup || self == .routeSliceCases }
@@ -270,7 +270,7 @@ func selfTest() async throws {
         }
     }
     try await control("framing-controls") { try LaneMessage.selfTest() }
-    try await control("route-slice-lane-controls") { try RouteSliceLaneGate.selfTest() }
+    try await control("route-slice-lane-controls") { try RouteSliceLaneControls.selfTest() }
     try await control("framing-cap-controls") { try framingCapControls() }
     try await control("root-cleanup-history-controls") { try RootCleanupHistory.selfTest() }
     try await control("report-controls") { try reportControls() }
@@ -300,6 +300,8 @@ func selfTest() async throws {
     try await control("route-parser-controls") { try LaneRoutes.selfTest() }
     try await control("route-delta-controls") { try LaneRoutes.deltaControls() }
     try await control("ipv6-attach-controls") { try LaneRoutes.attachControls() }
+    try await control("only-host-rows-controls") { try LaneRoutes.onlyHostRowsControls() }
+    try await control("network-seam-controls") { try RootRuntimeEnvironment.selfTest() }
     try await control("neighbour-controls") { try LaneRoutes.neighbourControls() }
     try await control("reject-flag-controls") { try LaneRoutes.rejectFlagControls() }
     try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
@@ -474,16 +476,11 @@ do {
           let role = LaneRole(rawValue: CommandLine.arguments[1]) else {
         report("entry", "fail", "invalid-role"); exit(64)
     }
-    // A route-slice build runs only S7; a normal build never runs it.
-    guard RouteSliceLaneGate.allowed(role, routeSliceBuild: laneRouteSliceBuild) else {
-        report("entry", "fail", laneRouteSliceBuild ? "role-not-in-route-slice-lane" : "route-slice-lane-only"); exit(64)
-    }
     var spikeSelection: NetworkSpikeBatchSelection?
     if role == .networkSpike || role == .networkSpikePlan {
         do { spikeSelection = try NetworkSpikeBatchSelection(arguments: Array(CommandLine.arguments.dropFirst(2))) }
         catch { report("entry", "fail", "invalid-network-spike-selection"); exit(64) }
     }
-#if ZEOVPN_ROUTE_SLICE
     // Measurement 18's opt-in batch, its arguments checked before the role's root guard.
     var selection: RouteSliceOptIn?
     // The private quiescence policy arrives on standard input from the
@@ -528,7 +525,6 @@ do {
             }
         }
     }
-#endif
     try validateRole(role, euid: geteuid())
     if role == .networkSpikePlan {
         guard let spikeSelection else { exit(64) }
@@ -609,17 +605,12 @@ do {
             uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches
         )
         try executableIsSafe(for: identity.uid)
-#if ZEOVPN_ROUTE_SLICE
         let extra = selection == nil ? 0 : (policyOnStdin ? 2 : 1)
-#else
-        let extra = 0
-#endif
         guard CommandLine.arguments.count == (role == .live ? 4 : 2) + extra, let runner = installedProducts?.runner,
               let cancellation = rootCancellation?.cancellation else {
             throw GuardFailure.buildProductMissing
         }
         if role == .routeSliceCases {
-#if ZEOVPN_ROUTE_SLICE
             var policy = RouteSliceQuiescence.Policy.empty
             if policyOnStdin {
                 guard let read = RouteSliceQuiescence.readPolicy(from: 0) else {
@@ -628,9 +619,6 @@ do {
                 policy = read
             }
             try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation, selection: selection, policy: policy)
-#else
-            try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation)
-#endif
             finishLane(0)
         }
         if role == .rootCases {
@@ -639,6 +627,8 @@ do {
             finishLane(0)
         }
         if role == .live {
+            // The first line, before anything is touched.
+            report("live-routes", "explained", "sets-the-routes-of-this-vpn-until-the-run-ends")
             var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
             guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { throw GuardFailure.executableUnsafe }
             let source = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)

@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import Testing
 import PrivilegedIPC
@@ -55,4 +54,3 @@ struct SystemResolverStoreSessionTests {
         #expect(throws: ResolverStoreError.closed) { try session.helperKeys() }
     }
 }
-#endif

@@ -215,7 +215,6 @@ private actor BoundCheckClient {
             switch reason {
             case .notConnected: return "skipped-not-connected"
             case .notReady: return "skipped-not-ready"
-            case .noRoutesInThisBuild: return "skipped-build"
             case .noRoute: return "skipped-no-route"
             case .localNetwork: return "skipped-local-network"
             case .ipv6: return "skipped-ipv6"

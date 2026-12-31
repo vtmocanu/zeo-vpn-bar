@@ -110,7 +110,6 @@ struct RootRuntimeInterfaces: TunnelInterfaceProvider {
     }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 /// The production snapshot, with lane-chosen resolvers first. Empty extras
 /// read exactly as the production reader.
 struct LaneResolverSnapshot: NetworkSnapshotReader {
@@ -121,7 +120,6 @@ struct LaneResolverSnapshot: NetworkSnapshotReader {
     func attachedNetworks() -> [LocalNetwork]? { system.attachedNetworks() }
     func systemResolvers() -> [IPAddressLiteral]? { system.systemResolvers().map { extra + $0.filter { !extra.contains($0) } } }
 }
-#endif
 
 struct RootRuntimeEnvironment {
     let environment: EngineEnvironment
@@ -130,14 +128,14 @@ struct RootRuntimeEnvironment {
     init(runner: URL, files: RootLaneFiles, resources: RootResources) {
         self.init(runner: runner, root: files.path, resources: resources)
     }
-    /// `routeSlice` gives the S7 cases the production route seams. Only a
-    /// route-slice build has them; elsewhere the request is refused.
+    /// Every case gets the production route seams, as the installed helper has
+    /// them: each start is one with routes, and needs the table to be admitted.
     /// `extraResolvers` (M2 cases only) are documentation addresses the plan
     /// treats as system resolvers ahead of the real ones, so a protection
     /// route can be exercised without touching the machine's DNS.
-    /// `fixtureDNS` (M3 D3c cases only, beside `routeSlice`) adds the
-    /// production resolver store and guard table, as the root helper has.
-    init(runner: URL, root: String, resources: RootResources, routeSlice: Bool = false, extraResolvers: [IPAddressLiteral] = [],
+    /// `fixtureDNS` (M3 D3c cases only) adds the production resolver store
+    /// and guard table, as the root helper has.
+    init(runner: URL, root: String, resources: RootResources, extraResolvers: [IPAddressLiteral] = [],
          fixtureDNS: Bool = false) {
         let processes = RootRuntimeProcesses(resources: resources, root: root)
         let channels = RootRuntimeChannels()
@@ -149,13 +147,14 @@ struct RootRuntimeEnvironment {
             directory: POSIXEngineIdentityDirectory(), processes: processes,
             channels: channels, scheduler: ThreadEngineScheduler())
         environment.networkServices = SystemNetworkServiceReader()
-#if ZEOVPN_ROUTE_SLICE
-        if routeSlice {
-            environment.routes = POSIXRouteTable()
-            environment.interfacePresence = POSIXInterfacePresenceObserver()
-            environment.networkSnapshot = LaneResolverSnapshot(extra: extraResolvers)
-        }
-        precondition(!fixtureDNS || routeSlice, "fixture DNS runs only beside the route seams")
+        Self.addNetworkSeams(to: &environment, extraResolvers: extraResolvers, fixtureDNS: fixtureDNS)
+        self.environment = environment
+    }
+
+    static func addNetworkSeams(to environment: inout EngineEnvironment, extraResolvers: [IPAddressLiteral] = [], fixtureDNS: Bool = false) {
+        environment.routes = POSIXRouteTable()
+        environment.interfacePresence = POSIXInterfacePresenceObserver()
+        environment.networkSnapshot = LaneResolverSnapshot(extra: extraResolvers)
         if fixtureDNS {
             environment.resolverStore = { () -> any ResolverStoreSession in
                 if let session = SystemResolverStoreSession() { return session }
@@ -163,10 +162,19 @@ struct RootRuntimeEnvironment {
             }
             environment.guardTable = SystemResolverGuardTable()
         }
-#else
-        precondition(!routeSlice && extraResolvers.isEmpty && !fixtureDNS, "route seams exist only in a route-slice lane build")
-#endif
-        self.environment = environment
+    }
+
+    /// Only a case that asks for fixture DNS can reach this Mac's resolver
+    /// settings. Its store is not opened here.
+    static func selfTest() throws {
+        var plain = EngineEnvironment.unavailable
+        addNetworkSeams(to: &plain)
+        guard plain.routes is POSIXRouteTable, plain.interfacePresence is POSIXInterfacePresenceObserver,
+              plain.networkSnapshot is LaneResolverSnapshot, plain.resolverStore() is UnavailableResolverStoreSession,
+              plain.guardTable is UnavailableGuardTable else { throw GuardFailure.executableUnsafe }
+        var withDNS = EngineEnvironment.unavailable
+        addNetworkSeams(to: &withDNS, fixtureDNS: true)
+        guard withDNS.guardTable is SystemResolverGuardTable else { throw GuardFailure.executableUnsafe }
     }
 }
 #endif

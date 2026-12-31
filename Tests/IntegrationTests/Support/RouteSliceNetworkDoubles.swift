@@ -1,10 +1,9 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
 import VPNCore
 @testable import ZeoVPNHelperCore
 
-/// The routing seams a route-slice helper needs, in memory, for the
+/// The routing seams the helper needs, in memory, for the
 /// app-to-helper journeys: without them the helper cannot prove its gateway's
 /// route and refuses every start (`gatewayRouteUnusable`), as it must.
 /// Writes are keyed like the kernel (prefix plus scope); `get` selects no
@@ -113,4 +112,3 @@ struct IntegrationNetworkSnapshot: NetworkSnapshotReader {
     func attachedNetworks() -> [LocalNetwork]? { [] }
     func systemResolvers() -> [IPAddressLiteral]? { [] }
 }
-#endif

@@ -1,6 +1,6 @@
 # Configuration
 
-Profile persistence uses atomic, versioned JSON and a separate cleanup manifest. The app loads profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. The editor supports OpenConnect settings and AnyConnect client-certificate import. Only a [route build](build-it-yourself.md#4-build) applies a VPN's routes, and its DNS once you [approved its names and servers](approve-names.md); other builds show what the VPN sent and apply none of it.
+Profile persistence uses atomic, versioned JSON and a separate cleanup manifest. The app loads profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. The editor supports OpenConnect settings and AnyConnect client-certificate import. Zeo applies a VPN's routes that pass its checks, and its DNS once you [approved its names and servers](approve-names.md).
 
 Automatic reconnect is set for each profile, but it is not part of the profile: it is kept on this Mac only, in `local-preferences.json` in the same folder. A menu bar letter you chose for a profile is kept in the same file, as `menuBarLabel`. Without that file the option is off for every profile, and every profile has its default letter. A damaged file also counts as off and is kept aside at the next change. A file with a newer schema version than the app knows is left untouched: the option counts as off, and changing it or restoring profiles from a backup is refused until the app is updated. The same holds for the letters.
 
@@ -33,6 +33,10 @@ once whether to trust it. A key is never trusted without that approval. In
 every other case obtain the pins through a trusted channel. A public CA
 certificate does not override a wrong pin.
 
+GlobalProtect sends the VPN's data through HTTPS only, not through ESP. A
+broken connection then reconnects more reliably, but it can be slower; that
+was not measured. There is no setting for it.
+
 Endpoints are ordered candidates. The engine tries the next candidate only
 after a transport failure before a certificate decision; pin rejection,
 authentication rejection and unsupported forms are terminal for that attempt.
@@ -45,11 +49,9 @@ opaque ID. Certificate bytes and passphrases are not stored in profile JSON.
 See [Credential storage](credentials.md). Changing or removing the selected
 certificate requires an idle profile with no outstanding lease or cleanup.
 
-Received gateway routes, DNS servers and domains are validated metadata.
-In a build without routes they appear under **Received, not applied** in
-connection details, and the helper applies only host addresses (/32 IPv4 and
-/128 IPv6) and MTU. In a route build the helper also installs the routes that
-its checks allow, and applies the VPN's DNS settings once you have
+The routes, DNS servers and domains that a gateway sends are checked first. The
+helper sets host addresses (/32 IPv4 and /128 IPv6) and the MTU, installs the
+routes that its checks allow, and applies the VPN's DNS settings once you have
 [approved them](approve-names.md). The helper reports how many routes and names are in use, not
 which ones, so the lists on the profile's page show what was asked for and what
 was left out. See [Usage](usage.md#profiles). SAML/browser login,

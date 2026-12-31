@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
 import TestFolders
@@ -145,4 +144,3 @@ struct DNSInventoryTests {
         #expect(!many.isComplete && many.files.count == DNSInventory.maximumFiles)
     }
 }
-#endif

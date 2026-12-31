@@ -114,9 +114,14 @@ extension AppModel {
 
     private func statusAnswer(fresh: Bool = false) -> ControlAnswer {
         // The lease count only from this request's own read, and only when
-        // it found the helper ready; otherwise unknown, never zero.
+        // the helper gave it; otherwise unknown, never zero.
         var leases: Int?
-        if fresh, case .ready(let count) = helperStatus { leases = Int(count) }
+        if fresh {
+            switch helperStatus {
+            case .ready(let count), .outdated(let count): leases = Int(count)
+            default: break
+            }
+        }
         let app = ControlAppStatus(
             store: Self.controlToken(storeStatus), helperText: helperStatus.summary, helper: Self.controlToken(helperStatus),
             helperFresh: fresh ? true : nil, helperLeases: leases, openedAtLogin: openedAtLogin
@@ -203,16 +208,12 @@ extension AppModel {
     }
 
     /// The details view's DNS lines plus the helper's own tokens. Nil without
-    /// a reported state, and in builds that do not apply DNS.
+    /// a reported state.
     private static func controlDNS(_ details: RuntimeConnectionDetails) -> ControlDNS? {
-        #if ZEOVPN_ROUTE_SLICE
         guard let report = details.network, let state = report.dns else { return nil }
         let display = RouteReportDisplay(report, ended: false)
         guard let text = display.dnsState else { return nil }
         return ControlDNS(state: state.rawValue, hold: report.dnsHold?.rawValue, text: text, skipped: display.dnsSkipped)
-        #else
-        return nil
-        #endif
     }
 
     // MARK: Logs
@@ -341,10 +342,8 @@ extension AppModel {
         case .ipChangedOnReconnect: return "ipChangedOnReconnect"
         case .sessionRejected: return "sessionRejected"
         case .invalidAuthResult: return "invalidAuthResult"
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: return "networkApplyFailed"
         case .routeSliceBusy: return "routeSliceBusy"
-        #endif
         }
     }
 }
