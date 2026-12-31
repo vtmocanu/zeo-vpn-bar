@@ -196,8 +196,7 @@ struct WebsiteRequestTests {
         let run = Task { await WebsiteRequest.run(try WebsiteAddress("page.example.com:\(plain.port)"), at: try address(loopback)) }
         // It never sends the end of a header, so this server notes what came only
         // once it is left.
-        while plain.connections == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        try await Task.sleep(for: .milliseconds(300))
+        while plain.bytesReceived == 0 { try await Task.sleep(for: .milliseconds(10)) }
         run.cancel()
         #expect(try await run.value == .interrupted)
         while plain.received.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
