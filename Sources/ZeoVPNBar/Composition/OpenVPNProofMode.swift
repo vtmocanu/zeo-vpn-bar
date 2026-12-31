@@ -199,8 +199,9 @@ actor OpenVPNProof {
     private func connectOpenVPN() async -> Answer {
         latest = openVPN
         service.reset()
+        let connection = client.helperConnection
         let answer = await connect(openVPN)
-        connectionOfSocket = answer.result == "connected" ? client.helperConnection : nil
+        connectionOfSocket = answer.result == "connected" && client.helperConnection == connection ? connection : nil
         guard case .failed(.helperTooOld) = await coordinator.state(of: openVPN) else { return answer }
         let version = await client.selectedProtocolVersion
         return Answer(
