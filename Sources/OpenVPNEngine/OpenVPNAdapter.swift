@@ -15,10 +15,12 @@ public struct OpenVPNAdapter: EngineAdapter {
         self.credentials = credentials
     }
 
-    /// Whether the import is whole is known only after reading it. The session
-    /// does that before anything is started.
-    public func readiness(for profile: VPNProfile) -> EngineProfileReadiness {
-        profile.backend == backend ? .ready : .incomplete
+    /// Whether the settings of the import are there and belong to the profile.
+    /// The session reads the keys, before anything is started.
+    public func readiness(for profile: VPNProfile) async -> EngineProfileReadiness {
+        guard profile.backend == backend, case .ready(let record)? = try? await profiles.openVPNRecord(for: profile.id),
+              record.settings.endpoints == profile.endpoints else { return .incomplete }
+        return .ready
     }
 
     /// None that the user is asked for. The keys of the import are not

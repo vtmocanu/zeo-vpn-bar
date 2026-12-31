@@ -201,8 +201,9 @@ public protocol EngineAdapter: Sendable {
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor]
 
     /// Whether `profile` is complete enough to connect. Connect refuses an
-    /// incomplete profile before any credential or helper call.
-    func readiness(for profile: VPNProfile) -> EngineProfileReadiness
+    /// incomplete profile before any credential or helper call. It may read
+    /// files, but no credential.
+    func readiness(for profile: VPNProfile) async -> EngineProfileReadiness
 
     /// A session for one attempt. `lease` is a revocable, non-owning handle to
     /// the attempt's helper lease; after the lease is released every call on it

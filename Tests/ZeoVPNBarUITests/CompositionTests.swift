@@ -36,11 +36,15 @@ struct CompositionTests {
 
     // The production graph uses the real Keychain: tests built on it must not
     // read credentials through it.
-    @Test("the production graph installs OpenConnect, leaves OpenVPN unavailable, and reports the helper not included in this build")
+    @Test("the production graph installs OpenConnect, OpenVPN only with its switch, and reports the helper not included in this build")
     func productionGraphInstallsOpenConnectWithoutClaimingAHelper() async throws {
         let dependencies = AppComposition.make(profileStorePaths: ProfileStorePaths(baseDirectory: UIFixtures.makeBase()))
         #expect(dependencies.adapters.availability(for: .openConnect) == .available)
+        #if ZEOVPN_OPENVPN
+        #expect(dependencies.adapters.availability(for: .openVPN) == .available)
+        #else
         #expect(dependencies.adapters.availability(for: .openVPN) == .backendNotInstalled(.openVPN))
+        #endif
         let leaseClient = try #require(dependencies.helperLeaseService as? PrivilegedHelperClient)
         let engineClient = try #require(dependencies.engineService as? PrivilegedHelperClient)
         #expect(leaseClient === engineClient)

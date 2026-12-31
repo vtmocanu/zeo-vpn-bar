@@ -218,8 +218,9 @@ struct OpenVPNSessionTests {
         await started
 
         // A greeting that comes after the end gets nothing.
-        #expect(throws: OpenVPNChannelError.closed) { _ = try world.greet() }
-        try OpenVPNChannel.waitForEnd(of: #require(world.helper.starts.first).channel)
+        #expect(throws: OpenVPNChannelError.closed) {
+            _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        }
         await world.finish()
     }
 
@@ -235,6 +236,16 @@ struct OpenVPNSessionTests {
         let status = try EngineStatusResult(
             engineState: .exited, interfaceName: nil, metadata: nil, exitReason: exit, diagnostics: [line])
         #expect(OpenVPNSession.reason(status) == expected)
+    }
+
+    /// Without the settings of the import there is no Connect, and no lease.
+    @Test func aProfileWithoutItsImportIsIncomplete() async throws {
+        let world = try await World()
+        let adapter = OpenVPNAdapter(profiles: world.store, credentials: CredentialStore(backend: world.keychain))
+        #expect(await adapter.readiness(for: world.profile) == .ready)
+        let other = try VPNProfile(displayName: "Other VPN", backend: .openVPN, endpoints: world.profile.endpoints)
+        #expect(await adapter.readiness(for: other) == .incomplete)
+        await world.finish()
     }
 
     // MARK: Nothing is started
@@ -263,7 +274,9 @@ struct OpenVPNSessionTests {
             world.keychain.setReadLocked(true)
             expected = .keychainLocked
         case .noSettings:
-            try await world.store.removeOpenVPNRecord(for: world.profile.id)
+            let files = try FileManager.default.subpathsOfDirectory(atPath: world.folder.path)
+            let file = try #require(files.first { $0.lowercased().contains("openvpn/") })
+            try FileManager.default.removeItem(at: world.folder.appendingPathComponent(file))
             expected = .importUnusable
         case .otherServers:
             // An import that the shared file does not know yet.
