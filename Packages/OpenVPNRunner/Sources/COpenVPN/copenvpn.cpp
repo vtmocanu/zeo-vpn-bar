@@ -151,6 +151,8 @@ class Session final : public ClientAPI::OpenVPNClient {
     }
 
     bool end_if_late() {
+        // An answer that comes late, but before the next look, still counts:
+        // the server works, and it has the longer limit from then on.
         const auto now = Clock::now();
         const bool unanswered = is_first_ && !answered_ && now >= answer_deadline_;
         if (connected_ || (now < deadline_ && !unanswered)) return false;

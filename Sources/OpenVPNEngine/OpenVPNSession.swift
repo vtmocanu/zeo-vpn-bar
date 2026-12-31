@@ -467,8 +467,9 @@ actor OpenVPNSession: EngineSession {
             case .exited where !wasUp && Self.isQuestion(status):
                 // Nobody is asked while something of the runner may be left.
                 return status.cleanupComplete ? await ask() : fail(.engineExited)
-            // The answer to a question is for one server only.
-            case .exited where !wasUp && questions == 0 && status.cleanupComplete && Self.hadNoAnswer(status):
+            // It asked before, so it has got the sign-in.
+            case .exited where !wasUp && questions > 0 && Self.hadNoAnswer(status): return fail(.serverLost)
+            case .exited where !wasUp && status.cleanupComplete && Self.hadNoAnswer(status):
                 return await tryNextServer(else: Self.reason(status))
             // A connection that was up has its sign-in behind it: what the
             // server refuses now is the session.
@@ -506,7 +507,10 @@ actor OpenVPNSession: EngineSession {
     static func reason(_ status: EngineStatusResult) -> EngineFailureReason {
         switch (status.exitReason, note(status)) {
         case (.pinMismatch, _): .serverCertificate
-        case (.gatewayUnreachable, .noAnswer?), (.gatewayUnreachable, .serverLost?): .serverNotAnswering
+        case (.gatewayUnreachable, .noAnswer?): .serverNotAnswering
+        case (.gatewayUnreachable, .unreachable?): .gatewayUnreachable
+        // Without one of these two notes the server may have got the sign-in.
+        case (.gatewayUnreachable, _): .serverLost
         case (.sessionRejected, .clientCertificate?): .clientCertificate
         case (.engineExited, .keyPassphrase?): .keyPassphrase
         case (.engineExited, .noCommonCipher?): .noCommonCipher

@@ -328,7 +328,8 @@ struct OpenVPNSessionTests {
         #expect(await eventually { world.helper.starts.count == 2 })
         _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
         world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .noAnswer, cleanupComplete: true))
-        #expect(await eventually { world.heard.kinds.last == .failed(.serverNotAnswering) })
+        // It has got the password, so this counts as a sign-in.
+        #expect(await eventually { world.heard.kinds.last == .failed(.serverLost) })
         #expect(world.helper.starts.count == 2)
         await world.finish()
     }
@@ -365,7 +366,7 @@ struct OpenVPNSessionTests {
     /// The server may have got the sign-in, something may still run, or the
     /// answer is one that another server would not change.
     @Test(arguments: [
-        (.gatewayUnreachable, .serverLost, true, .failed(.serverNotAnswering)), (.gatewayUnreachable, nil, true, .failed(.gatewayUnreachable)),
+        (.gatewayUnreachable, .serverLost, true, .failed(.serverLost)), (.gatewayUnreachable, nil, true, .failed(.serverLost)),
         (.gatewayUnreachable, .noAnswer, false, .failed(.serverNotAnswering)), (.sessionRejected, .signInRejected, true, .authenticationRejected),
         (.pinMismatch, .serverCertificate, true, .failed(.serverCertificate)),
     ] as [(EngineExitReason, OpenVPNNote?, Bool, EngineEventKind)])
@@ -437,7 +438,7 @@ struct OpenVPNSessionTests {
     }
 
     @Test(arguments: [
-        (.gatewayUnreachable, .serverLost, .serverNotAnswering),
+        (.gatewayUnreachable, .serverLost, .serverLost), (.gatewayUnreachable, .oldCipher, .serverLost),
         (.gatewayUnreachable, .noAnswer, .serverNotAnswering), (.gatewayUnreachable, .unreachable, .gatewayUnreachable),
         (.sessionRejected, .clientCertificate, .clientCertificate), (.engineExited, .noCommonCipher, .noCommonCipher),
         (.engineExited, .serverTooOld, .serverTooOld), (.engineExited, .serverCompression, .serverCompression),
