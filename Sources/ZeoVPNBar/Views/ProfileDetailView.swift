@@ -56,6 +56,9 @@ struct ProfileDetailView: View {
             if let details {
                 let display = display(of: details)
                 ConnectionDetailsView(details: display)
+                #if ZEOVPN_ROUTE_SLICE
+                OtherDNSView(details: details).id(profile.id)
+                #endif
                 DiagnosticsView(lines: display.diagnostics).pageCard()
             }
             #if ZEOVPN_ROUTE_SLICE
@@ -110,7 +113,8 @@ struct ProfileDetailView: View {
             display: StatusCardDisplay(
                 state: state, control: model.connectControl(for: profile), details: details,
                 reconnect: model.shownReconnect(profile.id), message: model.profileMessages[profile.id],
-                offersReplacement: model.offersReplacement(profile.id), offersKeyReview: model.offersKeyReview(profile)
+                offersReplacement: model.offersReplacement(profile.id), offersKeyReview: model.offersKeyReview(profile),
+                warning: model.healthWarning(for: profile.id)
             ),
             perform: { action in Task { await perform(action) } },
             retryTitle: { ReconnectStatusView(model: model, profileID: profile.id) },

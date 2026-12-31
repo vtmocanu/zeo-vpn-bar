@@ -280,12 +280,15 @@ struct RunnerFrameCodecGoldenTests {
     func secretFreeFrames() throws {
         #expect(text(try RunnerFrameCodec.encode(AuthRunnerRequest.cancel)) == envelope("cancel", "{}"))
         #expect(text(try RunnerFrameCodec.encode(TunnelRunnerCommand.stop)) == envelope("stop", "{}"))
+        #expect(text(try RunnerFrameCodec.encode(TunnelRunnerCommand.reconnect(deadline: .max)))
+            == envelope("reconnect", "{\"deadline\":\"18446744073709551615\"}"))
         let line = try #require(EngineDiagnosticLine(rawValue: "connecting"))
         #expect(text(try RunnerFrameCodec.encode(AuthRunnerEvent.diagnostic(line))) == envelope("diagnostic", "{\"line\":\"connecting\"}"))
         #expect(text(try RunnerFrameCodec.encode(AuthRunnerEvent.failed(.samlRequired))) == envelope("failed", "{\"code\":\"samlRequired\"}"))
         let events: [(TunnelRunnerEvent, String)] = [
             (.tlsConnected, envelope("tlsConnected", "{}")),
             (.reconnecting, envelope("reconnecting", "{}")),
+            (.requestedReconnect(deadline: 17), envelope("requestedReconnect", "{\"deadline\":\"17\"}")),
             (.up(try metadata()), envelope("up", "{\"metadata\":\(metadataJSON)}")),
             (.metadata(try metadata()), envelope("metadata", "{\"metadata\":\(metadataJSON)}")),
             (.diagnostic(line), envelope("diagnostic", "{\"line\":\"connecting\"}")),
@@ -318,6 +321,15 @@ struct RunnerFrameCodecGoldenTests {
         guard case .stop = consume stop else {
             Issue.record("expected stop")
             return
+        }
+        let reconnect = try decodeTunnelCommand(envelope("reconnect", "{\"deadline\":\"17\"}"))
+        guard case .reconnect(let deadline) = consume reconnect else {
+            Issue.record("expected reconnect")
+            return
+        }
+        #expect(deadline == 17)
+        for body in ["{}", "{\"deadline\":17}", "{\"deadline\":\"017\"}", "{\"deadline\":\"-1\"}", "{\"deadline\":\"18446744073709551616\"}"] {
+            #expect(throws: RunnerProtocolError.self) { _ = try decodeTunnelCommand(envelope("reconnect", body)) }
         }
     }
 

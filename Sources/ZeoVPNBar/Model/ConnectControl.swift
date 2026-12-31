@@ -213,6 +213,7 @@ enum RuntimeText {
         case .unsupportedForm: return "the gateway sent a sign-in form this app cannot show"
         case .gatewayUnreachable: return "the gateway could not be reached"
         case .gatewayRouteUnusable: return "no usable route to the gateway"
+        case .stoppedPassingData: return "the VPN stopped passing data"
         case .runnerUntrusted: return "the engine runner failed verification"
         case .interfaceUnavailable: return "no tunnel interface was available"
         case .identityUnavailable: return "no engine identity was available"

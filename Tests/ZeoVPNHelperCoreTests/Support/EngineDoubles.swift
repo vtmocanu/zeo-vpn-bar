@@ -252,6 +252,7 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
     private var ended = false
     private var exitValue: ChildExit?
     private var sent: [String] = []
+    private var reconnects: [UInt64] = []
     private var cookieValue: [UInt8]?
     private var passphraseValue: [UInt8]?
     private var obeysStopValue = true
@@ -306,6 +307,13 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
         return sent
     }
 
+    /// The deadlines of the reconnect commands.
+    var sentReconnects: [UInt64] {
+        condition.lock()
+        defer { condition.unlock() }
+        return reconnects
+    }
+
     var receivedCookie: [UInt8]? {
         condition.lock()
         defer { condition.unlock() }
@@ -333,6 +341,11 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
             sent.append("tunnelStart")
             cookieValue = cookie
             passphraseValue = passphrase
+            condition.unlock()
+        case .reconnect(let deadline):
+            condition.lock()
+            sent.append("reconnect")
+            reconnects.append(deadline)
             condition.unlock()
         case .stop:
             condition.lock()
@@ -564,6 +577,35 @@ struct TestScheduler: EngineScheduler {
             work()
         }.start()
     }
+}
+
+/// Keeps back the work that was handed over since `hold`, until `release`.
+final class HoldingScheduler: EngineScheduler, @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [@Sendable () -> Void]?
+
+    func hold() { lock.withLock { held = [] } }
+
+    var heldCount: Int { lock.withLock { held?.count ?? 0 } }
+
+    /// Does the work before it returns.
+    func release() {
+        let work = lock.withLock {
+            defer { held = nil }
+            return held ?? []
+        }
+        for item in work { item() }
+    }
+
+    func run(_ work: @escaping @Sendable () -> Void) {
+        let isHeld = lock.withLock {
+            held?.append(work)
+            return held != nil
+        }
+        if !isHeld { TestScheduler().run(work) }
+    }
+
+    func run(after delay: Duration, _ work: @escaping @Sendable () -> Void) { TestScheduler().run(after: delay, work) }
 }
 
 /// A manually advanced clock.

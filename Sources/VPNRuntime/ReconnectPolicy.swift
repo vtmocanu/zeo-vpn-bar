@@ -62,7 +62,7 @@ public enum ReconnectPolicy {
     /// default case, so a new cause must be classified here before it builds.
     public static func isEligible(_ cause: RuntimeFailureCause) -> Bool {
         switch cause {
-        case .gatewayUnreachable, .gatewayRouteUnusable, .ipChangedOnReconnect:
+        case .gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect:
             return true
         case .userCancelled, .authenticationRejected, .helperDenied, .timedOut, .processExited, .cleanupFailed,
              .credentialStoreFailure, .pinMismatch, .samlRequired, .unsupportedForm, .runnerUntrusted,

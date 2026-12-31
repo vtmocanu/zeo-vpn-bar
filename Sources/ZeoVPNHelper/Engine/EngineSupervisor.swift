@@ -182,7 +182,8 @@ final class EngineSupervisor: @unchecked Sendable {
                                                       takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
                                                       dnsLabel: snapshot?.label ?? (engine.dnsFailedAtStart ? .dnsFailed : nil),
                                                       dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis,
-                                                      dnsHold: engine.dnsHold, leftOutRoutes: engine.leftOutRoutes),
+                                                      dnsHold: engine.dnsHold, leftOutRoutes: engine.leftOutRoutes,
+                                                      requestedReconnects: engine.requestedReconnects),
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
                                                                metadata: status.metadata, exitReason: status.exitReason,
                                                                diagnostics: status.diagnostics, network: report)
@@ -208,6 +209,31 @@ final class EngineSupervisor: @unchecked Sendable {
             let state: EngineState = engine.isExited ? .exited : .stopping
             guard let result = try? EngineStopResult(engineState: state) else { return .failure(.internalFailure) }
             return .success(result)
+        }
+    }
+
+    /// Tells an engine that is up to make a new connection with the sign-in
+    /// it has. Only a route-slice engine: no other one carries traffic whose
+    /// silence could be noticed. `requested` says only that the engine will be
+    /// told. That it did reconnect because of it shows in the report's count.
+    func reconnect(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        attemptID: AttemptID,
+        capability: UnsafeRawBufferPointer
+    ) -> EngineServiceAnswer<EngineReconnectResult> {
+        switch lookUp(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: capability) {
+        case .failure(let code):
+            return .failure(code)
+        case .success(let engine):
+            guard engine.routeSlice else { return .failure(.conflict) }
+            guard let claim = engine.claimReconnect(at: environment.now()) else { return .success(.notNow) }
+            // The send may block on a full socket; never on the caller. What
+            // was true for the caller can be over by then.
+            environment.scheduler.run {
+                try? engine.channel(for: claim)?.send(.reconnect(deadline: claim.deadline))
+            }
+            return .success(.requested)
         }
     }
 
@@ -804,6 +830,11 @@ final class EngineSupervisor: @unchecked Sendable {
                 }
                 #endif
                 engine.markUp(metadata: metadata)
+            case .requestedReconnect(let deadline):
+                guard engine.requestedReconnectRan(deadline: deadline) else {
+                    violation(engine)
+                    return
+                }
             case .reconnecting:
                 engine.markReconnecting()
                 #if ZEOVPN_ROUTE_SLICE
@@ -1116,7 +1147,8 @@ final class EngineSupervisor: @unchecked Sendable {
                               takeoverFailed: Bool = false, takeoverFailedPrefixes: Set<IPPrefix> = [],
                               dnsLabel: ResolverLifecycle.Label? = nil, dnsPlan: EngineNetworkReport.DNSPlan? = nil,
                               dnsDiagnosis: EngineNetworkReport.DNSDiagnosis? = nil,
-                              dnsHold: EngineNetworkReport.DNSHold? = nil, leftOutRoutes: [IPPrefix] = []) -> EngineNetworkReport? {
+                              dnsHold: EngineNetworkReport.DNSHold? = nil, leftOutRoutes: [IPPrefix] = [],
+                              requestedReconnects: Int = 0) -> EngineNetworkReport? {
         guard let metadata, report != nil || failure != nil else { return nil }
         let dns = RouteSlicePlan.dnsNotApplied(metadata)
         let (accepted, skippedDomains) = RouteSliceDNSPlan.domains(metadata)
@@ -1171,14 +1203,15 @@ final class EngineSupervisor: @unchecked Sendable {
             // Only beside a lifecycle state: the apply-derived states and a
             // driver still proving readiness carry none.
             dnsDiagnosis: dnsLabel.flatMap(Self.dnsState) == nil ? nil : dnsDiagnosis,
-            dnsHold: dnsState == .publicationHeld ? dnsHold : nil, leftOutRoutes: leftOutRoutes)
+            dnsHold: dnsState == .publicationHeld ? dnsHold : nil, leftOutRoutes: leftOutRoutes,
+            requestedReconnects: min(requestedReconnects, Int(UInt16.max)))
     }
 
     /// M3 D5: the published plan as the status reports it. Nil only if it
     /// breaks the wire bounds, which metadata bounds rule out (tested).
     static func reportedPlan(_ plan: RouteSliceDNSPlan.Plan) -> EngineNetworkReport.DNSPlan? {
         try? EngineNetworkReport.DNSPlan(
-            servers: plan.servers, matchDomainCount: plan.matchDomains.count,
+            servers: plan.servers, matchDomainCount: plan.matchDomains.count, firstMatchDomain: plan.matchDomains.first,
             skippedServers: plan.skippedServers.map { .init(server: $0.server, reason: wireServerReason($0.reason)) })
     }
 

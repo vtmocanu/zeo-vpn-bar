@@ -272,6 +272,11 @@ actor OpenConnectSession: EngineSession {
         output.finish()
     }
 
+    func reconnect() async -> Bool {
+        guard engineStarted, !stopping, case .success(.requested) = await lease.reconnect() else { return false }
+        return true
+    }
+
     private func stopEngine() async {
         guard engineStarted else { return }
         if let engineStop { await engineStop.value; return }

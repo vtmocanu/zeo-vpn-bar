@@ -294,6 +294,22 @@ struct NotificationPlannerTests {
         #expect(rig.shown.isEmpty)
     }
 
+    @Test("a frozen connection that was renewed is told, also one that the user made, but not an older one or one in view")
+    func rescued() {
+        var rig = Rig()
+        let attempt = AttemptID()
+        rig.state(.connecting(attempt))
+        rig.state(.connected(attempt))
+        rig.apply(rig.planner.connectionRescued(rig.id, AttemptID(), visible: .init()))
+        rig.apply(rig.planner.connectionRescued(rig.id, attempt, visible: .init(connectedProfile: rig.id)))
+        #expect(rig.posts == 0)
+        rig.apply(rig.planner.connectionRescued(rig.id, attempt, visible: .init()))
+        rig.apply(rig.planner.connectionRescued(rig.id, attempt, visible: .init()))
+        #expect(rig.titles == ["A VPN reconnected"] && rig.posts == 2)
+        rig.state(.disconnecting(attempt))
+        #expect(rig.shown.isEmpty)
+    }
+
     @Test("no word about a connection that dropped, was made by the user or with their help, or is in view")
     func notReconnected() {
         var rig = Rig(), attempt = Self.restored(&rig)
@@ -696,6 +712,7 @@ struct NotificationPlannerTests {
             "A VPN could not connect | Open Zeo VPN Bar for details.",
             "A VPN stays disconnected | Automatic reconnect has stopped. Open Zeo VPN Bar for details.",
             "A VPN reconnected | Automatic reconnect restored the connection.",
+            "A VPN reconnected | Nothing arrived through it any more, so Zeo VPN Bar reconnected it.",
             "A VPN's client certificate expires soon | Open Zeo VPN Bar for details.",
             "A VPN's client certificate expires within 7 days | Open Zeo VPN Bar for details.",
         ])

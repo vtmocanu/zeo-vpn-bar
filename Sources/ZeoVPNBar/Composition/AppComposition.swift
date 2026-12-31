@@ -47,6 +47,8 @@ struct AppDependencies: Sendable {
     var openVPN: OpenVPNProfiles?
     /// Injected graphs default to none, so no test opens a dialog.
     var systemActions: any SystemActions = NoSystemActions()
+    /// Whether the Mac has a network. Injected graphs default to yes.
+    var isOnline: @MainActor @Sendable () -> Bool = { true }
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -59,6 +61,8 @@ enum AppComposition {
         #if ZEOVPN_OPENVPN
         dependencies.openVPN = OpenVPNProfiles(profiles: dependencies.profileStore, credentials: dependencies.credentialStore)
         #endif
+        let network = NetworkPresence()
+        dependencies.isOnline = { network.isPresent }
         #if ZEOVPN_LIVE_XPC
         dependencies.loginItem = SystemLoginItem()
         #endif

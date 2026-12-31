@@ -25,7 +25,7 @@ struct PopoverDisplayTests {
         .authenticationRejected, .helperDenied(.helper(.unavailable)), .helperDenied(.leaseIntentNotRecorded),
         .timedOut(.connecting), .timedOut(.disconnecting), .processExited(status: nil), .processExited(status: 7),
         .cleanupFailed, .credentialStoreFailure(status: -25_308), .pinMismatch, .samlRequired, .unsupportedForm,
-        .gatewayUnreachable, .gatewayRouteUnusable, .runnerUntrusted, .interfaceUnavailable, .identityUnavailable,
+        .gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .runnerUntrusted, .interfaceUnavailable, .identityUnavailable,
         .identityFileFailed, .launchFailed, .engineCrashed, .engineExited, .helperStopped, .invalidMetadata,
         .ipChangedOnReconnect, .sessionRejected, .invalidAuthResult,
     ]

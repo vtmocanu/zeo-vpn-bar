@@ -26,14 +26,22 @@ int copenconnect_initialize(void)
     return result == 0 ? initialization_result : -result;
 }
 
-int copenconnect_cancel(int command_pipe)
+static int write_command(int command_pipe, char byte)
 {
-    char byte = OC_CMD_CANCEL;
     ssize_t result;
     do { result = write(command_pipe, &byte, 1); } while (result < 0 && errno == EINTR);
-    if (result == 1 || (result < 0 && errno == EAGAIN)) return 0;
+    if (result == 1) return 0;
     return result == 0 ? -EIO : -errno;
 }
+
+int copenconnect_cancel(int command_pipe)
+{
+    /* A full pipe already holds a command that ends the wait. */
+    int result = write_command(command_pipe, OC_CMD_CANCEL);
+    return result == -EAGAIN ? 0 : result;
+}
+
+int copenconnect_pause(int command_pipe) { return write_command(command_pipe, OC_CMD_PAUSE); }
 
 struct runner_callbacks {
     void *context;

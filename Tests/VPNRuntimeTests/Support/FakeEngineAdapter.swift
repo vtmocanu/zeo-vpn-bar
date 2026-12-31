@@ -154,6 +154,11 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
         (events, continuation) = AsyncStream.makeStream(of: EngineEvent.self)
     }
 
+    private var reconnects = 0
+    private var acceptsReconnect = true
+    var reconnectCount: Int { lock.withLock { reconnects } }
+    func reconnect() async -> Bool { lock.withLock { reconnects += 1; return acceptsReconnect } }
+
     var startCount: Int { lock.withLock { starts } }
     var stopCount: Int { lock.withLock { stops } }
 

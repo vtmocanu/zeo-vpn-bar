@@ -100,6 +100,23 @@ struct EngineRequestEncodeTests {
         """)
     }
 
+    @Test
+    func reconnectGoldenBytesAndRoundTrip() throws {
+        let stop = try stopRequest()
+        let request = EngineReconnectRequest(profileID: stop.profileID, leaseID: stop.leaseID,
+                                             capability: try LeaseCapability(copying: capabilityBytes), attemptID: stop.attemptID)
+        let frame = try WireEnvelopeCodec.encodeEngineReconnectRequest(requestID: requestID(), protocolVersion: 2, request: request)
+        #expect(text(frame) == """
+        {"operation":"engine.reconnect","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","leaseID":"\(leaseString)","profileID":"\(profileString)"},"protocolVersion":2,"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+        """)
+        guard case .decoded(let decoded) = WireEnvelopeCodec.decodeRequestFrame(frame.withUnsafeBytes { Data($0) }) else {
+            Issue.record("expected a decoded reconnect frame"); return
+        }
+        let read = try RequestPayloadDecoders.decodeEngineReconnect(decoded.payload)
+        #expect(read.attemptID.rawValue == attemptString)
+        #expect(read.withCapabilityBytes { Array($0) } == capabilityBytes)
+    }
+
     /// The builder encoder and the plain canonical writer agree byte for byte
     /// on the same document with its secrets projected to plain strings.
     @Test

@@ -273,7 +273,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             case .lifecycleCancelUnregister:
                 _ = try RequestPayloadDecoders.decodeCancelUnregister(payload)
                 return cancelUnregister(connection: connection)
-            case .negotiate, .health, .engineStart, .engineStatus, .engineStop, .error:
+            case .negotiate, .health, .engineStart, .engineStatus, .engineStop, .engineReconnect, .error:
                 // Unreachable through the router: native and engine operations
                 // are never routed here.
                 return failure(.invalidRequest)

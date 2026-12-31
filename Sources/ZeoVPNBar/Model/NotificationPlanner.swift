@@ -13,6 +13,7 @@ struct NotificationText: Equatable, Sendable {
         case couldNotConnect
         case staysDisconnected
         case reconnected
+        case rescued
         case certificateSoon
         case certificateWithinWeek
     }
@@ -42,6 +43,9 @@ struct NotificationText: Equatable, Sendable {
         case .reconnected:
             title = "\(subject) reconnected"
             body = "Automatic reconnect restored the connection."
+        case .rescued:
+            title = "\(subject) reconnected"
+            body = "Nothing arrived through it any more, so Zeo VPN Bar reconnected it."
         // No number of days that would be wrong tomorrow.
         case .certificateSoon:
             title = "\(subject)'s client certificate expires soon"
@@ -73,7 +77,8 @@ struct NotificationPlanner {
         /// An attempt ended with a failure, or automatic reconnect gave up.
         /// Stays until the next attempt.
         case ended
-        /// Automatic reconnect restored the connection. Stays until it ends.
+        /// Automatic reconnect restored the connection, or the app renewed one
+        /// that was frozen. Stays until it ends.
         case reconnected
         /// The profile's client certificate expires soon. Stays until the
         /// notice does not fit any more.
@@ -330,6 +335,13 @@ struct NotificationPlanner {
         guard isKnown(profileID), records[profileID]?.restored == attemptID else { return [] }
         records[profileID]?.restored = nil
         return visible.connectedProfile == profileID ? [] : post(profileID, .reconnected, .reconnected)
+    }
+
+    /// Call when a frozen connection works again because the app had it renewed.
+    mutating func connectionRescued(_ profileID: ProfileID, _ attemptID: AttemptID, visible: Visible) -> [Change] {
+        guard isKnown(profileID), records[profileID]?.newestAttempt == attemptID else { return [] }
+        let withdrawn = withdraw(profileID, .reconnected)
+        return withdrawn + (visible.connectedProfile == profileID ? [] : post(profileID, .reconnected, .rescued))
     }
 
     /// Call whenever the date, a certificate or a profile's choice of one can

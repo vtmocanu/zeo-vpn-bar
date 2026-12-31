@@ -88,6 +88,24 @@ extension WireEnvelopeCodec {
         return frame
     }
 
+    /// Encodes an `engine.reconnect` request frame into wipeable storage.
+    public static func encodeEngineReconnectRequest(
+        requestID: RequestID,
+        protocolVersion: UInt16,
+        request: borrowing EngineReconnectRequest
+    ) throws -> SecretBytes {
+        var frame: SecretBytes?
+        let (profileID, leaseID, attemptID) = (request.profileID, request.leaseID, request.attemptID)
+        try request.withCapabilityBytes { capability in
+            frame = try encodeFrame(tupleDocument(
+                operation: .engineReconnect, requestID: requestID, protocolVersion: protocolVersion,
+                profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: capability
+            ))
+        }
+        guard let frame = frame.take() else { throw CodecSemanticError(.internalFailure) }
+        return frame
+    }
+
     // MARK: Documents
 
     /// The copyable members of an `engine.start`.

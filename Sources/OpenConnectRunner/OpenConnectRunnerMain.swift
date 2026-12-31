@@ -82,6 +82,8 @@ public enum OpenConnectRunnerMain {
             case .tunnelStart(let start):
                 code = try TunnelSession.run(start, descriptor: descriptor, tunnelDescriptor: tunnelDescriptor, identityDescriptor: identityDescriptor, budget: budget, routeProbe: routeProbe, reconnectTimeout: reconnectTimeout, reconnectInterval: reconnectInterval, globalProtectTLSOnly: globalProtectTLSOnly, stallLimit: stallLimit, trace: trace)
             case .stop: code = .engineExited
+            // Nothing to connect again before the start.
+            case .reconnect: return 70
             }
             let body = try RunnerFrameCodec.encode(TunnelRunnerEvent.exited(code))
             trace("tunnel.terminal.write")

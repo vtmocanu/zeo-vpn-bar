@@ -202,6 +202,9 @@ final class AppModel {
         try await Task.sleep(for: $0, clock: .continuous)
     }
 
+    /// Watches the connected VPNs for one that receives nothing any more.
+    @ObservationIgnored private(set) lazy var health = makeHealthMonitor()
+
     /// How long a restored connection has to hold before the user is told.
     /// Time asleep does not count. Tests replace it before the model starts.
     @ObservationIgnored var reconnectionHold: @Sendable () async throws -> Void = {
@@ -418,6 +421,7 @@ final class AppModel {
     private func end() async {
         coordinator.markQuitting()
         reconnect.disarmAll()
+        health.stopAll()
         finishControlFollows()
         notifications.shutDown()
         for observer in certificateObservers { certificateNotices.removeObserver(observer) }
@@ -508,6 +512,7 @@ final class AppModel {
         case .details(let id, let details):
             detailsGeneration[id, default: 0] &+= 1
             connectionDetails[id] = details
+            watchHealth(of: id)
             readRouteOverlaps()
             notifyControlFollowers(id, details)
             return
@@ -540,6 +545,7 @@ final class AppModel {
         let previous = runtimeStates[profileID]?.attemptID
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
+        watchHealth(of: profileID)
         readRouteOverlaps()
         reconnect.stateChanged(profileID, state)
         notifyOfState(profileID, state)
@@ -568,6 +574,7 @@ final class AppModel {
             guard detailsGeneration[profile.id, default: 0] == generation,
                   profiles.contains(profile) else { continue }
             connectionDetails[profile.id] = details
+            watchHealth(of: profile.id)
         }
         readRouteOverlaps()
     }
