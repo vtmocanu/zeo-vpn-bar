@@ -151,6 +151,26 @@ final class SignInTests {
         #expect(server.desk?.requests == [Self.withCode])
     }
 
+    /// The helper is slow to read, and the server ends the connection meanwhile.
+    /// The library then stops by itself while a clock tick is due already.
+    @Test func anEndAfterASlowReportIsTheEndOfTheRun() throws {
+        let server = try TestServer(keys, signIn: { _ in .accept })
+        defer { server.stop() }
+        let desk = try #require(server.desk)
+        for _ in 0..<5 {
+            let client = try Client(keys, server) {
+                $0.username = "user.a"
+                $0.password = SecretBytes(copying: Array("first password".utf8))
+            } during: { event in
+                guard event == .connected else { return }
+                desk.endTheClient()
+                usleep(500_000)
+            }
+            defer { client.finish() }
+            #expect(client.waitForEnd() == .endedByServer)
+        }
+    }
+
     /// The server gives a token, takes it at one renewal of the keys and refuses
     /// it at the next. Neither the code nor the password goes out again.
     @Test func aRefusedTokenDoesNotBringTheCodeOrThePasswordBack() throws {

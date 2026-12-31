@@ -408,6 +408,19 @@ struct EngineStartFailureTests {
         #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
         #expect(fixture.exitReason(lease, profileA, attempt(1)) == .some(EngineExitReason(rawValue: exitCode.rawValue)))
     }
+
+    /// It has said how it ended, but its process goes on: what it said stays the
+    /// reason.
+    @Test
+    func aRunnerThatHangsAfterItsLastEventIsKilled() async throws {
+        let fixture = try EngineFixture()
+        let lease = try fixture.lease(profileA, 1)
+        let runner = try await fixture.startUp(lease, profileA, attempt(1))
+        runner.push(.exited(.sessionRejected))
+        #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
+        #expect(runner.exit == .signaled(SIGKILL))
+        #expect(fixture.exitReason(lease, profileA, attempt(1)) == .some(.sessionRejected))
+    }
 }
 
 @Suite("Helper: engine client identity file")

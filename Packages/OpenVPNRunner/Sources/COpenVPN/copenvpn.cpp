@@ -141,8 +141,12 @@ class Session final : public ClientAPI::OpenVPNClient {
         return status.error ? COPENVPN_END_INVALID_CONFIGURATION : COPENVPN_END_OTHER;
     }
 
-    // From any thread. The next tick does it.
-    void request_stop() { stop_requested_ = true; }
+    // The library ignores a stop that comes before its loop runs, so the
+    // request is remembered and repeated on the next tick.
+    void request_stop() {
+        stop_requested_ = true;
+        stop();
+    }
 
   private:
     // A stop explains whatever comes after it.
@@ -154,15 +158,12 @@ class Session final : public ClientAPI::OpenVPNClient {
             ended_ = true;
             end_ = stopped_or(end);
         }
+        stop();
     }
 
-    // The only place that stops the library. Its stop cancels the next tick,
-    // but not one that is due already: that one would come again and again, and
-    // the run would never end. Here the next one is a whole period away. The
-    // library also ignores a stop that comes before its loop runs.
     void clock_tick() override {
-        if (stop_requested_ || ended_ || end_if_late()) return stop();
-        reconnect_if_unanswered();
+        if (stop_requested_ || ended_) return stop();
+        if (!end_if_late()) reconnect_if_unanswered();
     }
 
     // The library waits up to seven days when the file or the server says so.
