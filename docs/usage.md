@@ -114,6 +114,32 @@ Save puts the private key and the TLS key into your Keychain. The file still con
 
 The servers of such a profile change only with a new import, on the profile's page: "Import New File…". If a part of an import is missing or damaged, or if its servers were changed by an older version of the app, the page says so and offers the next step. After a restore of the profiles from a backup, a deleted OpenVPN profile can come back without its key; import a file for it again. Deleting the profile also deletes its keys.
 
+### Connecting with OpenVPN
+
+This part is a draft. It describes a build that defines `ZEOVPN_OPENVPN` and contains the OpenVPN engine. No released version does.
+
+**What the VPN asks for** comes from the imported file, and Zeo asks for all of it before it connects:
+
+- **Certificate.** A certificate and key from the file need no question. If the key is protected, Zeo asks for its passphrase. You can have it remembered.
+- **Username and password.** You enter the username with the import, and can change it on the profile's page. Zeo asks for the password when you connect. You can have it remembered. After a new username Zeo asks for the password again, and for the key's passphrase too.
+- **Code.** If the file announces a code (`static-challenge`), its field has the text from the file, for example "Code from your app". The code is always hidden while you type, and never saved.
+
+**A question from the server.** Some servers ask for a code only after the password. The connection then ends for a moment while Zeo shows the server's question, so other VPNs do not wait for you. Your answer is used for one try only and never saved. If the server asks again, Zeo shows the new question, up to 8 in one attempt. If the server does not answer after a question, the attempt fails; connect again to start the sign-in from the beginning.
+
+**Several servers.** Zeo tries the servers in the order of the file, or in a random order if the file has `remote-random`. It goes to the next one only if a server gives no answer at all within 10 seconds or cannot be reached. A server that answered and then refused your password or its certificate check ends the attempt, so that a wrong password is not sent to every server. If a name has several addresses, Zeo tries one address of each server first, then the others.
+
+**Your own routes, names and DNS servers** from the Routes and DNS tab apply as for an OpenConnect profile. Names and DNS servers have no effect yet, because this version cannot ask you to approve the DNS of an OpenVPN server.
+
+**Not supported:**
+
+- sending all traffic through the VPN; only the networks the server names go through it
+- signing in with a browser, approving a push that the server announces, smart cards, and a code that the server asks for while the VPN is connected
+- servers that have only an IPv6 address
+- bridged networks (`dev tap`), static-key mode, `fragment`, and HTTP or SOCKS proxies
+- options that start a program
+
+**What has been tried.** So far only parts of this were tried, and only with test servers on the same Mac, never with the app and a real VPN server. The question from the server and the change between servers have not been tried yet.
+
 ## Signing in from the popover
 
 Choose Enter or Answer in a profile's row. The popover then shows only that sign-in, under the profile's name:
