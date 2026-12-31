@@ -438,6 +438,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         try c.publication(searching)
         Thread.sleep(forTimeInterval: 0.3)
         try control(.base, .searchControl, .firstAnswer)
+        try control(.nested, .searchNestedControl, .secondAnswer)
         _ = try c.lookup(.short, seconds: 20)
         // Names outside both domains, one that may still be searched and one
         // that may not. The fixture answers neither: a question with a search

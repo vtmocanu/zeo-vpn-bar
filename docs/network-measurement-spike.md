@@ -260,7 +260,7 @@ after Task's `--` separator are rejected before printer execution.
 | truncation | udpTruncation | 9 min |
 | resolver-options | implicitSearch, emptySearch, dnsInterfaceScope | 16 min |
 | match-domains-nosearch | matchDomainsNoSearch (lane only) | 8 min |
-| explicit-search | explicitSearch (lane only) | 5 min 40 s |
+| explicit-search | explicitSearch (lane only) | 6 min 20 s |
 | resolver-selection | nestedDomains, equalDomainOrder | 12 min |
 | negative-cache | cachedNegative | 12 min |
 | store-lifetime | sameSessionReplacement, otherSessionReplacement | No API lookups |
@@ -3288,7 +3288,8 @@ search domain macOS used: an answer of the second server means the explicit
 one, an answer of the first one the match domain. A name outside both
 domains, with and without the final dot, shows whether macOS also tries it
 with a search domain added: the fixture refuses such a question and counts it
-with its nonce. Every lookup uses a fresh name. This decides how a user's own search domains can be
+with its nonce. No such count means only that no expanded question reached
+the fixture, not that none was sent elsewhere. Every lookup uses a fresh name. This decides how a user's own search domains can be
 written. It has not run yet.
 
 As with every DNS case, the host must have no other VPN, no encrypted DNS
