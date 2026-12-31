@@ -101,6 +101,10 @@ struct LeftOutRoutesTests {
         // One that is off still has a row, and its note says what that means.
         let alone = display(reported, off: one, uses: false)
         #expect(alone.rows.count == 1 && alone.switchMeaning == nil)
+        // Switched on again, with a smaller one inside it still off: not asked for either.
+        let nested = LeftOutRoutesDisplay(reported: reported, shown: one, leftOut: routes("198.51.100.64/26"), usesGatewayRoutes: false, isAvailable: true)
+        #expect(nested.rows.map(\.isOn) == [true, false])
+        #expect(nested.rows.map(\.note) == ["Not asked for: the routes this VPN reports are not used", "Also left out of the routes you add"])
         #expect(alone.addedMeaning.hasPrefix("Only the routes you add here are asked for. A route that is off,"))
         #expect(display(reported).addedMeaning.hasPrefix("Added routes are asked for beside the ones the VPN reports. A route that is off,"))
     }

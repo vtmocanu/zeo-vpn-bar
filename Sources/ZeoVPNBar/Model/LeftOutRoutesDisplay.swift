@@ -96,7 +96,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             let note: String?
             if isOn, let wider = off.first(where: { $0.contains(route) }) {
                 note = "Left out too: it lies inside \(wider.rawValue), which is off"
-            } else if isOn, leftOut.contains(where: { route.contains($0) }) {
+            } else if isOn, usesGatewayRoutes, leftOut.contains(where: { route.contains($0) }) {
                 note = "Allowed without the smaller routes inside it that are off"
             } else if !usesGatewayRoutes {
                 note = isOn ? "Not asked for: the routes this VPN reports are not used" : "Also left out of the routes you add"
