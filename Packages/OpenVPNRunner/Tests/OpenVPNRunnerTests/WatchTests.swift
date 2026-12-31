@@ -98,6 +98,16 @@ import Testing
         #expect(!tunnel.at(5_620))
     }
 
+    /// The clock was set back so that the answer has the time of the packet
+    /// before it.
+    @Test func whatComesThroughCountsWithoutANewTime() {
+        var tunnel = Tunnel()
+        #expect(!tunnel.at(10, sent: true, heardAt: 10))
+        #expect(!tunnel.at(611, sent: true))
+        #expect(!tunnel.at(621, heardAt: 10, stray: true, delivered: true))
+        #expect(!tunnel.at(640))
+    }
+
     /// Set back as well, but the server is dead. The library then calls the old
     /// packet new at every look.
     @Test func aClockThatIsSetBackIsNoSignOfTheServer() {

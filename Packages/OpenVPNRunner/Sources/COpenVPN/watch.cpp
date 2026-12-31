@@ -3,9 +3,11 @@
 void copenvpn_watch_connected(copenvpn_watch *watch) { watch->is_used = watch->is_due = false; }
 
 bool copenvpn_watch_look(copenvpn_watch *watch, const copenvpn_look *look) {
+    // The surest sign of the server, whatever the clock says.
     if (look->delivered != watch->delivered) {
         watch->delivered = look->delivered;
         watch->has_reconnected = false;
+        copenvpn_watch_connected(watch);
     }
     // Another time, not a later one: the clock can be set back. And only with a
     // new packet, because a clock that is set changes the time of an old one.
