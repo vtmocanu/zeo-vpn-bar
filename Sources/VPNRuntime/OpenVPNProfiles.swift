@@ -77,8 +77,8 @@ public actor OpenVPNProfiles {
 
     /// Replaces the import of a stored profile. Until the settings file is
     /// replaced the old one is in use, afterwards the new one. An error other
-    /// than ``Failure/unknown`` means that the old one stays in use, or that
-    /// the profile was deleted meanwhile. A key is
+    /// than ``Failure/unknown`` means that the old one stays in use, that another
+    /// copy of Zeo saved a later one, or that the profile was deleted meanwhile. A key is
     /// removed only when it is certain which import the file names from now on.
     public func replace(_ id: ProfileID, with imported: consuming ImportedOpenVPN) async throws {
         guard !isSaving, presence.announceForImport() else { throw Failure.busy }
@@ -113,8 +113,18 @@ public actor OpenVPNProfiles {
             }
             presence.endAlone()
         }
+        if await laterImport(than: record.importID, for: id) != nil {
+            throw await removeKeys(of: record.importID, for: id) ? Failure.notSaved : .leftBehind
+        }
         do {
             try await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: record.settings.endpoints)
+            // Replaced in the moment before: the servers follow the import in use.
+            if let later = await laterImport(than: record.importID, for: id) {
+                _ = try? await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: later.settings.endpoints)
+                throw await removeKeys(of: record.importID, for: id) ? Failure.notSaved : .leftBehind
+            }
+        } catch let failure as Failure {
+            throw failure
         } catch ProfileStoreError.profileNotFound, ProfileStoreError.profileDeletionPending {
             // Deleted meanwhile. The new settings and keys go only once it is
             // certain that the profile stays deleted. Until then they are the
@@ -124,6 +134,12 @@ public actor OpenVPNProfiles {
         } catch {
             // The new import is in use. The status says that the servers differ.
         }
+    }
+
+    /// The import that another copy of Zeo saved over this one, if any.
+    private func laterImport(than importID: OpenVPNImportID, for id: ProfileID) async -> OpenVPNRecord? {
+        guard case .ready(let found)? = try? await profiles.durableOpenVPNRecord(for: id), found.importID != importID else { return nil }
+        return found
     }
 
     /// Gives the profile the servers of its import again.

@@ -488,6 +488,16 @@ public actor ProfileStore {
         try manifestWrite.confirm { try writer.syncDirectory(paths.storeDirectory) }
     }
 
+    /// Before a recorded deletion removes anything. It has to be able to remove
+    /// the profile as well, if a crash left it in the file.
+    public func prepareCleanup() throws {
+        try requireLoaded()
+        try requireManifestReady()
+        try confirmLastWrite()
+        try requireWritable()
+        try syncCleanupRecords()
+    }
+
     private func primaryBytes() throws -> Data? {
         try bytes(of: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes)
     }
@@ -562,6 +572,7 @@ public actor ProfileStore {
         try requireLoaded()
         try requireManifestReady()
         try confirmLastWrite()
+        try requireWritable()
         if catalog.contains(profileID) {
             var nextCatalog = catalog
             nextCatalog.remove(profileID)

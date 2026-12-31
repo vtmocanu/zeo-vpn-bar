@@ -524,7 +524,7 @@ public actor RuntimeCoordinator {
         runtime: ProfileRuntime,
         includingPermanentFailures: Bool = false
     ) async throws {
-        do { try await profileStore.syncCleanupRecords() } catch { throw Self.mapStore(error) }
+        do { try await profileStore.prepareCleanup() } catch { throw Self.mapStore(error) }
         if await runtime.driveDeletion(entry, includingPermanentFailures: includingPermanentFailures) {
             runtimes[entry.profileID] = nil
         }

@@ -616,7 +616,7 @@ import VPNCore
 
     /// Another copy replaces the import and ends, after this one's settings were
     /// written and before it removes the old keys.
-    @Test func theKeysOfALaterImportStay() async throws {
+    @Test func aLaterImportStaysWhole() async throws {
         let rig = try Rig()
         let (_, openVPN) = try await rig.start()
         let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
@@ -630,8 +630,34 @@ import VPNCore
         let first = ProfileStore(paths: rig.paths, migrators: [], writer: writer, presence: rig.presence)
         try await first.load()
         let mine = OpenVPNProfiles(profiles: first, credentials: CredentialStore(backend: rig.keychain), presence: rig.presence)
-        try? await mine.replace(id, with: imported("b.example.com", key: "second"))
-        #expect(Set(rig.keychain.storedAccounts).isSuperset(of: kept))
+        await #expect(throws: OpenVPNProfiles.Failure.notSaved) { try await mine.replace(id, with: imported("b.example.com", key: "second")) }
+        #expect(Set(rig.keychain.storedAccounts) == Set(kept))
+        guard case .complete(let record) = try await rig.start().openVPN.status(of: id) else { Issue.record("not complete"); return }
+        #expect(record.settings.endpoints.map(\.host) == ["c.example.com"])
+    }
+
+    /// A crash left the record of a deletion. A copy that read the profiles
+    /// without the lock does not finish it over a newer list, and says so before
+    /// any credential goes.
+    @Test func aDeletionIsNotFinishedFromAListReadWithoutTheLock() async throws {
+        let rig = try Rig()
+        let (_, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let before = try Data(contentsOf: rig.paths.profilesFile)
+        try await rig.start().store.deleteProfile(id: id, cleanupSteps: [])
+        try before.write(to: rig.paths.profilesFile)
+        let away = rig.paths.baseDirectory.appending(path: "lock")
+        try FileManager.default.moveItem(at: rig.paths.openVPNLockFile, to: away)
+        try FileManager.default.createSymbolicLink(at: rig.paths.openVPNLockFile, withDestinationURL: away)
+        let late = ProfileStore(paths: rig.paths, presence: OpenVPNPresence(paths: rig.paths))
+        try await late.load()
+        try FileManager.default.removeItem(at: rig.paths.openVPNLockFile)
+        try FileManager.default.moveItem(at: away, to: rig.paths.openVPNLockFile)
+        _ = try await rig.start().openVPN.add(imported("b.example.com"), name: "Other VPN")
+        let file = try Data(contentsOf: rig.paths.profilesFile)
+        await #expect(throws: ProfileStoreError.profilesFileChanged) { try await late.prepareCleanup() }
+        await #expect(throws: ProfileStoreError.profilesFileChanged) { try await late.removeCleanupEntry(profileID: id) }
+        #expect(try Data(contentsOf: rig.paths.profilesFile) == file)
     }
 
     /// macOS keeps the shared lock when it refuses the exclusive one.
