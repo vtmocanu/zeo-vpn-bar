@@ -78,6 +78,10 @@ actor OpenVPNSession: EngineSession {
     private var engineStop: Task<Void, Never>?
     private var polling: Task<Void, Never>?
     private var lastDiagnostics = EngineDiagnostics.empty
+    /// How many lines the helper has had from the runners before this one, and
+    /// from this one. It counts each start from 0, and whoever follows the
+    /// lines sees one attempt. Nil when a count is not known.
+    private var earlierLines: UInt64? = 0, runnerLines: UInt64? = 0
     #if ZEOVPN_ROUTE_SLICE
     private nonisolated let network = NetworkSnapshotBox()
     private var lastReport: EngineNetworkReport?
@@ -172,10 +176,21 @@ actor OpenVPNSession: EngineSession {
             let record = try await usableRecord(target.binding)
             let next = Target(server: server, address: address, trust: target.trust, binding: target.binding, hasPassword: target.hasPassword)
             self.target = next
-            lease = lease.forNextStart()
+            prepareNextStart()
             try await launch(record, next)
         } catch let failure as Failure { fail(failure.reason) } catch { fail(.engineCrashed) }
         endStart()
+    }
+
+    private func prepareNextStart() {
+        lease = lease.forNextStart()
+        earlierLines = linesOfAllStarts
+        runnerLines = 0
+    }
+
+    private var linesOfAllStarts: UInt64? {
+        guard let earlierLines, let runnerLines else { return nil }
+        return earlierLines + runnerLines
     }
 
     /// Until the start that is under way has returned.
@@ -382,7 +397,7 @@ actor OpenVPNSession: EngineSession {
         guard !isStopping, let target else { return }
         let record = try await usableRecord(target.binding)
         guard !isStopping else { return }
-        lease = lease.forNextStart()
+        prepareNextStart()
         try await launch(record, target)
     }
 
@@ -522,8 +537,9 @@ actor OpenVPNSession: EngineSession {
 
     private func publish(_ status: EngineStatusResult) {
         // At its highest value the count stands still and says nothing.
-        let count = status.diagnosticsAppended.flatMap { $0 < EngineWireLimits.diagnosticsMaximumCount ? $0 : nil }
-        let diagnostics = EngineDiagnostics(localAppended: 0, localWindow: [], helperAppended: count, helperWindow: status.diagnostics)
+        runnerLines = status.diagnosticsAppended.flatMap { $0 < EngineWireLimits.diagnosticsMaximumCount ? $0 : nil }
+        let diagnostics = EngineDiagnostics(
+            localAppended: 0, localWindow: [], helperAppended: linesOfAllStarts, helperWindow: status.diagnostics)
         if diagnostics != lastDiagnostics {
             lastDiagnostics = diagnostics
             emit(.diagnosticsUpdated(diagnostics))

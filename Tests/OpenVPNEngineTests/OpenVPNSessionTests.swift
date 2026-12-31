@@ -67,12 +67,12 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
 
     static func status(
         _ state: EngineState, reason: EngineExitReason? = nil, metadata: EngineNetworkMetadata? = nil, note: OpenVPNNote? = nil,
-        cleanupComplete: Bool = false
+        cleanupComplete: Bool = false, appended: UInt64? = nil
     ) -> EngineStatusResult {
         try! EngineStatusResult(
             engineState: state, interfaceName: metadata == nil ? nil : TunnelInterfaceName(rawValue: "utun256"), metadata: metadata,
             exitReason: reason, diagnostics: note.flatMap { EngineDiagnosticLine(rawValue: $0.rawValue) }.map { [$0] } ?? [],
-            cleanupComplete: cleanupComplete)
+            diagnosticsAppended: appended, cleanupComplete: cleanupComplete)
     }
 }
 
@@ -349,6 +349,8 @@ struct OpenVPNSessionTests {
         let world = try await World(policy: policy)
         world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .noAnswer, cleanupComplete: true))
         async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
         #expect(await eventually { world.helper.starts.count == 2 })
         #if ZEOVPN_ROUTE_SLICE
         #expect(world.helper.starts.prefix(2).allSatisfy { $0.policy == policy })
@@ -386,6 +388,23 @@ struct OpenVPNSessionTests {
         #expect(starts.map(\.address.rawValue) == ["192.0.2.1", "192.0.2.1", "192.0.2.2", "192.0.2.2"])
         #expect(Set(starts.map(\.attempt)).count == 4)
         #expect(world.heard.kinds.filter { if case .failed = $0 { true } else { false } }.count == 1)
+        await world.finish()
+    }
+
+    /// The helper counts the lines of each runner from 0. Whoever follows them
+    /// sees one attempt, and would miss a line that does not raise the count.
+    @Test func theLinesAreCountedOverAllStarts() async throws {
+        let world = try await World()
+        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .noAnswer, cleanupComplete: true, appended: 1))
+        async let started: Void = world.start()
+        for number in 1...4 {
+            #expect(await eventually { world.helper.starts.count == number })
+            _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        }
+        await started
+        #expect(await eventually { world.heard.kinds.last == .failed(.serverNotAnswering) })
+        let counts = world.heard.kinds.compactMap { if case .diagnosticsUpdated(let lines) = $0 { lines.helperAppended } else { nil } }
+        #expect(world.helper.starts.count == 4 && counts == [1, 2, 3, 4])
         await world.finish()
     }
 
