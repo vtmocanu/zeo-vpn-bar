@@ -630,6 +630,21 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         return store.writeApproval(approval)
     }
 
+    /// Takes from the user's approvals the servers and keys that the profile
+    /// no longer lists. False when an old one could still count.
+    func narrowDNSApproval(uid: UInt32, profileID: ProfileID, to gateways: ProfileGateways) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isOperational, let store else { return false }
+        switch UserApprovalRead.evaluate(store.readApproval(uid: uid, profileID: profileID), uid: uid, profileID: profileID) {
+        case .none: return true
+        case .unreadable: return false
+        case .decided(let approval):
+            let narrowed = approval.narrowed(to: gateways)
+            return narrowed == approval || store.writeApproval(narrowed) == .saved
+        }
+    }
+
     func takeBackDNSApproval(uid: UInt32, profileID: ProfileID, now: Int64) -> LeaseStore.TakingBack {
         lock.lock()
         defer { lock.unlock() }

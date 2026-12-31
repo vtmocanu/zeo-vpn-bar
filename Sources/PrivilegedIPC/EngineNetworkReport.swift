@@ -274,6 +274,10 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// Names what waits for the user's approval; `dns.approval` has its
     /// servers and names. Only with a DNS state.
     public let dnsProposal: DNSProposalDigest?
+    /// The gateway sent other DNS settings at a reconnect of this attempt.
+    /// Nothing waits for an approval then; the next connection asks. Only
+    /// with a DNS state.
+    public let dnsChangedSinceConnect: Bool
     /// How many reconnects this attempt has begun because the app asked for
     /// them (`engine.reconnect`). The engine's own ones do not count.
     public let requestedReconnects: UInt16
@@ -281,7 +285,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
     public init(installedRouteCount: Int, protectionRouteCount: Int, reusedHostRouteCount: Int, retainedProtectionCount: Int,
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
                 failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = [],
-                dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, dnsProposal: DNSProposalDigest? = nil, leftOutRoutes: [IPPrefix] = [], addedRoutes: [IPPrefix] = [],
+                dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, dnsProposal: DNSProposalDigest? = nil, dnsChangedSinceConnect: Bool = false, leftOutRoutes: [IPPrefix] = [], addedRoutes: [IPPrefix] = [],
                 addedDomains: [DNSDomain] = [], ownDNSServers: [IPAddressLiteral] = [], requestedReconnects: Int = 0) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
@@ -291,7 +295,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
               skipped.allSatisfy(\.isConsistent),
               Self.dnsConsistent(dns, plan: dnsPlan, skippedDomains: dnsSkippedDomains),
               Self.diagnosisConsistent(dns, dnsDiagnosis), dnsHold == nil || dns == .publicationHeld,
-              dnsProposal == nil || dns != nil,
+              dnsProposal == nil || dns != nil && !dnsChangedSinceConnect, !dnsChangedSinceConnect || dns != nil,
               (try? NetworkPolicy.validated(leftOutRoutes)) == leftOutRoutes,
               (try? NetworkPolicy.validatedIncluded(addedRoutes)) == addedRoutes, Set(addedRoutes).isDisjoint(with: leftOutRoutes),
               (try? NetworkPolicy.validatedExtra(addedDomains)) == addedDomains,
@@ -313,6 +317,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.dnsDiagnosis = dnsDiagnosis
         self.dnsHold = dnsHold
         self.dnsProposal = dnsProposal
+        self.dnsChangedSinceConnect = dnsChangedSinceConnect
         self.requestedReconnects = requestedReconnects
     }
 

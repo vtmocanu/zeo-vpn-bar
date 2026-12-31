@@ -17,6 +17,12 @@ private func names(servers: [String] = ["198.51.100.53"], gateway: [String] = ["
                                 profileDomains: domains(own))
 }
 
+private let pin = ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!
+
+private func gateways() throws -> ProfileGateways {
+    try #require(ProfileGateways(endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443), VPNEndpoint(host: "2001:db8::7", port: 8443)], keys: [pin]))
+}
+
 private func members(_ value: JSONValue?) throws -> [String: JSONValue] {
     guard case .object(let members)? = value else { throw CodecSemanticError(.internalFailure) }
     return members
@@ -91,27 +97,30 @@ struct DNSApprovalCodecTests {
 
     @Test("what is approved and what waits read back, alone, together and not at all")
     func approvalRoundTrip() throws {
-        let given = try DNSApprovalResult.Approval(names: names(), approvedAt: 1_800_000_000, expiresAt: nil)
-        let earlier = try DNSApprovalResult.Approval(names: names(own: []), approvedAt: nil, expiresAt: 1_800_600_000)
-        let waiting = DNSApprovalResult.Proposal(digest: digest, names: try names(), inUse: true)
-        for approval in [nil, given, earlier] {
-            for proposal in [nil, waiting] {
-                let result = DNSApprovalResult(approval: approval, proposal: proposal)
+        let given = try DNSApprovalResult.Approval(names: names(), gateways: gateways(), isCurrent: true, approvedAt: 1_800_000_000, expiresAt: nil)
+        let earlier = try DNSApprovalResult.Approval(names: names(own: []), gateways: gateways(), isCurrent: false, approvedAt: nil, expiresAt: 1_800_600_000)
+        let waiting = try DNSApprovalResult.Reason.allCases.map { DNSApprovalResult.Proposal(digest: digest, names: try names(), gateways: try gateways(), reason: $0, inUse: true) }
+        for approvals in [[], [given], [earlier], [given, earlier]] {
+            for proposal in [nil] + waiting {
+                let result = DNSApprovalResult(approvals: approvals, proposal: proposal)
                 #expect(try ResultPayloadDecoders.decodeDNSApproval(PayloadEncoders.dnsApprovalResultPayload(result)) == result)
             }
         }
-        #expect(throws: EngineResultError.self) { try DNSApprovalResult.Approval(names: names(), approvedAt: 1, expiresAt: 2) }
-        #expect(throws: EngineResultError.self) { try DNSApprovalResult.Approval(names: names(), approvedAt: nil, expiresAt: nil) }
+        #expect(throws: EngineResultError.self) { try DNSApprovalResult.Approval(names: names(), gateways: gateways(), isCurrent: false, approvedAt: 1, expiresAt: 2) }
+        #expect(throws: EngineResultError.self) { try DNSApprovalResult.Approval(names: names(), gateways: gateways(), isCurrent: false, approvedAt: nil, expiresAt: nil) }
     }
 
     @Test("an answer with anything unknown, missing or not canonical is malformed")
     func approvalStrictness() throws {
-        let result = DNSApprovalResult(approval: try .init(names: names(), approvedAt: 1, expiresAt: nil), proposal: .init(digest: digest, names: try names(), inUse: false))
+        let result = DNSApprovalResult(approvals: [try .init(names: names(), gateways: gateways(), isCurrent: true, approvedAt: 1, expiresAt: nil)],
+                                       proposal: .init(digest: digest, names: try names(), gateways: try gateways(), reason: .first, inUse: false))
         let whole = try members(PayloadEncoders.dnsApprovalResultPayload(result))
         func refused(_ part: String, _ key: String, _ value: JSONValue?) throws {
-            var outer = whole, inner = try members(whole[part])
+            var outer = whole
+            guard case .array(let approvals)? = whole["approvals"] else { Issue.record("no list"); return }
+            var inner = try members(part == "approval" ? approvals.first : whole[part])
             inner[key] = value
-            outer[part] = .object(inner)
+            if part == "approval" { outer["approvals"] = .array([.object(inner)]) } else { outer[part] = .object(inner) }
             #expect(throws: ResponseDecodeError.malformed, "\(part).\(key)") { try ResultPayloadDecoders.decodeDNSApproval(.object(outer)) }
         }
         for part in ["approval", "proposal"] {
@@ -120,13 +129,24 @@ struct DNSApprovalCodecTests {
             try refused(part, "gatewayDomains", .array([.string("CORP.example")]))
             try refused(part, "profileDomains", .array([.string("corp.example")]))
             try refused(part, "extra", .null)
+            try refused(part, "gateways", nil)
+            try refused(part, "gateways", .null)
+            func with(host: String, port: String = "443", keys: [String] = [pin.rawValue]) -> JSONValue {
+                .object(["endpoints": .array([.object(["host": .string(host), "port": .number(port)])]), "keys": .array(keys.map { .string($0) })])
+            }
+            try refused(part, "gateways", with(host: "VPN.example.com"))
+            try refused(part, "gateways", with(host: "vpn.example.com", port: "0"))
+            try refused(part, "gateways", with(host: "vpn.example.com", keys: []))
+            try refused(part, "gateways", with(host: "vpn.example.com", keys: [pin.rawValue, pin.rawValue]))
         }
         try refused("approval", "expiresAt", .number("2"))
         try refused("approval", "approvedAt", .number("-1"))
         try refused("approval", "approvedAt", nil)
+        try refused("approval", "current", .null)
+        try refused("proposal", "reason", .string("other"))
         try refused("proposal", "digest", .string("0f"))
         try refused("proposal", "inUse", .number("1"))
-        #expect(throws: ResponseDecodeError.malformed) { try ResultPayloadDecoders.decodeDNSApproval(.object(["approval": .null])) }
+        #expect(throws: ResponseDecodeError.malformed) { try ResultPayloadDecoders.decodeDNSApproval(.object(["approvals": .array([])])) }
     }
 
     @Test("every outcome reads back, and no other word does")
@@ -145,8 +165,14 @@ struct DNSApprovalCodecTests {
             try #require(DNSDomain(rawValue: "d\($0 + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test"))
         }
         let servers = try ["198.51.100.201", "198.51.100.202", "198.51.100.203"].map { try #require(IPAddressLiteral(rawValue: $0)) }
+        // The helper's record holds one such list with the longest servers and
+        // keys, or eight shorter ones: 32 KiB either way.
         let names = try DNSApprovalNames(servers: servers, gatewayDomains: long, profileDomains: [])
-        let result = DNSApprovalResult(approval: try .init(names: names, approvedAt: .max, expiresAt: nil), proposal: .init(digest: digest, names: names, inUse: false))
+        let endpoints = try (10..<27).map { try VPNEndpoint(host: "d\($0)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test", port: 65_000) }
+        let keys = try ["A", "B", "C", "D"].map { try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: $0, count: 42) + "A=")) }
+        let most = try #require(ProfileGateways(endpoints: endpoints, keys: keys))
+        let result = DNSApprovalResult(approvals: [try .init(names: names, gateways: most, isCurrent: true, approvedAt: .max, expiresAt: nil)],
+                                       proposal: .init(digest: digest, names: names, gateways: most, reason: .settings, inUse: false))
         let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: PrivilegedIPCWireContract.routeSliceProtocolVersion,
                                                           operation: .dnsApproval, body: .success(PayloadEncoders.dnsApprovalResultPayload(result)))
         #expect(frame.count <= PrivilegedIPCWireContract.maximumFrameBytes)

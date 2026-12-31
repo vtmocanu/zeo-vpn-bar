@@ -20,7 +20,8 @@ private func startRequest(
     excludedRoutes: [IPPrefix] = [],
     includedRoutes: [IPPrefix] = [],
     extraDomains: [DNSDomain] = [],
-    dnsServers: [IPAddressLiteral] = []
+    dnsServers: [IPAddressLiteral] = [],
+    gateways: ProfileGateways? = nil
 ) throws -> EngineStartRequest {
     try EngineStartRequest(
         profileID: ProfileID(),
@@ -36,7 +37,8 @@ private func startRequest(
         excludedRoutes: excludedRoutes,
         includedRoutes: includedRoutes,
         extraDomains: extraDomains,
-        dnsServers: dnsServers
+        dnsServers: dnsServers,
+        gateways: gateways
     )
 }
 
@@ -53,7 +55,7 @@ func engineOperationKeyListsAreExact() {
     #expect(PrivilegedIPCOperation.dnsApprove.requestPayloadKeys == ["attemptID", "capability", "digest", "leaseID", "profileID", "questionVersion"])
     #expect(PrivilegedIPCOperation.dnsApproval.requestPayloadKeys == ["profileID"])
     #expect(PrivilegedIPCOperation.dnsWithdraw.requestPayloadKeys == ["profileID"])
-    #expect(PrivilegedIPCOperation.dnsApproval.successResultKeys == ["approval", "proposal"])
+    #expect(PrivilegedIPCOperation.dnsApproval.successResultKeys == ["approvals", "proposal"])
     #expect(PrivilegedIPCOperation.dnsApprove.successResultKeys == ["outcome"] && PrivilegedIPCOperation.dnsWithdraw.successResultKeys == ["outcome"])
     #expect(PrivilegedIPCOperation.engineStart.successResultKeys == ["engineState"])
     #expect(PrivilegedIPCOperation.engineStop.successResultKeys == ["engineState"])
@@ -79,7 +81,7 @@ func routeSliceRequestKeys() {
     for operation in PrivilegedIPCOperation.allCases {
         #expect(operation.requestPayloadKeys(protocolVersion: 2) == operation.requestPayloadKeys)
         let added = Set(operation.requestPayloadKeys(protocolVersion: slice) ?? []).subtracting(operation.requestPayloadKeys ?? [])
-        #expect(added == (operation == .engineStart ? ["dnsServers", "excludedRoutes", "extraDomains", "includedRoutes"] : []))
+        #expect(added == (operation == .engineStart ? ["dnsServers", "excludedRoutes", "extraDomains", "gateways", "includedRoutes"] : []))
     }
 }
 
@@ -96,6 +98,25 @@ func excludedRoutes() throws {
     #expect(throws: EngineRequestError.invalidIncludedRoutes) {
         _ = try startRequest(excludedRoutes: routes(["192.0.2.0/24"]), includedRoutes: routes(["192.0.2.0/24"]))
     }
+}
+
+@Test("a start request names all servers and keys of the profile, its own among them")
+func gateways() throws {
+    let alone = try startRequest()
+    let own = try #require(alone.connectURL.endpoint), key = alone.serverPin
+    #expect(alone.gateways == ProfileGateways(endpoints: [own], keys: [key]))
+    let backup = try VPNEndpoint(host: "backup.example.com", port: 8443), otherKey = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A="))
+    let all = try #require(ProfileGateways(endpoints: [backup, own], keys: [otherKey, key]))
+    #expect(try startRequest(gateways: all).gateways == all)
+    for bad in [ProfileGateways(endpoints: [backup], keys: [key]), ProfileGateways(endpoints: [own], keys: [otherKey])] {
+        #expect(throws: EngineRequestError.invalidGateways) { _ = try startRequest(gateways: #require(bad)) }
+    }
+    // Sent on to a port that the profile does not list: that one is added, never a key.
+    let elsewhere = try VPNEndpoint(host: own.host, port: 4443)
+    #expect(ProfileGateways(endpoints: [own], keys: [key], connectedTo: elsewhere, key: key)?.endpoints == [own, elsewhere])
+    #expect(ProfileGateways(endpoints: [own], keys: [key], connectedTo: own, key: key)?.endpoints == [own])
+    #expect(ProfileGateways(endpoints: [own], keys: [key], connectedTo: own, key: otherKey) == nil)
+    #expect(ProfileGateways(endpoints: [], keys: [key]) == nil && ProfileGateways(endpoints: [own, own], keys: [key]) == nil && ProfileGateways(endpoints: [own], keys: []) == nil)
 }
 
 @Test("a start request orders the added names, keeps the order of the DNS servers, and refuses a list no profile can hold")

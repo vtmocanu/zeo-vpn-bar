@@ -144,6 +144,7 @@ extension WireEnvelopeCodec {
         let includedRoutes: [IPPrefix]
         let extraDomains: [DNSDomain]
         let dnsServers: [IPAddressLiteral]
+        let gateways: ProfileGateways?
 
         init(_ request: borrowing EngineStartRequest) {
             profileID = request.profileID
@@ -157,6 +158,7 @@ extension WireEnvelopeCodec {
             includedRoutes = request.includedRoutes
             extraDomains = request.extraDomains
             dnsServers = request.dnsServers
+            gateways = request.gateways
         }
     }
 
@@ -181,7 +183,8 @@ extension WireEnvelopeCodec {
         ] + member("dnsServers", fields.dnsServers.map(\.rawValue)) + member("excludedRoutes", fields.excludedRoutes.map(\.rawValue))
             + member("extraDomains", fields.extraDomains.map(\.rawValue)) + [
             ("gatewayAddress", .json(.string(fields.gatewayAddress.rawValue))),
-        ] + member("includedRoutes", fields.includedRoutes.map(\.rawValue)) + [
+        ] + (PrivilegedIPCWireContract.isRouteSlice(protocolVersion) ? [("gateways", .json(fields.gateways.map(ProfileGatewaysCodec.payload) ?? .null))] : [])
+            + member("includedRoutes", fields.includedRoutes.map(\.rawValue)) + [
             ("leaseID", .json(.string(fields.leaseID.rawValue))),
             ("pkcs12Chunks", identity.map { .chunks($0.pkcs12) } ?? .json(.null)),
             ("profileID", .json(.string(fields.profileID.rawValue))),

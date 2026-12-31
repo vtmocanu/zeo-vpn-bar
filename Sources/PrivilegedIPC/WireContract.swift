@@ -156,10 +156,10 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
 
     /// The payload keys on a session negotiated at `protocolVersion`: a
     /// route-slice session's `engine.start` adds `dnsServers`,
-    /// `excludedRoutes`, `extraDomains` and `includedRoutes`.
+    /// `excludedRoutes`, `extraDomains`, `gateways` and `includedRoutes`.
     public func requestPayloadKeys(protocolVersion: UInt16) -> [String]? {
         guard self == .engineStart, PrivilegedIPCWireContract.isRouteSlice(protocolVersion) else { return requestPayloadKeys }
-        return requestPayloadKeys.map { ($0 + ["dnsServers", "excludedRoutes", "extraDomains", "includedRoutes"]).sorted() }
+        return requestPayloadKeys.map { ($0 + ["dnsServers", "excludedRoutes", "extraDomains", "gateways", "includedRoutes"]).sorted() }
     }
 
     /// The success keys on a session negotiated at `protocolVersion`: a
@@ -185,7 +185,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
         case .leaseRemove, .leaseRecover, .lifecycleCancelUnregister, .engineReconnect, .dnsApprove, .dnsWithdraw:
             ["outcome"]
         case .dnsApproval:
-            ["approval", "proposal"]
+            ["approvals", "proposal"]
         case .lifecycleBeginUnregister:
             ["leases", "outcome"]
         case .engineStart, .engineStop:

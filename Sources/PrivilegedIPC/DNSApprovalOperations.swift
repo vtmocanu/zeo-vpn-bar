@@ -34,7 +34,7 @@ public struct DNSApprovalNames: Equatable, Sendable {
     }
 }
 
-/// `dns.approval`: what is approved for one profile, and what waits.
+/// `dns.approval`: everything approved for one profile, and what waits.
 public struct DNSApprovalRequest: Equatable, Sendable {
     public let profileID: ProfileID
     public init(profileID: ProfileID) { self.profileID = profileID }
@@ -43,6 +43,10 @@ public struct DNSApprovalRequest: Equatable, Sendable {
 public struct DNSApprovalResult: Equatable, Sendable {
     public struct Approval: Equatable, Sendable {
         public let names: DNSApprovalNames
+        /// The servers and keys it holds for.
+        public let gateways: ProfileGateways
+        /// Whether it covers the profile's running connection.
+        public let isCurrent: Bool
         /// Seconds since 1970. Nil for an earlier approval by an
         /// administrator, which records only its end.
         public let approvedAt: UInt64?
@@ -50,28 +54,46 @@ public struct DNSApprovalResult: Equatable, Sendable {
         public let expiresAt: UInt64?
 
         /// Exactly one of the two times.
-        public init(names: DNSApprovalNames, approvedAt: UInt64?, expiresAt: UInt64?) throws {
+        public init(names: DNSApprovalNames, gateways: ProfileGateways, isCurrent: Bool, approvedAt: UInt64?, expiresAt: UInt64?) throws {
             guard (approvedAt == nil) != (expiresAt == nil) else { throw EngineResultError.inconsistentStatus }
-            self.names = names; self.approvedAt = approvedAt; self.expiresAt = expiresAt
+            self.names = names; self.gateways = gateways; self.isCurrent = isCurrent; self.approvedAt = approvedAt; self.expiresAt = expiresAt
         }
+    }
+
+    /// Why the app has to ask.
+    public enum Reason: String, CaseIterable, Sendable {
+        /// The user approved nothing for this profile yet.
+        case first
+        /// The same names and DNS servers are approved, but not for this
+        /// server or key.
+        case gateways
+        /// Other names or DNS servers, or a new name of the user.
+        case settings
     }
 
     public struct Proposal: Equatable, Sendable {
         /// The same as the status's `dnsProposal`.
         public let digest: DNSProposalDigest
         public let names: DNSApprovalNames
+        /// The yes is for all of them. Shown to the user.
+        public let gateways: ProfileGateways
+        public let reason: Reason
         /// An earlier approval with an end date still covers all of it.
         public let inUse: Bool
 
-        public init(digest: DNSProposalDigest, names: DNSApprovalNames, inUse: Bool) {
-            self.digest = digest; self.names = names; self.inUse = inUse
+        public init(digest: DNSProposalDigest, names: DNSApprovalNames, gateways: ProfileGateways, reason: Reason, inUse: Bool) {
+            self.digest = digest; self.names = names; self.gateways = gateways; self.reason = reason; self.inUse = inUse
         }
     }
 
-    public let approval: Approval?
+    /// One for each set of names and DNS servers.
+    public static let maximumApprovals = 8
+
+    /// The newest first.
+    public let approvals: [Approval]
     public let proposal: Proposal?
 
-    public init(approval: Approval?, proposal: Proposal?) { self.approval = approval; self.proposal = proposal }
+    public init(approvals: [Approval], proposal: Proposal?) { self.approvals = approvals; self.proposal = proposal }
 }
 
 /// `dns.approve`: the user's yes to one proposal of a running attempt.
@@ -103,6 +125,9 @@ public enum DNSApproveResult: String, CaseIterable, Sendable {
     case changed
     /// Nothing waits any more. Nothing was approved.
     case notWaiting
+    /// The profile has as many approvals as are kept. None was dropped; the
+    /// user can take them back.
+    case full
     /// It could not be kept. The proposal still waits. An `internalFailure`
     /// instead means that it is not known.
     case notSaved
