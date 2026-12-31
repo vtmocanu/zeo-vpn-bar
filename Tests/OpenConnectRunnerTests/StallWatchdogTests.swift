@@ -84,6 +84,23 @@ private final class Signals: @unchecked Sendable {
     #expect(watchdog.expired && rescued.wait(timeout: .now()) == .timedOut)
 }
 
+/// A reconnect is asked for while one runs whose rescue is used: neither its
+/// limit nor its rescue starts again.
+@Test func aRequestDuringARescuedReconnectChangesNothing() {
+    let signals = Signals(), rescued = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(500), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+                                 interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
+    let started = DispatchTime.now()
+    watchdog.arm()
+    #expect(rescued.wait(timeout: .now() + 10) == .success)
+    #expect(signals.interrupted.wait(timeout: started + 0.8) == .timedOut)
+    watchdog.arm()
+    #expect(signals.interrupted.wait(timeout: .now() + 10) == .success)
+    let took = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
+    #expect(took < 1.25, "took \(took)")
+    #expect(watchdog.expired && rescued.wait(timeout: .now() + 0.7) == .timedOut)
+}
+
 @Test func aRescueThatBlocksDoesNotHoldUpTheLimit() {
     let signals = Signals(), entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
     let watchdog = StallWatchdog(limit: .milliseconds(100), grace: .milliseconds(50), rescue: { _ in entered.signal(); release.wait() },

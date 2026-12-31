@@ -270,6 +270,7 @@ func rootRouteSliceSilentVPN(_ lane: RootRouteSliceMulti, cancellation: LaneCanc
             guard lane.environment.processes.recordedExit(launch.pid) == nil,
                   lane.environment.processes.inspect(launch.pid)?.executablePath == launch.path,
                   if_nametoindex(tunnel) == index, participant.relay?.hasFailed == false, participant.relay?.terminalProgress == nil else {
+                report(test.name, "measured", "vpn-" + (participant.relay?.stateLabel ?? "unknown"))
                 throw test.end(.caseFailed, "vpn-did-not-stay")
             }
             guard LaterLocalNetwork.tunnelRoutes(try RootRouteSliceEvidence.routes(), tunnel: index) == ranges else {

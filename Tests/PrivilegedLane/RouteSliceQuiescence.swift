@@ -65,6 +65,21 @@ enum RouteSliceQuiescence {
         }
     }
 
+    /// How `check` differs now from the look before; nil when it does not.
+    /// Fixed words only: a reason itself can name another program.
+    static func difference(before: Result?, policy: Policy) -> String? {
+        switch SystemQuiescence(policy: QuiescencePolicy(policy.value)).check(.root) {
+        case .blocked(let reasons): return "blocked-by-" + kinds(reasons)
+        case .quiet, .filtered: return held(before: before, after: check(policy)) ? nil : "other-filters"
+        }
+    }
+
+    static func kinds(_ reasons: [String]) -> String {
+        let known = [("tunnel interface", "tunnel-interface"), ("agent process", "agent-process"), ("port 53", "port-53"), ("content filter", "content-filter"),
+                     ("network system extension", "system-extension"), ("enabled ", "enabled-tunnel")]
+        return Set(reasons.map { reason in known.first { reason.hasPrefix($0.0) }?.1 ?? "other" }).sorted().joined(separator: "-and-")
+    }
+
     /// What would block now, as far as the desktop user can read it.
     static func preview(_ policy: Policy) -> [String] {
         switch SystemQuiescence(policy: QuiescencePolicy(policy.value), sources: SystemQuiescenceSources(readsSockets: false)).check(.root) {
@@ -84,6 +99,8 @@ enum RouteSliceQuiescence {
         let quiet = Result(filters: []), filtered = Result(filters: ["a|b/T|f"]), changed = Result(filters: ["a|b/T|g"])
         guard held(before: quiet, after: quiet), held(before: filtered, after: filtered), !held(before: filtered, after: changed),
               !held(before: quiet, after: filtered), !held(before: nil, after: quiet), !held(before: quiet, after: nil) else { throw Failed() }
+        guard kinds(["port 53 socket held by 1 /x", "tunnel interface utun9 holds an address", "tunnel interface utun8 holds an address"])
+                == "port-53-and-tunnel-interface", kinds(["process list unreadable"]) == "other" else { throw Failed() }
         // The policy reader: a whole valid file, then refusals.
         // The writer runs on its own thread: an input larger than the pipe
         // buffer would otherwise block before the reader starts.

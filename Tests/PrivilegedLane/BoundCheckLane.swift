@@ -416,9 +416,10 @@ final class BoundCheckLaneClient {
 /// and is no leak. An unbound control before and after proves the capture.
 /// Nothing answers in this case. What the system said to each call is
 /// recorded, and whether A came back under the same interface number.
-/// `isUnchanged` says whether other programs' filters are as they were.
+/// `difference` says how other programs' filters are not as they were, or nil.
+/// Asked when both tunnels are gone: this case's own would count as another VPN's.
 func rootRouteSliceBoundCheck(
-    _ lane: RootRouteSliceMulti, invoking: InvokingIdentity, source: String, isUnchanged: () -> Bool
+    _ lane: RootRouteSliceMulti, invoking: InvokingIdentity, source: String, difference: () -> String?
 ) throws {
     let name = "network-bound-check"
     let (a, b) = (lane.participants[0].member.slot, lane.participants[1].member.slot)
@@ -606,13 +607,16 @@ func rootRouteSliceBoundCheck(
     try client.stop()
     try require("end", capture.watch(.seconds(1)))
     try capture.requireComplete()
-    guard isUnchanged() else { throw inconclusive("interception-changed") }
     try capture.leaving(number: 1)
     try capture.leaving(number: 2)
     try lane.disconnect(1)
     try lane.disconnect(0)
     try lane.requireAllGone()
     try RootRouteSliceMultiEvidence.requireRestored(lane.root, baseline: baseline)
+    if let difference = difference() {
+        report(name, "measured", "interception-after-" + difference)
+        throw inconclusive("interception-changed")
+    }
     report(name, "pass", "bound-sockets-stayed-in-their-own-tunnel-or-sent-nothing"
         + (isReused ? "" : "-but-no-interface-number-was-used-again"))
 }
