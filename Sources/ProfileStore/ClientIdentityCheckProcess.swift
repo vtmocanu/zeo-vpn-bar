@@ -21,31 +21,47 @@ public enum ClientIdentityCheck: Sendable {
 }
 
 /// The child side of a separate check: reads one file and its passphrase from
-/// standard input, checks them, writes one reply to descriptor 3 and exits.
+/// standard input, checks them, writes one reply to descriptor 3 and exits. For
+/// an OpenVPN import the certificates and the key follow the reply, on the same
+/// private socket.
 ///
 /// It contains crashes and hangs of the Security framework. It is not a
 /// security boundary: it runs as the same user with the app's own signature.
 public enum ClientIdentityCheckProcess {
     static let argument = "--check-client-identity"
+    /// Checks the file and hands back its certificates and its key.
+    static let unpackArgument = "--unpack-client-identity"
     static let replyDescriptor: Int32 = 3
 
     /// Runs the check and exits when the process was started for one;
     /// otherwise returns at once. Call it before anything else in `main`.
     public static func runIfRequested(arguments: [String] = CommandLine.arguments) {
-        guard arguments.dropFirst().contains(argument) else { return }
+        let unpacks = arguments.dropFirst().contains(unpackArgument)
+        guard unpacks || arguments.dropFirst().contains(argument) else { return }
         guard arguments.count == 2 else { exit(EX_USAGE) }
         containCrashes()
         guard let request = readRequest() else { exit(EX_DATAERR) }
         let reply: ClientIdentityCheckReply
+        var unpacked = Data()
         do {
-            reply = .valid(try PKCS12Validation.validate(request.contents, passphrase: request.passphrase))
+            if unpacks {
+                unpacked = try PKCS12Unpacking.unpack(request.contents, passphrase: request.passphrase)
+                guard unpacked.count <= ClientIdentityContract.maximumUnpackedBytes else { exit(EX_SOFTWARE) }
+                reply = .valid(nil)
+            } else {
+                reply = .valid(try PKCS12Validation.validate(request.contents, passphrase: request.passphrase))
+            }
         } catch let error as ClientIdentityError {
             guard let refusal = ClientIdentityCheckReply(error) else { exit(EX_SOFTWARE) }
             reply = refusal
         } catch {
             exit(EX_SOFTWARE)
         }
-        guard let data = reply.encoded(), send(data) else { exit(EX_IOERR) }
+        guard let data = reply.encoded() else { exit(EX_IOERR) }
+        if unpacks {
+            guard send(withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) }) else { exit(EX_IOERR) }
+        }
+        guard send(data), send(unpacked) else { exit(EX_IOERR) }
         exit(EX_OK)
     }
 
@@ -128,7 +144,7 @@ struct ClientIdentityCheckReply: Codable, Equatable {
     static let maximumBytes = 8_192
 
     private enum Outcome: String, Codable {
-        case valid, passphraseNotUTF8, wrongPassphrase, notPKCS12, noIdentity
+        case valid, passphraseNotUTF8, wrongPassphrase, notPKCS12, noIdentity, severalIdentities
         case iterationCountTooHigh, unsupportedProtection, validationFailed
     }
 
@@ -156,6 +172,7 @@ struct ClientIdentityCheckReply: Codable, Equatable {
         case .wrongPassphrase: self.init(outcome: .wrongPassphrase)
         case .notPKCS12: self.init(outcome: .notPKCS12)
         case .noIdentity: self.init(outcome: .noIdentity)
+        case .severalIdentities: self.init(outcome: .severalIdentities)
         case .iterationCountTooHigh: self.init(outcome: .iterationCountTooHigh)
         case .unsupportedProtection: self.init(outcome: .unsupportedProtection)
         case .validationFailed(let status): self.init(outcome: .validationFailed, status: status)
@@ -184,6 +201,7 @@ struct ClientIdentityCheckReply: Codable, Equatable {
         case .wrongPassphrase: throw ClientIdentityError.wrongPassphrase
         case .notPKCS12: throw ClientIdentityError.notPKCS12
         case .noIdentity: throw ClientIdentityError.noIdentity
+        case .severalIdentities: throw ClientIdentityError.severalIdentities
         case .iterationCountTooHigh: throw ClientIdentityError.iterationCountTooHigh
         case .unsupportedProtection: throw ClientIdentityError.unsupportedProtection
         case .validationFailed:

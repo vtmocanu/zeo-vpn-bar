@@ -12,6 +12,9 @@ public struct OpenVPNFile: ~Copyable {
         /// The last part of the path in the file. Untrusted text, to be
         /// cleaned before it is shown, and never opened.
         public let fileName: String
+        /// The part is a PKCS#12 file. What ``OpenVPNFile/add(_:for:)`` takes
+        /// for it is the PEM text of its certificates and its key.
+        public var isPKCS12: Bool { option == OptionReader.Part.pkcs12.rawValue }
     }
 
     public static let maximumBytes = ConfigurationLines.maximumFileBytes
@@ -35,6 +38,8 @@ public struct OpenVPNFile: ~Copyable {
     private struct Parts: ~Copyable {
         var authority: [ImportedCertificate] = []
         var certificate: ImportedCertificate?
+        /// The certificates above it in a PKCS#12 file.
+        var above: [ImportedCertificate] = []
         var clientKey: SecretBytes?
         var needsPassphrase = false
         var controlKey: SecretBytes?
@@ -55,15 +60,15 @@ public struct OpenVPNFile: ~Copyable {
                 guard found.count == 1, let own = found.first else { throw .tooManyCertificates }
                 if let weakness = own.weakness { throw weakness }
                 certificate = own
-            case .key:
-                let key = try OpenVPNFile.secretBlock(contents, labels: PEMText.privateKeyLabels)
-                let isLocked = key.withUnsafeBytes { bytes in
-                    bytes.starts(with: "-----BEGIN ENCRYPTED".utf8)
-                        || bytes.split(separator: 0x0A, maxSplits: 2).dropFirst().first?.starts(with: "Proc-Type".utf8) == true
-                }
-                guard OpenVPNFile.isWholeKey(key) else { throw .invalidKey }
-                clientKey = consume key
-                needsPassphrase = isLocked
+            case .key: try takeKey(contents)
+            case .pkcs12:
+                // The user's certificate comes first, those above it follow.
+                let found = try OpenVPNFile.certificates(contents)
+                guard found.count <= OpenVPNSettings.maximumAuthorityCertificates + 1 else { throw .tooManyCertificates }
+                guard let own = found.first else { throw .invalidCertificate }
+                if let weakness = own.weakness { throw weakness }
+                try takeKey(contents)
+                (certificate, above) = (own, Array(found.dropFirst()))
             case .tlsAuth, .tlsCrypt:
                 let key = try OpenVPNFile.secretBlock(contents, labels: PEMText.staticKeyLabels)
                 // 2048 bits as hex digits.
@@ -80,6 +85,17 @@ public struct OpenVPNFile: ~Copyable {
                 controlKey = consume key
             }
             bytes += contents.count
+        }
+
+        private mutating func takeKey(_ contents: borrowing SecretBytes) throws(OpenVPNRefusal.Reason) {
+            let key = try OpenVPNFile.secretBlock(contents, labels: PEMText.privateKeyLabels)
+            let isLocked = key.withUnsafeBytes { bytes in
+                bytes.starts(with: "-----BEGIN ENCRYPTED".utf8)
+                    || bytes.split(separator: 0x0A, maxSplits: 2).dropFirst().first?.starts(with: "Proc-Type".utf8) == true
+            }
+            guard OpenVPNFile.isWholeKey(key) else { throw .invalidKey }
+            clientKey = consume key
+            needsPassphrase = isLocked
         }
     }
 
@@ -135,7 +151,7 @@ public struct OpenVPNFile: ~Copyable {
     private func has(_ part: OptionReader.Part) -> Bool {
         switch part {
         case .ca: !parts.authority.isEmpty
-        case .cert: parts.certificate != nil
+        case .cert, .pkcs12: parts.certificate != nil
         case .key: parts.clientKey != nil
         case .tlsAuth, .tlsCrypt, .tlsCryptV2: parts.controlKey != nil
         }
@@ -225,11 +241,21 @@ public struct OpenVPNFile: ~Copyable {
             throw OpenVPNRefusals(missing.map { OpenVPNRefusal(.missing, option: $0.option, line: $0.line) })
         }
         if case .authority(_, let mark, let name) = settings.trust {
+            // As OpenVPN does: the file's own authority, or else the
+            // certificates in the PKCS#12 file.
+            if sources[.ca] == nil {
+                let line = sources[.pkcs12]?.line
+                guard !parts.above.isEmpty else { throw OpenVPNRefusals([OpenVPNRefusal(.missing, option: "ca", line: line)]) }
+                if let weakness = parts.above.lazy.compactMap(\.weakness).first {
+                    throw OpenVPNRefusals([OpenVPNRefusal(weakness, option: "pkcs12", line: line)])
+                }
+                parts.authority = parts.above
+            }
             settings.trust = .authority(parts.authority.map(\.text).joined(), mark: mark, name: name)
         }
         settings.clientCertificate = parts.certificate?.text
         if let publicKey = parts.certificate?.publicKey, !parts.needsPassphrase, Self.matches(parts.clientKey, publicKey) == false {
-            throw OpenVPNRefusals([OpenVPNRefusal(.keyDoesNotMatch, option: "key", line: sources[.key]?.line)])
+            throw OpenVPNRefusals([OpenVPNRefusal(.keyDoesNotMatch, option: "key", line: (sources[.key] ?? sources[.pkcs12])?.line)])
         }
         return ImportedOpenVPN(
             settings: settings, certificate: parts.certificate.map { ImportedCertificateSummary(name: $0.name, expires: $0.expires) },

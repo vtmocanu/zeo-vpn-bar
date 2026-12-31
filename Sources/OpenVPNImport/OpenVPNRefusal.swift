@@ -24,10 +24,12 @@ public struct OpenVPNRefusal: Error, Equatable, Sendable {
         /// The certificate is signed with MD5 or SHA-1.
         case certificateSignatureTooOld
         case ipv6Server
-        /// Zeo cannot read this kind of file yet.
-        case notSupportedYet
+        /// Zeo reads this only from a file of its own.
+        case onlyAsFile
         // What belongs together.
         case missing, authorityAndFingerprint, serversTwice, noSignIn
+        /// In `pkcs12` and in `cert` or `key`.
+        case certificateTwice
         case invalidCertificate, invalidKey, keyDoesNotMatch
     }
 
