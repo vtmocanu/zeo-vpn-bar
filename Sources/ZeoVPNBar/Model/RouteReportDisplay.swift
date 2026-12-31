@@ -199,8 +199,10 @@ extension AppModel {
     /// for the user's yes. From the helper's report alone, so it holds before
     /// any page was opened.
     func namesWait(for profileID: ProfileID) -> Bool {
-        guard let state = runtimeStates[profileID], state.isConnected,
-              let report = ProfileStatusDisplay.current(connectionDetails[profileID], for: state)?.network, report.dnsProposal != nil else { return false }
+        guard let report = connectedReport(of: profileID), report.dnsProposal != nil else { return false }
+        // An approval that ended while the names worked. One that the user took
+        // back looks the same in the report.
+        if Self.lostApproval(report) { return namesTakenBack[profileID] != runtimeStates[profileID]?.attemptID }
         return switch report.dnsHold {
         case .notApproved, .approvalExpired, .approvalChanged: true
         // Some of them work, or all: an earlier approval can still cover them.
@@ -208,11 +210,32 @@ extension AppModel {
         }
     }
 
+    /// Whether the names of the current connection work, by the helper's report.
+    func namesWork(for profileID: ProfileID) -> Bool { connectedReport(of: profileID)?.dns == .configured }
+
+    /// Whether the names lack an approval in this connection and only a new
+    /// one can ask: the server sent other names or DNS servers meanwhile.
+    func namesNeedNewConnection(for profileID: ProfileID) -> Bool {
+        guard let report = connectedReport(of: profileID), report.dnsProposal == nil else { return false }
+        return switch report.dnsHold {
+        case .notApproved, .approvalExpired, .approvalChanged: true
+        default: Self.lostApproval(report)
+        }
+    }
+
+    private static func lostApproval(_ report: EngineNetworkReport) -> Bool {
+        report.dns == .failed && report.dnsDiagnosis?.failure == .activationRevoked
+    }
+
+    private func connectedReport(of profileID: ProfileID) -> EngineNetworkReport? {
+        guard let state = runtimeStates[profileID], state.isConnected else { return nil }
+        return ProfileStatusDisplay.current(connectionDetails[profileID], for: state)?.network
+    }
+
     /// The ranges of the profile's current connection that a local network has,
     /// since the connect or later, and those that are not back in the VPN yet.
     func localRanges(of profileID: ProfileID) -> Set<IPPrefix> {
-        guard let state = runtimeStates[profileID], state.isConnected,
-              let report = ProfileStatusDisplay.current(connectionDetails[profileID], for: state)?.network else { return [] }
+        guard let report = connectedReport(of: profileID) else { return [] }
         return Set(report.skipped.filter { [.localNetwork, .localNetworkUnreachable, .localNetworkGone].contains($0.reason) }.map(\.prefix))
     }
 }
@@ -222,6 +245,8 @@ import VPNCore
 extension AppModel {
     func popoverWarning(for profileID: ProfileID) -> String? { nil }
     func namesWait(for profileID: ProfileID) -> Bool { false }
+    func namesWork(for profileID: ProfileID) -> Bool { false }
+    func namesNeedNewConnection(for profileID: ProfileID) -> Bool { false }
     func localRanges(of profileID: ProfileID) -> Set<IPPrefix> { [] }
 }
 #endif

@@ -493,13 +493,16 @@ struct NamesApprovalTests {
         let attempt = AttemptID(), digest = try Self.proposal().token
         let name = try #require(DNSDomain(rawValue: "dev.example.com"))
         let plan = try EngineNetworkReport.DNSPlan(servers: [try #require(IPAddressLiteral(rawValue: "192.0.2.53"))], matchDomainCount: 1, skippedServers: [])
+        var failure: EngineNetworkReport.DNSDiagnosis.Failure?
         func waits(_ dns: EngineNetworkReport.DNSState?, _ hold: EngineNetworkReport.DNSHold? = nil, proposal: DNSProposalDigest?,
                    skipped: [EngineNetworkReport.SkippedDNSDomain] = [], state: ProfileRuntimeState? = nil) throws -> Bool {
             var details = RuntimeConnectionDetails(attemptID: attempt)
             details.network = try EngineNetworkReport(
                 installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [],
                 skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: skipped.count, failure: nil, dns: dns, dnsPlan: dns == .configured ? plan : nil,
-                dnsSkippedDomains: skipped, dnsHold: hold, dnsProposal: proposal)
+                dnsSkippedDomains: skipped,
+                dnsDiagnosis: dns != .failed ? nil : try failure.map { try .init(failure: $0, added: true, gradedPolls: 1, evidenceMisses: 0, ungradedPolls: 0, lastPoll: .passed) },
+                dnsHold: hold, dnsProposal: proposal)
             b.model.connectionDetails[b.profile.id] = details
             b.model.runtimeStates[b.profile.id] = state ?? .connected(attempt)
             return try #require(b.model.popoverRows.first).namesWait
@@ -514,17 +517,48 @@ struct NamesApprovalTests {
         // An earlier approval still covers all of them, or only some.
         #expect(try !waits(.configured, proposal: digest))
         #expect(try waits(.configured, proposal: digest, skipped: [.init(domain: name, reason: .notApproved)]))
-        #expect(b.model.namesApprovals.isEmpty)
+        #expect(b.model.namesWork(for: b.profile.id) && b.model.namesApprovals.isEmpty)
+
+        // An approval that ended during the connection, and one that the user took back in it.
+        failure = .activationRevoked
+        #expect(try waits(.failed, proposal: digest) && !b.model.namesWork(for: b.profile.id))
+        await b.model.takeBackNamesApproval(b.profile.id)
+        #expect(try !waits(.failed, proposal: digest))
+        #expect(try waits(.publicationHeld, .notApproved, proposal: digest))
+        await b.helper.set { $0.takeBackAnswer = .failed }
+        await b.model.takeBackNamesApproval(b.profile.id)
+        #expect(try waits(.failed, proposal: digest))
+        // Failed for another reason: a yes would not help.
+        failure = .notReady
+        #expect(try !waits(.failed, proposal: digest))
+
+        // Nothing can be asked in this connection: the server changed what it sends.
+        #expect(try !waits(.failed, proposal: nil) && !b.model.namesNeedNewConnection(for: b.profile.id))
+        failure = .activationRevoked
+        #expect(try !waits(.failed, proposal: nil) && b.model.namesNeedNewConnection(for: b.profile.id))
+        failure = nil
+        #expect(try !waits(.publicationHeld, .approvalChanged, proposal: nil) && b.model.namesNeedNewConnection(for: b.profile.id))
+        #expect(try !waits(.publicationHeld, .namesHeld, proposal: nil) && !b.model.namesNeedNewConnection(for: b.profile.id))
+        #expect(try !waits(.publicationHeld, .approvalChanged, proposal: digest, state: .disconnected) && !b.model.namesNeedNewConnection(for: b.profile.id))
     }
     #endif
 
     @Test("the page tells an earlier approval, a change and a first question apart")
     func texts() throws {
         let kept = KeptNamesApproval(names: try Self.proposal().names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
-        #expect(NamesApprovalText.waiting(NamesApprovalState()) == nil)
-        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal())) == NamesApprovalText.waiting)
-        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(), kept: kept)) == NamesApprovalText.waitingWithKept)
-        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: kept)) == NamesApprovalText.inUse)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(), work: false) == nil)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal()), work: false) == NamesApprovalText.waiting)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(added: []), kept: kept), work: false) == NamesApprovalText.waitingWithKept)
+        // The same list as approved: only the server's address or key can differ.
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(), kept: kept), work: false) == NamesApprovalText.otherServer)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: kept), work: true) == NamesApprovalText.inUse)
+        // Covered is not working: another VPN can have the names.
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: kept), work: false) == NamesApprovalText.covered)
+        #expect(NamesApprovalText.approved(try Self.proposal(inUse: true), work: true) != NamesApprovalText.approved(try Self.proposal(inUse: true), work: false))
+        // One line says what to do, never two.
+        #expect(NamesApprovalState(kept: kept).asksForNewConnection(true) && !NamesApprovalState(kept: kept).asksForNewConnection(false))
+        #expect(!NamesApprovalState(waiting: try Self.proposal()).asksForNewConnection(true) && !NamesApprovalState(isUnreadable: true).asksForNewConnection(true))
+        #expect(!NamesApprovalState(kept: kept, reconnect: .init(attempt: AttemptID(), names: kept.names)).asksForNewConnection(true))
         let earlier = KeptNamesApproval(names: kept.names, term: .until(Date(timeIntervalSince1970: 1_799_300_000)))
         #expect(NamesApprovalText.kept(kept).hasPrefix("Approved on "))
         #expect(NamesApprovalText.kept(earlier).hasPrefix("Approved until "))

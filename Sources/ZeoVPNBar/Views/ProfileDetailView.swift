@@ -53,7 +53,7 @@ struct ProfileDetailView: View {
                     )))
             }
             #if ZEOVPN_ROUTE_SLICE
-            if let approval = model.namesApprovals[profile.id], !approval.isEmpty {
+            if let approval = model.namesApprovals[profile.id], !approval.isEmpty || approval.asksForNewConnection(model.namesNeedNewConnection(for: profile.id)) {
                 NamesApprovalCard(model: model, profile: profile, state: approval) {
                     namesReview = NamesApprovalReview(model: model, profile: profile)
                 }

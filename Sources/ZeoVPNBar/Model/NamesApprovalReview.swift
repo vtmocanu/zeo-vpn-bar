@@ -118,6 +118,12 @@ final class NamesApprovalReview: Identifiable {
 
     private func names(endedBy proposal: NamesProposal) -> [DNSDomain] { keptBefore?.names.missing(in: proposal.names) ?? [] }
 
+    /// Whether only the server's address or key differs from what was approved.
+    func hasOtherServer(_ proposal: NamesProposal) -> Bool { proposal.hasOtherServer(than: keptBefore) }
+
+    /// Whether the names work at this moment, by the helper's report.
+    var namesWork: Bool { model.namesWork(for: profileID) }
+
     /// Whether the window looks the same with it.
     private func isShown(_ proposal: NamesProposal, instead shown: NamesProposal) -> Bool {
         proposal.names == shown.names && names(endedBy: proposal) == ending
@@ -170,6 +176,9 @@ enum NamesApprovalText {
     static let nextConnection = "Names that do not work yet start with the next connection. Reconnect this VPN after you approve; it may ask you to sign in again."
     static let waiting = "This VPN's names do not work until you approve them."
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
+    static let otherServer = "This VPN now uses another server address or key, so it needs your approval again."
+    static let covered = "An earlier approval with an end date covers these names. Approve them here once, so that they do not stop then."
+    static let needsNewConnection = "This VPN's names do not work in this connection. Disconnect this VPN and connect it again to use them. It may ask for your approval then."
     static let inUse = "The names work now, with an earlier approval that has an end date. Approve them here once, so that they do not stop then."
     static let unreadable = "The helper did not say what is approved for this VPN. If this stays so, take the approval back, reconnect and approve again."
     static let reconnect = "Reconnect this VPN to use the names."
@@ -186,8 +195,9 @@ enum NamesApprovalText {
     static func reason(_ vpnName: String) -> String { "approve the names and DNS servers of \(vpnName)" }
     static func takeBackTitle(_ vpnName: String) -> String { "Take back the approval for \(vpnName)?" }
 
-    static func approved(_ proposal: NamesProposal) -> String {
-        proposal.isInUse ? "Approved. The names keep working." : "Approved. Reconnect this VPN to use the names."
+    static func approved(_ proposal: NamesProposal, work: Bool) -> String {
+        guard proposal.isInUse else { return "Approved. Reconnect this VPN to use the names." }
+        return work ? "Approved. The names keep working." : "Approved. This approval has no end date."
     }
 
     static func note(_ note: NamesApprovalReview.Note) -> String {
@@ -202,9 +212,12 @@ enum NamesApprovalText {
         }
     }
 
-    static func waiting(_ state: NamesApprovalState) -> String? {
+    /// `work`: the names work at this moment. An earlier approval that covers
+    /// them does not say so: another VPN can have them, or DNS can have failed.
+    static func waiting(_ state: NamesApprovalState, work: Bool) -> String? {
         guard let waiting = state.waiting else { return nil }
-        if waiting.isInUse { return inUse }
+        if waiting.isInUse { return work ? inUse : covered }
+        if waiting.hasOtherServer(than: state.kept) { return otherServer }
         return state.kept == nil ? Self.waiting : waitingWithKept
     }
 

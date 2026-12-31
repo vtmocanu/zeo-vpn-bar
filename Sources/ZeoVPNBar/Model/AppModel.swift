@@ -192,6 +192,8 @@ final class AppModel {
     /// What the app knew when the helper said that names are not proven gone.
     /// It proves nothing about them, whatever it says.
     @ObservationIgnored var namesEvidenceAtTakeBack: [ProfileID: NamesEvidence] = [:]
+    /// The connection whose names the user took back: it asks for nothing in the popover.
+    var namesTakenBack: [ProfileID: AttemptID] = [:]
 
     // MARK: Automatic reconnect
 

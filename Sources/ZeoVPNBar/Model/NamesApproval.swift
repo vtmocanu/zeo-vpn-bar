@@ -27,6 +27,10 @@ struct NamesProposal: Equatable, Sendable {
     let names: ApprovedNames
     /// An approval with an end date still covers all of it.
     let isInUse: Bool
+
+    /// The same names and servers as were approved, and still a question: an
+    /// approval also holds for one server address and key only.
+    func hasOtherServer(than kept: KeptNamesApproval?) -> Bool { !isInUse && kept?.names == names }
 }
 
 struct KeptNamesApproval: Equatable, Sendable {
@@ -112,6 +116,10 @@ struct NamesApprovalState: Equatable, Sendable {
 
     var isEmpty: Bool { waiting == nil && kept == nil && !isUnreadable && takeBackProblem == nil }
 
+    /// `needed` by the report. Not beside a question that can be answered now,
+    /// or another line that already says what to do.
+    func asksForNewConnection(_ needed: Bool) -> Bool { needed && waiting == nil && !isUnreadable && !saysReconnect && takeBackProblem == nil }
+
     /// Said only beside the approval it is about. It is kept through a failed
     /// reading, but not said then.
     var saysReconnect: Bool { reconnect.map { $0.names == kept?.names } ?? false }
@@ -148,6 +156,8 @@ extension AppModel {
 
     /// Needs no Touch ID: it only takes something away.
     func takeBackNamesApproval(_ profileID: ProfileID) async {
+        // Before the answer: the report about the names can come first.
+        namesTakenBack[profileID] = runtimeStates[profileID]?.attemptID
         let answer = await dependencies.namesApproval.takeBack(for: profileID)
         namesEvidenceAtTakeBack[profileID] = answer == .cleaningUp ? connectionDetails[profileID].map(NamesEvidence.init) : nil
         namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = switch answer {
@@ -155,6 +165,7 @@ extension AppModel {
         case .cleaningUp: .cleaningUp
         case .failed, .notSupported: .failed
         }
+        if [.failed, .notSupported].contains(answer) { namesTakenBack[profileID] = nil }
         namesApprovals[profileID]?.reconnect = nil
         await reloadNamesApproval(profileID)
     }
@@ -171,6 +182,7 @@ extension AppModel {
         namesApprovalReads[profileID, default: 0] &+= 1
         namesApprovals[profileID] = nil
         namesEvidenceAtTakeBack[profileID] = nil
+        namesTakenBack[profileID] = nil
     }
 }
 

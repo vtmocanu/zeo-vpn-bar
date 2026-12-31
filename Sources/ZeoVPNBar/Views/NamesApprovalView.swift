@@ -17,7 +17,7 @@ struct NamesApprovalView: View {
             case .sending(let proposal):
                 question(proposal, note: nil)
                 progress("Saving the approval…")
-            case .approved(let proposal): Text(verbatim: NamesApprovalText.approved(proposal))
+            case .approved(let proposal): Text(verbatim: NamesApprovalText.approved(proposal, work: review.namesWork))
             case .nothingWaits: Text(verbatim: NamesApprovalText.nothingWaits)
             case .ended: Text(verbatim: NamesApprovalText.ended).foregroundStyle(StatusColor.warning)
             case .unavailable: Text(verbatim: NamesApprovalText.unavailable).foregroundStyle(StatusColor.bad)
@@ -69,6 +69,7 @@ struct NamesApprovalView: View {
             .font(.title2.bold())
             .accessibilityAddTraits(.isHeader)
         if let note { Text(verbatim: NamesApprovalText.note(note)).foregroundStyle(StatusColor.warning) }
+        if review.hasOtherServer(proposal) { Text(verbatim: NamesApprovalText.otherServer).foregroundStyle(StatusColor.warning) }
         Text(verbatim: NamesApprovalText.meaning)
         // A long list scrolls, so that the buttons stay on a small screen.
         ViewThatFits(in: .vertical) {
@@ -134,7 +135,7 @@ struct NamesApprovalCard: View {
             Text(verbatim: NamesApprovalText.cardTitle)
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            if let waiting = NamesApprovalText.waiting(state) {
+            if let waiting = NamesApprovalText.waiting(state, work: model.namesWork(for: profile.id)) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(verbatim: waiting)
                         .foregroundStyle(state.waiting?.isInUse == true ? Color.primary : StatusColor.warning)
@@ -149,6 +150,9 @@ struct NamesApprovalCard: View {
                 Button(NamesApprovalText.takeBack) { confirmsTakeBack = true }
                     .disabled(isWorking)
                     .accessibilityLabel("Take back the approval")
+            }
+            if state.asksForNewConnection(model.namesNeedNewConnection(for: profile.id)) {
+                Text(verbatim: NamesApprovalText.needsNewConnection).foregroundStyle(StatusColor.warning)
             }
             if state.saysReconnect { Text(verbatim: NamesApprovalText.reconnect).foregroundStyle(StatusColor.warning) }
             if let problem = state.takeBackProblem {
