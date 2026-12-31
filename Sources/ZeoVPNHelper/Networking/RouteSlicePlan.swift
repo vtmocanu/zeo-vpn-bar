@@ -157,7 +157,8 @@ enum RouteSlicePlan {
         /// routes the user kept over the cap. Dropping those would send their
         /// addresses outside the VPN, so a plan with user ranges is refused
         /// when anything is over the cap. The same goes for added routes,
-        /// which could themselves be the ones dropped.
+        /// which could themselves be the ones dropped, also when the gateway
+        /// reported the same range.
         func checked(_ plan: Plan) throws(Refusal) -> Plan {
             guard input.leftOutRoutes.isEmpty && input.addedRoutes.isEmpty || !plan.skipped.contains(where: { $0.reason == .overCap }) else { throw .limitExceeded }
             return plan

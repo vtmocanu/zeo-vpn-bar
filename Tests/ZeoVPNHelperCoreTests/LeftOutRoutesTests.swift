@@ -50,6 +50,23 @@ struct LeftOutRoutesTests {
         #expect(throws: RouteSlicePlan.Refusal.limitExceeded) {
             try net.connect(a, Push(v4: ["198.51.100.0/24", "203.0.113.0/24"], added: ["192.0.2.0/24"]), cap: 2)
         }
+        // Also when the gateway reports the added range itself: the user asked for it, so it is never dropped in silence.
+        #expect(throws: RouteSlicePlan.Refusal.limitExceeded) {
+            try net.connect(a, Push(v4: ["198.51.100.0/24", "203.0.113.0/24"], added: ["203.0.113.0/24"]), cap: 1)
+        }
+        #expect(net.view.tunnelRoutes.isEmpty)
+    }
+
+    @Test("a takeover that would pass the cap is refused: the VPN keeps its routes, and the other one's release completes")
+    func addedTakeoverOverCap() throws {
+        var net = F.Network()
+        try net.connect(a, Push(v4: ["203.0.113.0/24"]))
+        try net.connect(b, Push(v4: ["198.51.100.0/25", "198.51.100.128/25"], added: ["203.0.113.0/24"]))
+        let before = Set(net.installed(b))
+        let release = try RouteReleasePlan.make(net.releaseInput(a), maximumTunnelRoutes: 2)
+        #expect(release.takeovers.map(\.outcome) == [.refused(.plan(.limitExceeded))])
+        #expect(before.count == 2 && Set(release.ownership.tunnelRoutes.map(\.route.prefix)) == before)
+        #expect(release.ownership.tunnelRoutes.allSatisfy { $0.owner == b.id })
     }
 
     @Test("a left-out range is cut from the pushed route, beside the gateway's own excludes and in both families")

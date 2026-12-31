@@ -246,6 +246,8 @@ func isLowercaseLDHLabel(_ label: Substring) -> Bool {
 /// The system address parser and formatter, shared by the literal types.
 enum AddressText {
     static func parse(_ text: String, family: Int32) -> [UInt8]? {
+        // The parser would stop at a NUL and ignore what follows.
+        guard !text.utf8.contains(0) else { return nil }
         var storage = [UInt8](repeating: 0, count: family == AF_INET ? 4 : 16)
         let parsed = text.withCString { source in
             storage.withUnsafeMutableBytes { inet_pton(family, source, $0.baseAddress) }
