@@ -42,11 +42,14 @@ struct OpenVPNSignInTests {
         try await h.saveCredential(UIFixtures.loginSentinel, profileID: profile.id, slot: Self.login)
         h.engine.answerSignIn(nil)
         await h.model.reloadCredentialSlots()
-        // Only what is saved: nothing is asked for now.
-        #expect(h.model.credentialSlots[profile.id]?.map(\.id) == [Self.login])
-        #expect(h.model.slotDisplay(profile.id, Self.login).offersForget)
-        await h.model.forget(profile.id, Self.login)
+        // Only what is saved: nothing is asked for now. What it was saved for
+        // cannot be compared, so the text does not say that it changed.
         #expect(h.model.credentialSlots[profile.id] == [])
+        #expect(h.model.unaskedSlots[profile.id]?.map(\.id) == [Self.login])
+        let display = h.model.slotDisplay(profile.id, Self.login)
+        #expect(display == .savedAndNotAskedFor && display.offersForget && display.forgetTitle == "Forget")
+        await h.model.forget(profile.id, Self.login)
+        #expect(h.model.unaskedSlots[profile.id] == [])
     }
 
     /// The new file asks for nothing, but this attempt still does.
@@ -73,6 +76,11 @@ struct OpenVPNSignInTests {
         #expect(h.model.replaceableSlots(profile.id) == [Self.login])
         h.model.runtimeStates[profile.id] = .failed(.keyPassphrase)
         #expect(h.model.replaceableSlots(profile.id) == [FakeEngineAdapter.privateKeyPassphrase])
+        // The next attempt would not ask for it.
+        h.engine.answerSignIn(EngineSignIn(slots: [], binding: CredentialBinding(profile: profile)))
+        await h.model.reloadCredentialSlots()
+        #expect(h.model.unaskedSlots[profile.id]?.count == 2)
+        #expect(h.model.replaceableSlots(profile.id).isEmpty)
     }
 
     /// Edit does not help there.
