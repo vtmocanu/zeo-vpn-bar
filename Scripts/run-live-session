@@ -2353,15 +2353,10 @@ class Runner:
         self.artifacts = Artifacts(self.args.sha, self.args.app_run, lane_bin, repo=self.repo)
         dns = getattr(self.args, "dns_fixture", False)
         env = dict(os.environ, ZEOVPN_LIVE_SHA=self.args.sha, ZEOVPN_LIVE_RUN=self.args.app_run)
-        if dns:
-            # The verifier then refuses unless the run's sealed build mode is
-            # route-slice; the helper is the app's embedded one.
-            env["ZEOVPN_ROUTE_SLICE"] = "1"
         verify = host.run("verify live app", [str(self.repo / "Scripts/build-live-app.sh"), "--verify"], 1800, env=env)
         if not verify.ok:
             raise Stop(EXIT_STOP, f"the live app for {self.args.sha} run {self.args.app_run} failed verification"
-                                  + (" as a route-slice build (build it with ZEOVPN_ROUTE_SLICE=1 task app:build-live)"
-                                     if dns else " (build it with task app:build-live)"))
+                                  " (build it with task app:build-live)")
         sign = host.run("codesign live app", ["/usr/bin/codesign", "--verify", "--deep", "--strict",
                                               str(self.artifacts.app)], 300)
         if not sign.ok:
@@ -3905,7 +3900,7 @@ def parse_arguments(argv, environ, terminal=None):
     parser.add_argument("--real-gateways", action="store_true")
     parser.add_argument("--dns-fixture", action="store_true",
                         help="the scoped-DNS fixture case: the broker runs the fixture and publishes its resolvers "
-                             "(needs --phases all and a route-slice live app)")
+                             "(needs --phases all)")
     parser.add_argument("--dns-supervised", action="store_true",
                         help="with --dns-fixture: check two at once waits for you to answer fixture profile B's "
                              "challenge in the app (needs a terminal)")

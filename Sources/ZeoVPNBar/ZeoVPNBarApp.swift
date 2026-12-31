@@ -1,15 +1,12 @@
 import AppControl
 import AppKit
-import PrivilegedIPC
 import SwiftUI
 
 public struct ZeoVPNBarApplication: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     /// Performs no I/O: the model loads its stores once the app has launched.
-    public init() {
-        RouteSliceBuild.retain()
-    }
+    public init() {}
 
     public var body: some Scene {
         MenuBarExtra {

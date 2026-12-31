@@ -245,7 +245,7 @@ tasks:
       - Scripts/renew-app-profile.sh {{if eq (.UPDATE | default "0") "1"}}--update{{end}}
 
   app:build-live:
-    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_ROUTE_SLICE=1 for a route-slice run)
+    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only)
     cmds:
       - Scripts/build-live-app.sh
 

@@ -2,8 +2,6 @@
 set -euo pipefail
 
 adhoc_marker='ZEOVPN-ADHOC-RUNNER-VERIFIER-v1'
-# Only a route-slice signed live run may carry this; see verify-signed-artifacts.sh.
-route_slice_marker='ZEOVPN-ROUTE-SLICE-BUILD-v1'
 
 fail() {
     printf 'bundle verification failed: %s\n' "$1" >&2
@@ -39,15 +37,6 @@ if [[ "${1:-}" == '--release-package' ]]; then
     exit 0
 fi
 
-# `--route-slice` (first): a PRD #4 route-slice bundle, which must carry the
-# route-slice marker in every app and helper slice. Only the signed live
-# verifier passes it, for a run recorded in route-slice mode; every other
-# caller gets the default, which refuses the marker.
-route_slice=NO
-if [[ "${1:-}" == '--route-slice' ]]; then
-    route_slice=YES
-    shift
-fi
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/app-integration-provisioning.sh"
 signature_mode='unsigned'
 expected_team_id=''
@@ -419,12 +408,5 @@ else
 fi
 require_slice_strings "$app_executable" InMemoryCredentialBackend "${app_controls[@]}"
 require_slice_strings "$helper" InMemoryCredentialBackend "${helper_controls[@]}"
-if [[ "$route_slice" == YES ]]; then
-    require_slice_strings "$app_executable" InMemoryCredentialBackend "$route_slice_marker"
-    require_slice_strings "$helper" InMemoryCredentialBackend "$route_slice_marker"
-else
-    require_slice_strings "$app_executable" "$route_slice_marker" SystemKeychainBackend
-    require_slice_strings "$helper" "$route_slice_marker" LeaseCoordinator
-fi
 
-printf '%s\n' "Bundle verification passed (route slice: $route_slice)."
+printf '%s\n' "Bundle verification passed."

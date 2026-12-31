@@ -4068,7 +4068,6 @@ class DNSFixtureTests(CheckTests):
         fixture = self.fixture(phases="all")
         self.assertEqual(fixture.execute(), runner.EXIT_PASS, fixture.output)
         self.assertNotIn("fixtureDNS", json.loads((fixture.run_dir / "manifest.json").read_text()))
-        self.assertNotIn("ZEOVPN_ROUTE_SLICE", fixture.host.run_envs["verify live app"])
 
     def test_a_passing_dns_session(self):
         fixture, code, items = self.run_dns()
@@ -4080,7 +4079,6 @@ class DNSFixtureTests(CheckTests):
         shown = fixture.output.index("DNS fixture case")
         self.assertLess(shown, fixture.output.index("sudo will ask for your password"))
         self.assertIn(ID_A, fixture.output[shown:])
-        self.assertEqual(fixture.host.run_envs["verify live app"]["ZEOVPN_ROUTE_SLICE"], "1")
         steps = self.steps(fixture)
         at = steps.index("baseline-app") + 1
         self.assertEqual(steps[at:at + 5], runner.DNS_FIXTURE_STEPS)
@@ -4120,11 +4118,11 @@ class DNSFixtureTests(CheckTests):
         self.assertIn("cannot be bound", fixture.output)
         self.assertEqual(fixture.host.launched, [])
 
-    def test_a_live_app_that_is_not_a_route_slice_build_stops(self):
+    def test_a_live_app_that_fails_verification_stops(self):
         fixture = self.fixture(phases="all", dns=True)
         fixture.host.tools["verify live app"] = (1, b"")
         self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
-        self.assertIn("as a route-slice build", fixture.output)
+        self.assertIn("failed verification (build it with task app:build-live)", fixture.output)
         self.assertEqual(fixture.host.launched, [])
 
     def test_pins_that_differ_from_the_broker_fixture_abort_before_activation(self):
