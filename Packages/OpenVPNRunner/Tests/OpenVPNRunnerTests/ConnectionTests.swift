@@ -240,6 +240,8 @@ final class ConnectionTests {
         defer { client.finish() }
         let report = try #require(client.waitForConnection()?.0)
         #expect(report.wantsAllTraffic == wantsAllTraffic)
+        #expect(report.metadata.ipv4?.address.family == .ipv4)
+        #expect(report.metadata.ipv6?.address.rawValue == (pushed.contains { $0.hasPrefix("ifconfig-ipv6") } ? "2001:db8:ffff::2" : nil))
         #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
         #expect(report.unreadableRoutes == 0)
     }
