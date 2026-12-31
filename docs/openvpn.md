@@ -175,7 +175,7 @@ This follows from the code and has not been tried with an installed app. The gen
 ## What is not proven
 
 - No real OpenVPN server has been tried, and the app itself has never connected with OpenVPN.
-- An earlier version of Zeo's OpenVPN program passed its own 55 tests in the project's full check on 31 December 2026, many of them with a test server on the same Mac: connecting with a certificate, refusing a wrong server, and old encryption.
-- This page describes a newer version. Its source was reviewed, but no complete run of its tests has passed yet. That includes the parts that the earlier version did not have: the password, codes, a question after the password, several servers, reconnects, the renewal of keys and the VPN's names.
+- The tests of Zeo's OpenVPN program, 110 of them, passed on 1 January 2027. Many use a test server on the same Mac. They cover the certificate, a wrong server, old encryption, the password, codes, a question after the password, reconnects and the renewal of keys. What was changed after that run has not been tested yet.
+- The app's part of the VPN's names passed with stand-ins for the server and for macOS, not with a real one.
 - The messages on this page were compared with the source of the app, not seen on a screen.
 - Not tried either: sleep, a change of network, a long session, another VPN beside it, the clean-up after a crash, and going back to an older version.

@@ -195,6 +195,13 @@ The warning is one sentence at import and one line on the profile's page: "This 
 
 One live test with the user's own connection, called "Profile C", comes last. Nothing from it enters the repository, an issue or a log.
 
+### What the tests do not show
+
+- No sanitizer run covers the prebuilt OpenVPN library.
+- Over TCP the server may notice the end of a connection late.
+- That the library changes nothing inside before it says RECONNECTING. The tests with the server see its events: after a restart of the server the next one is RECONNECTING. The rest is by reading the source.
+- One gap in the check that a start reaches the helper that was asked before: the helper can end after the comparison and before the system tells the app. A start could then reach another helper. The VPNs of the old one have ended at that moment anyway.
+
 ## Milestones
 
 Every milestone is safe to merge alone, with the switch off.
