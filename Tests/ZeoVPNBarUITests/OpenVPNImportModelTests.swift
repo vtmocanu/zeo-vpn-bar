@@ -38,7 +38,7 @@ struct OpenVPNImportModelTests {
         let model = OpenVPNImportModel(app: harness.model)
         await model.open(try write(Self.text("<tls-crypt>", Self.staticKey + "</tls-crypt>"), in: harness))
         #expect(review(model)?.servers == ["vpn.example.com, port 1194, UDP"])
-        #expect(review(model)?.signIn == ["User name and password"])
+        #expect(review(model)?.signIn == ["Username and password"])
         #expect(model.name == "Work VPN")
         // Nothing is stored before the user saves.
         #expect(harness.model.profiles.isEmpty)
@@ -132,6 +132,7 @@ struct OpenVPNImportModelTests {
         await again.open(try write(Self.text("remote b.example.com 443 tcp"), "Other.ovpn", in: harness))
         await again.save()
         #expect(again.stage == .saved(id))
+        #expect(again.title == "New file for Work VPN")
         // There was no key, so nothing is said about one.
         #expect(again.endNote == OpenVPNImportModel.savedNote)
         #expect(harness.model.profiles.map(\.displayName) == ["Work VPN"])
@@ -171,8 +172,34 @@ struct OpenVPNImportModelTests {
             "route 192.0.2.0 255.255.255.0", "route 203.0.113.0 255.255.255.0 net_gateway",
             "dhcp-option DOMAIN example.com", "dhcp-option DNS 192.0.2.53"), in: harness))
         #expect(review(model)?.throughVPN == [
-            "Network 192.0.2.0/24", "Not network 203.0.113.0/24", "Names under example.com", "DNS server 192.0.2.53",
+            "Network 192.0.2.0/24", "Except network 203.0.113.0/24", "Names under example.com",
         ])
+        #expect(review(model)?.dnsServers == ["192.0.2.53"])
+    }
+
+    @Test("quitting asks while chosen files would be lost, and not after the end")
+    func unsaved() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        #expect(!model.hasUnsavedChanges)
+        await model.open(try write(Self.text("tls-crypt shared.key"), in: harness))
+        #expect(model.hasUnsavedChanges)
+        guard case .parts(let parts) = model.stage, let part = parts.first else { Issue.record("no parts"); return }
+        await model.add(try write(Self.staticKey, "shared.key", in: harness), for: part)
+        #expect(model.hasUnsavedChanges && !model.endedWithoutProfile)
+        await model.save()
+        #expect(!model.hasUnsavedChanges && !model.endedWithoutProfile)
+        let refused = OpenVPNImportModel(app: harness.model)
+        await refused.open(try write(Self.text("up /bin/example"), in: harness))
+        #expect(!refused.hasUnsavedChanges && refused.endedWithoutProfile)
+    }
+
+    @Test("long texts of the file are cut")
+    func longTexts() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text("static-challenge \"\(String(repeating: "a", count: 200))\" 1"), in: harness))
+        #expect(review(model)?.signIn.last == "A code: " + String(repeating: "a", count: 160))
     }
 
     @Test("without the engine nothing offers an import")

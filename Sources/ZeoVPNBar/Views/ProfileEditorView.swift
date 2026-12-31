@@ -318,9 +318,9 @@ struct OpenVPNServersNote: View {
     var body: some View {
         EditorGroup(title: "Servers") {
             ForEach(editor.draft.endpoints.indices, id: \.self) { index in
-                Text(verbatim: editor.draft.endpoints[index].host)
+                Text(verbatim: "\(editor.draft.endpoints[index].host), port \(editor.draft.endpoints[index].port)")
             }
-            EditorNote("They come from the imported file. To change them, import a new file on the profile's page.")
+            EditorNote("They come from the imported file. To change them, use Import New File on the profile's page.")
         }
     }
 }

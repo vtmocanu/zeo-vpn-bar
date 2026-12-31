@@ -12,6 +12,7 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
     let certificateWarns: Bool
     /// Before the user saves: this is what they accept with it.
     let warnings: [String]
+    let dnsServers: [String]
     /// Networks and names that the file sends through the VPN. The server can
     /// name more when it is connected.
     let throughVPN: [String]
@@ -21,8 +22,8 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
     init(_ settings: OpenVPNSettings, certificate details: ClientIdentityDetails?, needsPassphrase: Bool, now: Date, calendar: Calendar) {
         servers = Self.servers(settings)
         var signIn: [String] = []
-        if settings.asksForPassword { signIn.append("User name and password") }
-        if let challenge = settings.challenge { signIn.append("A code: " + DisplayText.sanitize(challenge.question)) }
+        if settings.asksForPassword { signIn.append("Username and password") }
+        if let challenge = settings.challenge { signIn.append("A code: " + Self.fromFile(challenge.question)) }
         if settings.clientCertificate != nil {
             signIn.append(needsPassphrase ? "Client certificate, with a passphrase for its key" : "Client certificate")
         }
@@ -32,15 +33,15 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
             (certificate, certificateWarns) = (nil, false)
         } else {
             let expiry = ClientIdentityExpiry(details, now: now, calendar: calendar)
-            let name = details?.name.map(DisplayText.sanitize) ?? "Client certificate"
+            let name = details?.name.map(Self.fromFile) ?? "Client certificate"
             certificate = name + ". " + (expiry.text(in: calendar.timeZone) ?? CertificateCardDisplay.noExpiry) + "."
             certificateWarns = expiry.warns
         }
 
         throughVPN = settings.routes.map { "Network " + $0.rawValue }
-            + settings.excludedRoutes.map { "Not network " + $0.rawValue }
+            + settings.excludedRoutes.map { "Except network " + $0.rawValue }
             + settings.dnsDomains.map { "Names under " + $0.rawValue }
-            + settings.dnsServers.map { "DNS server " + $0.rawValue }
+        dnsServers = settings.dnsServers.map(\.rawValue)
 
         var warnings = Self.oldSettings(settings).map { [$0] } ?? []
         if settings.notes.contains(.serverMarkDemanded) {
@@ -57,13 +58,16 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
                 notApplied.append("All traffic through the VPN. Zeo sends only the VPN's own networks through it.")
             case .notApplied(let option): notApplied.append(option)
             case .unknownLeftOut(let line): notApplied.append("Line \(line): an optional setting that Zeo does not know")
-            case .passwordFileIgnored: notApplied.append("The user name and password in the file. Zeo asks for them.")
+            case .passwordFileIgnored: notApplied.append("The username and password in the file. Zeo asks for them.")
             case .serverMarkDemanded: break
             }
         }
         self.notApplied = notApplied.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
         self.notNeeded = notNeeded
     }
+
+    /// Text that the file or a certificate chose, safe to show and not too long.
+    static func fromFile(_ text: String) -> String { GatewayDisplayText(text, maximumCharacters: 160).value }
 
     static func servers(_ settings: OpenVPNSettings) -> [String] {
         settings.servers.map { "\($0.endpoint.host), port \($0.endpoint.port), \($0.transport == .udp ? "UDP" : "TCP")" }
@@ -124,7 +128,7 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
         case .missing: "missing in the file."
         case .authorityAndFingerprint: "the file has a fingerprint and another check of the server. Zeo can use only one of them."
         case .serversTwice: "servers are listed inside and outside of connection blocks."
-        case .noSignIn: "the file has neither a client certificate nor a sign-in with a user name."
+        case .noSignIn: "the file has neither a client certificate nor a sign-in with a username."
         case .invalidCertificate: "the certificate is damaged."
         case .invalidKey: "the key is damaged or of a kind that Zeo does not know."
         case .keyDoesNotMatch: "the key does not belong to the certificate."

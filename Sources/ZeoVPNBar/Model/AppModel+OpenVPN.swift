@@ -50,15 +50,15 @@ struct OpenVPNProfileDisplay: Equatable, Sendable {
         case .complete(let found): (record, problem, offersImportedServers) = (found, nil, false)
         case .serversDiffer(let found):
             record = found
-            problem = "The servers of this profile are not the ones of the imported file. Use the imported servers, or import the file again."
+            problem = "The servers of this profile are not the ones of the imported file. Use the imported servers, or import a new file."
             offersImportedServers = true
         case .incomplete(let reason):
             record = nil
             problem = switch reason {
-            case .settingsMissing: "The settings of this profile are missing. Import the file again."
-            case .settingsUnreadable: "The settings of this profile are damaged. Import the file again."
-            case .newerVersion: "A newer Zeo saved this profile. Update Zeo, or import the file again."
-            case .keyMissing: "The key of this profile is not in the Keychain, or it belongs to other settings. Import the file again."
+            case .settingsMissing: "The settings of this profile are missing. Import a new file."
+            case .settingsUnreadable: "The settings of this profile are damaged. Import a new file."
+            case .newerVersion: "A newer Zeo saved this profile. Update Zeo, or import a new file."
+            case .keyMissing: "The key of this profile is not in the Keychain, or it belongs to other settings. Import a new file."
             }
             offersImportedServers = false
         }

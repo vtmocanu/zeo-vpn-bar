@@ -11,12 +11,13 @@ struct OpenVPNImportView: View {
     let saved: (ProfileID) -> Void
     @State private var picking: OpenVPNFile.MissingPart?
     @Environment(\.dismiss) private var dismiss
+    @Environment(QuitSheet.self) private var quitSheet: QuitSheet?
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text(model.replacing == nil ? "New VPN from an OpenVPN file" : "Import the file again")
+                    Text(verbatim: model.title)
                         .font(.title2.bold())
                         .accessibilityAddTraits(.isHeader)
                     content
@@ -32,6 +33,9 @@ struct OpenVPNImportView: View {
         .frame(minWidth: 520, idealWidth: 580, minHeight: 380, idealHeight: 520)
         .interactiveDismissDisabled(model.isSaving)
         .onDisappear { model.discard() }
+        .onChange(of: model.hasUnsavedChanges, initial: true) { _, unsaved in quitSheet?.hasUnsavedChanges = unsaved }
+        // Return closes too; a button takes one shortcut.
+        .onExitCommand(perform: model.endedWithoutProfile ? { dismiss() } : nil)
         .openVPNFileDialog(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }), types: [.item]) { [picking] url in
             if let picking { Task { await model.add(url, for: picking) } }
         }
@@ -48,7 +52,7 @@ struct OpenVPNImportView: View {
             if hasMore { EditorNote("There is more. These are the first ones.") }
         case .review(let display): review(display)
         case .saved: Text(verbatim: model.endNote).fixedSize(horizontal: false, vertical: true)
-        case .failed(let text): Text(verbatim: text).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        case .failed(let text): Text(verbatim: text).foregroundStyle(StatusColor.bad).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -60,7 +64,7 @@ struct OpenVPNImportView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: OpenVPNImportDisplay.partName(part.option)).fontWeight(.semibold)
-                        EditorNote(DisplayText.sanitize(part.fileName))
+                        EditorNote(OpenVPNImportDisplay.fromFile(part.fileName))
                     }
                     Spacer()
                     Button("Choose…") { choose(part) }
@@ -69,7 +73,7 @@ struct OpenVPNImportView: View {
                 .padding(12)
                 .editorCard()
             }
-            if let message = model.partMessage { Text(verbatim: message).foregroundStyle(.red) }
+            if let message = model.partMessage { Text(verbatim: message).foregroundStyle(StatusColor.bad) }
         }
     }
 
@@ -93,6 +97,7 @@ struct OpenVPNImportView: View {
                 }
             }
             if !display.throughVPN.isEmpty { OpenVPNList(title: "Through this VPN", lines: display.throughVPN) }
+            if !display.dnsServers.isEmpty { OpenVPNList(title: "DNS servers", lines: display.dnsServers) }
             if !display.notApplied.isEmpty { OpenVPNList(title: "Not applied", lines: display.notApplied) }
             if !display.notNeeded.isEmpty {
                 EditorGroup(title: "Not needed") { EditorNote(display.notNeeded.joined(separator: ", ")) }
@@ -110,10 +115,11 @@ struct OpenVPNImportView: View {
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-            case .review:
+            case .review(let display):
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.isSaving)
+                // Saving accepts the warnings, so it then takes a click.
                 Button("Save") { Task { await model.save() } }
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(display.warnings.isEmpty ? .defaultAction : nil)
                     .disabled(!model.canSave)
             case .reading, .parts: Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
             case .refused, .failed: Button("Close") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -166,9 +172,9 @@ struct OpenVPNProfileSection: View {
                 if let old = display.oldSettings { CertificateWarningView(warning: old) }
                 HStack {
                     if display.offersImportedServers {
-                        Button("Use the imported servers") { Task { await model.useImportedServers(profileID) } }
+                        Button("Use Imported Servers") { Task { await model.useImportedServers(profileID) } }
                     }
-                    Button("Import the file again…", action: importAgain)
+                    Button("Import New File…", action: importAgain)
                 }
                 .disabled(model.profileEditingBlock != nil)
             }

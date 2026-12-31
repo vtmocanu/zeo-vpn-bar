@@ -43,6 +43,27 @@ final class OpenVPNImportModel: Identifiable {
         self.replacing = replacing
     }
 
+    var title: String {
+        guard let replacing else { return "New VPN from an OpenVPN file" }
+        let name = app.profiles.first { $0.id == replacing }.map { DisplayText.sanitize($0.displayName) }
+        return "New file for " + (name ?? "this VPN")
+    }
+
+    /// Quitting now would lose the files that were chosen.
+    var hasUnsavedChanges: Bool {
+        switch stage {
+        case .parts, .review: true
+        case .reading, .refused, .saved, .failed: false
+        }
+    }
+
+    var endedWithoutProfile: Bool {
+        switch stage {
+        case .refused, .failed: true
+        case .reading, .parts, .review, .saved: false
+        }
+    }
+
     var canSave: Bool {
         guard case .review = stage, !isSaving else { return false }
         return replacing != nil || (try? VPNProfile(
