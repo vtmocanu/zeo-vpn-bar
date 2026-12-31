@@ -340,8 +340,7 @@ struct TunnelCheckTests {
     /// Asks macOS itself and sends nothing. The places in the header are written
     /// by hand, and this notices a wrong one.
     @Test("macOS names the loopback interface for the loopback address")
-    func loopback() async throws {
-        let loopback = String(cString: inet_ntoa(in_addr(s_addr: INADDR_LOOPBACK.bigEndian)))
+    func routeOfThisMac() async throws {
         #expect(await RouteQuestion.ask(try address(loopback)) == .interface(if_nametoindex("lo0")))
     }
 
