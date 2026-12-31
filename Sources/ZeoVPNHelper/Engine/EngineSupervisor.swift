@@ -356,7 +356,11 @@ final class EngineSupervisor: @unchecked Sendable {
         // Also when it is not certain to last: it may count now.
         for engine in lock.withLock({ engines.values.filter { $0.profileID == profileID && $0.connection.uid == uid } }) {
             engine.reopenDNSProposal()
-            dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control.approvalChanged()
+            let control = dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control
+            switch taken {
+            case .takenBack: control?.takeBack()
+            case .absent, .notSaved: control?.approvalChanged()
+            }
         }
         guard taken != .notSaved else { return .success(.notSaved) }
         // Asked after the decision is on disk. A connect that read the old
@@ -1802,8 +1806,9 @@ final class EngineSupervisor: @unchecked Sendable {
                           deadline: ContinuousClock.Instant, ledger: any EngineLeaseLedger) {
         let leaseID = engine.leaseID, attemptID = engine.attemptID
         guard let connection = engine.connection(for: start) else { return engine.interrupt(start) }
-        // An earlier yes, taken back meanwhile, had its names in place already.
-        if let driver = dnsDriver(leaseID: leaseID, attemptID: attemptID) { return engine.namesReport(Self.dnsState(driver.label)) }
+        // An earlier yes, taken back meanwhile, had added its names already.
+        // They go, and these come with the next connection.
+        guard dnsDriver(leaseID: leaseID, attemptID: attemptID) == nil else { return engine.end(start, .held(nil)) }
         guard ledger.journaledAttempt(leaseID: leaseID) == attemptID, provenRoutes(of: engine, table: &table) != nil,
               let lease = table.lease(leaseID), let owned = table.splitRoutes(leaseID: leaseID, attemptID: attemptID),
               let interface = engine.currentInterface, let metadata = engine.currentMetadata, let current = engine.networkFacts.report,
@@ -1820,15 +1825,18 @@ final class EngineSupervisor: @unchecked Sendable {
         case .started(let driver, let routes):
             table.addDNSServerRoutes(routes, leaseID: leaseID, attemptID: attemptID)
             engine.recordDNSServerRoutes(routes)
-            driver.onLabel = { [weak engine] in engine?.namesReport(Self.dnsState($0)) }
+            driver.onLabel = { [weak engine] in engine?.namesReport(Self.dnsState($0), of: start) }
             // The driver is registered. A reconnect counts first and looks for
             // the driver then, so one of the two always tells it.
             if engine.hasReconnected(since: connection) { driver.control.reconnectStarted() }
             if let failure = leftOutFailure(engine, metadata: metadata, tunnelIndex: lease.tunnelIndex), engine.claimEnd(unproven: failure) {
                 engine.killChild(processes)
             }
+            // The same with a take-back: it ends the start before it looks for
+            // the driver. A new yes to the same names does not save these.
+            if !engine.isCurrent(start) { driver.control.takeBack() }
             // One that failed already may never take a step.
-            engine.namesReport(Self.dnsState(driver.label))
+            engine.namesReport(Self.dnsState(driver.label), of: start)
             if engine.startPermitClosed {
                 // Never started: teardown claims the driver's lifecycle.
                 driver.control.requestStop()
@@ -2104,7 +2112,7 @@ final class EngineSupervisor: @unchecked Sendable {
 
     /// The same for an attempt that is up, from what the leases own now.
     /// Every protection counts against its own cap too: never too much room.
-    private static func dnsRouteCapacity(of leaseID: LeaseID, in view: RouteSlicePlan.OwnershipView, journaled: Int) -> Int {
+    static func dnsRouteCapacity(of leaseID: LeaseID, in view: RouteSlicePlan.OwnershipView, journaled: Int) -> Int {
         let protections = max(view.protections.count, journaled)
         let lease = view.tunnelRoutes.count { $0.owner == leaseID } + protections
         return max(0, min(RouteSlicePlan.maximumTunnelRoutes - lease,

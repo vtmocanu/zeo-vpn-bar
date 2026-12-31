@@ -359,10 +359,14 @@ final class SupervisedEngine: @unchecked Sendable {
         lock.withLock { if namesStart == start { endStart(end) } }
     }
 
-    /// What the driver of the names says. The first word on how they stand
-    /// ends the start.
-    func namesReport(_ state: EngineNetworkReport.DNSState?) {
+    /// Whether `start` was not taken back or ended otherwise.
+    func isCurrent(_ start: NamesStart) -> Bool { lock.withLock { namesStart == start } }
+
+    /// What the driver that `start` registered says. The first word on how the
+    /// names stand ends the start, and never another one.
+    func namesReport(_ state: EngineNetworkReport.DNSState?, of start: NamesStart) {
         lock.withLock {
+            guard namesStart == start else { return }
             switch state {
             case nil, .publicationHeld?, .notApplied?: break
             case .configured?: endStart(.configured, hasDriver: true)

@@ -724,7 +724,7 @@ private final class DNSFixture: @unchecked Sendable {
     let fixture: EngineFixture
 
     init(alsoRendered: [String] = [], body: ((String) -> String)? = nil, reapTimeout: Duration? = nil, withholdKill: Bool = false,
-         routeCheckInterval: Duration? = nil) throws {
+         routeCheckInterval: Duration? = nil, networkApplyTimeout: Duration? = nil) throws {
         directory = TestFolders.run.appendingPathComponent("zeo-dns-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let added = alsoRendered.enumerated().map { index, name in
@@ -790,6 +790,7 @@ private final class DNSFixture: @unchecked Sendable {
                 return ResolverRenderingReader(executable: script, now: { .now }, signal: { _, _ in 0 }, reapGrace: .milliseconds(50))
             }
             if let reapTimeout { environment.reapTimeout = reapTimeout }
+            if let networkApplyTimeout { environment.networkApplyTimeout = networkApplyTimeout }
         })
         try fixture.harness.routes.add(defaultRoute)
         // Lookups select the longest prefix over the routes and the guards,
@@ -2448,9 +2449,11 @@ struct RouteSliceNamesWhileConnectedTests {
         return { [weak fixture] in
             runner.push(.reconnecting)
             for _ in 0..<2_000 {
-                guard let fixture, sliceStatus(fixture, lease)?.engineState != .reconnecting else { return }
+                guard let fixture else { return }
+                if sliceStatus(fixture, lease)?.engineState == .reconnecting { return }
                 usleep(1_000)
             }
+            Issue.record("the engine never saw the reconnect")
         }
     }
 
@@ -2583,6 +2586,78 @@ struct RouteSliceNamesWhileConnectedTests {
         #expect(approve(rig, lease, again) == (added ? .nextConnection : .starting))
         guard !added else { return }
         #expect(await eventually { rig.status(lease)?.network?.dnsLastStart == .init(digest: again, end: .configured) } && adds(rig) == 1)
+    }
+
+    @Test("taken back and approved again at once, during the start: what the first yes added goes, and it never ends the second", arguments: [false, true])
+    func approvedAgain(added: Bool) async throws {
+        let rig = try DNSFixture()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        let digest = try waiting(rig, lease), fixture = rig.fixture, second = Locked<DNSProposalDigest?>(nil), answer = Locked<DNSApproveResult?>(nil)
+        let again: @Sendable () -> Void = { [weak fixture] in
+            guard let fixture else { return }
+            _ = fixture.supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection)
+            guard let next = sliceStatus(fixture, lease)?.network?.dnsProposal else { return }
+            second.set(next)
+            let result = lease.capabilityBytes.withUnsafeBytes {
+                fixture.supervisor.approveDNS(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), digest: next, capability: $0, connection: fixtureConnection)
+            }
+            if case .success(let value) = result { answer.set(value) }
+        }
+        if added { afterTheAdd(rig, again) } else { beforeTheFirstWrite(rig, again) }
+        #expect(approve(rig, lease, digest) == .starting)
+        #expect(await eventually { answer.value == .starting })
+        let next = try #require(second.value)
+        #expect(next != digest)
+        let end: EngineNetworkReport.DNSLastStart.End = added ? .held(nil) : .configured
+        #expect(await eventually { rig.status(lease)?.network?.dnsLastStart == .init(digest: next, end: end) })
+        if added {
+            #expect(await eventually { rig.store.keys.isEmpty && rig.table.rows.isEmpty })
+            #expect(rig.status(lease)?.network?.dnsLastStart?.end == .held(nil))
+        } else {
+            #expect(rig.store.keys.count == 1 && rig.serverHostAdds == 2)
+        }
+        #expect(adds(rig) == 1 && rig.status(lease)?.engineState == .up)
+    }
+
+    @Test("a start that stays inside past the teardown's limit keeps the clean-up pending, also for a retry; the retry after it cleans up")
+    func startOutlastsTeardown() async throws {
+        let rig = try DNSFixture(reapTimeout: .milliseconds(300), networkApplyTimeout: .seconds(1))
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        let digest = try waiting(rig, lease), inside = Locked(false), leave = DispatchSemaphore(value: 0)
+        afterTheAdd(rig) { inside.set(true); leave.wait() }
+        #expect(approve(rig, lease, digest) == .starting)
+        #expect(await eventually { inside.value })
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { rig.status(lease)?.engineState == .exited })
+        func remove() { _ = send(rig.fixture.coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes)) }
+        for _ in 0..<2 {
+            #expect(try rig.fixture.journalEngine(lease)?.network?.resolvers?.count == 1)
+            #expect(rig.store.keys.count == 1 && rig.table.rows.count == 1)
+            remove()
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        leave.signal()
+        #expect(await eventually {
+            remove()
+            return (try? rig.fixture.journalEngine(lease)) == .some(nil)
+        })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && adds(rig) == 1)
+    }
+
+    @Test("the room for server routes counts what the leases own now, up to each limit")
+    func room() throws {
+        func view(own: Int, others: Int) throws -> RouteSlicePlan.OwnershipView {
+            let mine = try #require(LeaseID(rawValue: "00000000-0000-4000-8000-0000000000a1")), other = try #require(LeaseID(rawValue: "00000000-0000-4000-8000-0000000000b1"))
+            var view = RouteSlicePlan.OwnershipView.empty
+            view.tunnelRoutes = (0..<own).map { _ in .init(owner: mine, route: otherNet) } + (0..<others).map { _ in .init(owner: other, route: gatewayNet) }
+            return view
+        }
+        let mine = try #require(LeaseID(rawValue: "00000000-0000-4000-8000-0000000000a1"))
+        func capacity(own: Int, others: Int = 0, journaled: Int = 0) throws -> Int {
+            EngineSupervisor.dnsRouteCapacity(of: mine, in: try view(own: own, others: others), journaled: journaled)
+        }
+        #expect(try capacity(own: 511) == 1 && capacity(own: 512) == 0 && capacity(own: 510, journaled: 1) == 1 && capacity(own: 512, journaled: 9) == 0)
+        #expect(try capacity(own: 1, others: 2_046) == 1 && capacity(own: 1, others: 2_047) == 0 && capacity(own: 1, others: 2_045, journaled: 1) == 1)
     }
 
     enum Step: CaseIterable { case route, guardWrite, resolver }
