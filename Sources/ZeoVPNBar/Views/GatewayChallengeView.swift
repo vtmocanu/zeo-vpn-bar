@@ -28,11 +28,11 @@ struct GatewayChallengeView: View {
                 .font(.headline)
             if let text = form.message { gatewayText(text) }
             if let text = form.banner { gatewayText(text) }
-            if let text = form.error { gatewayText(text).foregroundStyle(.red) }
+            if let text = form.error { gatewayText(text).foregroundStyle(StatusColor.bad) }
             ForEach(form.fields, id: \.name) { field in
                 fieldEntry(field)
             }
-            if let message { Text(verbatim: message).foregroundStyle(.red) }
+            if let message { Text(verbatim: message).foregroundStyle(StatusColor.bad) }
             HStack {
                 Button("Submit", action: submit)
                     .disabled(submitting)

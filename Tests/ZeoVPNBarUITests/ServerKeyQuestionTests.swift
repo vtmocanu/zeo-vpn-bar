@@ -34,10 +34,11 @@ struct ServerKeyQuestionTests {
     }
 
     nonisolated private static func report(
-        _ endpoint: VPNEndpoint, _ opinion: ServerKeyReport.SystemOpinion, subject: String? = "vpn.example.com"
+        _ endpoint: VPNEndpoint, _ opinion: ServerKeyReport.SystemOpinion, subject: String? = "vpn.example.com",
+        issuer: String = "Example Issuing CA"
     ) -> ServerKeyReport {
         ServerKeyReport(endpoint: endpoint, pin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A=")!,
-                        subject: subject, issuer: "Example Issuing CA", notBefore: Date(timeIntervalSince1970: 1_790_000_000),
+                        subject: subject, issuer: issuer, notBefore: Date(timeIntervalSince1970: 1_790_000_000),
                         notAfter: Date(timeIntervalSince1970: 1_820_000_000), opinion: opinion)
     }
 
@@ -272,6 +273,20 @@ struct ServerKeyQuestionTests {
                                                 .runnerUntrusted, .runnerFailed, .busy]
         #expect(Set(failures.map { UIMessage.serverKeyLook($0).text }).count == failures.count)
         #expect(failures.allSatisfy { UIMessage.serverKeyLook($0).text.contains("Nothing was saved.") })
+    }
+
+    /// The window does not scroll. 700 points fit on the smallest screens.
+    @Test("the longest host and names leave the buttons on the screen")
+    func longestNames() throws {
+        let label = String(repeating: "h", count: 63)
+        let endpoint = try VPNEndpoint(host: [label, label, label, String(repeating: "h", count: 61)].joined(separator: "."), port: 65535)
+        let name = String(repeating: "W", count: 5000)
+        let question = ServerKeyQuestion(report: Self.report(endpoint, .notTrusted, subject: name, issuer: name), purpose: .save)
+        let height = NSHostingView(rootView: ServerKeyQuestionView(question: question) { _ in }).fittingSize.height
+        #expect(height > 400 && height <= 700, "\(height)")
+        if renderDirectory != nil {
+            try PopoverRenderTests.write(ServerKeyQuestionView(question: question) { _ in }, "server-key-longest", .aqua)
+        }
     }
 
     @Test("pictures of the window", .enabled(if: renderDirectory != nil))
