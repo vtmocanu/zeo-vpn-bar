@@ -4,7 +4,7 @@ import VPNCore
 /// The names the user adds, below the routes on the Routes and DNS tab.
 struct AddedNamesSection: View {
     static let meaning = "Names this VPN's DNS servers answer, beside the ones the VPN reports. "
-        + "A name covers everything below it, so enter the narrowest name that works. This needs a VPN that sends DNS servers."
+        + "A name covers everything below it, so enter the narrowest name that works. This needs DNS servers that the VPN sends, or your own below."
     static let approval = "A name that this VPN's DNS approval does not have yet waits for a new approval. "
         + "Names already approved can still work. Removing a name needs no approval."
     static let unavailable = "This version of the app cannot add names. What is set here is kept, and has no effect."
@@ -16,24 +16,7 @@ struct AddedNamesSection: View {
             Text(verbatim: Self.meaning)
                 .fixedSize(horizontal: false, vertical: true)
             EditorNote(LeftOutRoutesDisplay.isAvailable ? Self.approval : Self.unavailable)
-            let names = editor.addedNames
-            if !names.isEmpty {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(names, id: \.rawValue) { name in
-                        HStack {
-                            Text(verbatim: DisplayText.sanitize(name.rawValue))
-                                .font(.body.monospaced())
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Button("Remove") { editor.removeAddedName(name) }
-                                .accessibilityLabel(Text(verbatim: "Remove the name \(DisplayText.sanitize(name.rawValue))"))
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        if name != names.last { Divider() }
-                    }
-                }
-                .editorCard()
-            }
+            AddedEntriesCard(entries: editor.addedNames, text: \.rawValue, kind: "name") { editor.removeAddedName($0) }
             if LeftOutRoutesDisplay.isAvailable {
                 HStack {
                     TextField(text: Binding { editor.typedDomain } set: { editor.typedDomain = $0 }, prompt: Text(verbatim: "dev.example.com")) {
@@ -48,6 +31,77 @@ struct AddedNamesSection: View {
                 }
                 FieldErrorText(error: editor.fieldErrors[.newName])
             }
+        }
+    }
+}
+
+/// The DNS servers the user sets for this VPN, below the names.
+struct OwnServersSection: View {
+    static let meaning = "Up to 3 IPv4 addresses. They are used in place of all DNS servers this VPN sends, also when it sends none. "
+        + "Empty means the VPN's own servers. Zeo never goes back to those by itself."
+    static let route = "A route of this VPN must lead to every server here, or none of them is used. A missing route can be added above; "
+        + "a server that your normal network or another VPN uses, too, may still not work."
+    static let approval = "If the servers differ from the ones in this VPN's DNS approval, it needs a new one. Until then this VPN answers no names at all."
+    static let unavailable = "This version of the app cannot set DNS servers. What is set here is kept, and has no effect."
+
+    let editor: ProfileEditor
+
+    var body: some View {
+        EditorGroup(title: "DNS servers") {
+            Text(verbatim: Self.meaning)
+                .fixedSize(horizontal: false, vertical: true)
+            if LeftOutRoutesDisplay.isAvailable {
+                EditorNote(Self.route)
+                EditorNote(Self.approval)
+            } else {
+                EditorNote(Self.unavailable)
+            }
+            AddedEntriesCard(entries: editor.draft.dnsServers, text: \.rawValue, kind: "DNS server") { editor.removeServer($0) }
+            if LeftOutRoutesDisplay.isAvailable {
+                HStack {
+                    TextField(text: Binding { editor.typedServer } set: { editor.typedServer = $0 }, prompt: Text(verbatim: "192.0.2.53")) {
+                        Text("DNS server to add")
+                    }
+                    .font(.body.monospaced())
+                    .accessibilityLabel("DNS server to add")
+                    .markedInvalid(editor.fieldErrors[.newServer])
+                    .onSubmit { editor.addTypedServer() }
+                    Button("Add") { editor.addTypedServer() }
+                        .accessibilityLabel("Add the DNS server")
+                }
+                FieldErrorText(error: editor.fieldErrors[.newServer])
+            }
+        }
+    }
+}
+
+/// What the user added, one per line, each with Remove. Shows nothing for an
+/// empty list. No entry may stand in it twice.
+private struct AddedEntriesCard<Entry: Hashable>: View {
+    let entries: [Entry]
+    let text: KeyPath<Entry, String>
+    /// What one entry is, for VoiceOver: "Remove the name dev.example.com".
+    let kind: String
+    let remove: (Entry) -> Void
+
+    var body: some View {
+        if !entries.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(entries, id: \.self) { entry in
+                    let shown = DisplayText.sanitize(entry[keyPath: text])
+                    HStack {
+                        Text(verbatim: shown)
+                            .font(.body.monospaced())
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("Remove") { remove(entry) }
+                            .accessibilityLabel(Text(verbatim: "Remove the \(kind) \(shown)"))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    if entry != entries.last { Divider() }
+                }
+            }
+            .editorCard()
         }
     }
 }
