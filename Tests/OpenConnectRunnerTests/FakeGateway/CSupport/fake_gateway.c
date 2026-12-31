@@ -305,6 +305,15 @@ int fake_gateway_respond_status(fake_gateway *g, int status, const char *xml)
     return r;
 }
 
+int fake_gateway_respond_until_close(fake_gateway *g, const char *body)
+{
+    static const char header[] = "HTTP/1.1 200 Fixture\r\nContent-Type: text/xml\r\nConnection: close\r\n\r\n";
+    int r = send_bytes(g, header, sizeof(header) - 1);
+    if (!r) r = send_bytes(g, body, strlen(body));
+    close_client(g);
+    return r;
+}
+
 int fake_gateway_ca_trusted(const fake_gateway *g)
 {
     unsigned status = 0;

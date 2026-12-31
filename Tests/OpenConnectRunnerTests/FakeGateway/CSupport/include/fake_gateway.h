@@ -58,6 +58,8 @@ int fake_gateway_change_certificate(fake_gateway *gateway, const char *name, int
 int fake_gateway_copy_ca(const fake_gateway *gateway, unsigned char *buffer, unsigned int capacity);
 int fake_gateway_respond(fake_gateway *gateway, const char *xml);
 int fake_gateway_respond_status(fake_gateway *gateway, int status, const char *body);
+/* Names no length: the end of the connection is the end of the body. */
+int fake_gateway_respond_until_close(fake_gateway *gateway, const char *body);
 /* In-tunnel phase: nonblocking client; each wait also watches stop_fd.
  * recv returns bytes, 0 at end of stream, -ECANCELED on stop, -ETIMEDOUT. */
 int fake_gateway_data_phase(fake_gateway *gateway);

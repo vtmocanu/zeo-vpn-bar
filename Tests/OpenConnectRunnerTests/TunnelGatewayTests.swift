@@ -99,13 +99,15 @@ private final class TunnelGateway: @unchecked Sendable {
     /// and never answers, or refuses every new connection. After a silent one
     /// a third session is answered, stays silent, has its cookie refused, or
     /// finds another server key: then no byte of a request may come. `routes`
-    /// is more XML for the configuration; `isCut` ends the text right after it.
+    /// is more XML for the configuration; `cut` ends the text right after it,
+    /// with the length of what is there or without one.
+    enum GlobalProtectCut { case none, withLength, untilClose }
     enum GlobalProtectReconnect { case none, answered, silentTunnel, refused, silentThenAnswered, silentTwice, silentThenRejected, silentThenRekeyed }
-    func startGlobalProtect(suffixes: [String] = ["example.com"], routes: String = "", isCut: Bool = false, rejectedCookie: Bool = false, offersESP: Bool = false, reconnect: GlobalProtectReconnect = .none) {
+    func startGlobalProtect(suffixes: [String] = ["example.com"], routes: String = "", cut: GlobalProtectCut = .none, rejectedCookie: Bool = false, offersESP: Bool = false, reconnect: GlobalProtectReconnect = .none) {
         Thread {
             let search = suffixes.map { "<member>\($0)</member>" }.joined()
             let steps = [
-                ("POST /ssl-vpn/getconfig.esp", "<response><ip-address>192.0.2.10</ip-address><netmask>255.255.255.0</netmask><mtu>1400</mtu><ssl-tunnel-url>/ssl-tunnel-connect.sslvpn</ssl-tunnel-url><dns><member>192.0.2.53</member></dns><dns-suffix>\(search)</dns-suffix>\(offersESP ? self.espOffer : "")\(routes)\(isCut ? "" : "</response>")"),
+                ("POST /ssl-vpn/getconfig.esp", "<response><ip-address>192.0.2.10</ip-address><netmask>255.255.255.0</netmask><mtu>1400</mtu><ssl-tunnel-url>/ssl-tunnel-connect.sslvpn</ssl-tunnel-url><dns><member>192.0.2.53</member></dns><dns-suffix>\(search)</dns-suffix>\(offersESP ? self.espOffer : "")\(routes)\(cut == .none ? "</response>" : "")"),
                 ("POST /ssl-vpn/hipreportcheck.esp", "<response><hip-report-needed>no</hip-report-needed></response>"),
             ]
             var result: Int32 = 0
@@ -114,7 +116,10 @@ private final class TunnelGateway: @unchecked Sendable {
                     if result == 0 { result = fake_gateway_read_request(self.pointer) }
                     if result == 0 && fake_gateway_request_contains(self.pointer, request) != 1 { result = -EINVAL }
                     if result == 0 && fake_gateway_request_contains(self.pointer, "fixture-cookie") != 1 { result = -EINVAL }
-                    if result == 0 { result = fake_gateway_respond_status(self.pointer, rejects ? 512 : 200, xml) }
+                    if result == 0 {
+                        let endsWithConnection = cut == .untilClose && request.contains("getconfig")
+                        result = endsWithConnection ? fake_gateway_respond_until_close(self.pointer, xml) : fake_gateway_respond_status(self.pointer, rejects ? 512 : 200, xml)
+                    }
                     if rejects { return }
                 }
                 if result == 0 { result = fake_gateway_read_request(self.pointer) }
@@ -1456,6 +1461,8 @@ private struct RouteOffer: CustomTestStringConvertible, Sendable {
     var isIncomplete = false
 
     func expect(_ metadata: EngineNetworkMetadata, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(metadata.ipv4?.address.rawValue == "192.0.2.10", sourceLocation: sourceLocation)
+        #expect(metadata.ipv6?.address.rawValue == (sent.contains("2001:db8::10") ? "2001:db8::10" : nil), sourceLocation: sourceLocation)
         #expect(metadata.ipv4SplitInclude.map(\.rawValue) == ipv4, sourceLocation: sourceLocation)
         #expect(metadata.ipv6SplitInclude.map(\.rawValue) == ipv6, sourceLocation: sourceLocation)
         #expect(metadata.ipv4SplitExclude.map(\.rawValue) == ipv4Excluded, sourceLocation: sourceLocation)
@@ -1594,25 +1601,31 @@ private let globalProtectOffers = [
 ]
 
 @Test(arguments: globalProtectOffers) private func aGlobalProtectServerSaysWhatItCarries(offer: RouteOffer) throws {
-    try expectGlobalProtect(offer, isCut: false)
+    try expectGlobalProtect(offer, cut: .none)
 }
 
 /// The library repairs a text that ends too early. Nothing in the report tells
-/// a list that was cut off from a short or a missing one.
+/// a list that was cut off from a short or a missing one: not when the server
+/// itself sent half a text, and not when the connection ended in the middle of
+/// an answer that names no length.
 @Test(arguments: [
     RouteOffer(testDescription: "cut off before the first route", sent: "<access-ro"),
     RouteOffer(testDescription: "cut off after the first route",
                sent: "<access-routes><member>198.51.100.0/24</member><mem", ipv4: ["198.51.100.0/24"]),
-]) private func aGlobalProtectAnswerThatWasCutOffLooksComplete(offer: RouteOffer) throws {
-    try expectGlobalProtect(offer, isCut: true)
+    // The default route is there, and its exceptions are lost.
+    RouteOffer(testDescription: "cut off before the exceptions",
+               sent: members(["0.0.0.0/0"]) + "<exclude-access-ro", ipv4: ["0.0.0.0/0"]),
+], [TunnelGateway.GlobalProtectCut.withLength, .untilClose])
+private func aGlobalProtectTextThatEndsTooEarlyLooksComplete(offer: RouteOffer, cut: TunnelGateway.GlobalProtectCut) throws {
+    try expectGlobalProtect(offer, cut: cut)
 }
 
-private func expectGlobalProtect(_ offer: RouteOffer, isCut: Bool) throws {
+private func expectGlobalProtect(_ offer: RouteOffer, cut: TunnelGateway.GlobalProtectCut) throws {
     let gateway = try TunnelGateway()
     defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
     defer { withExtendedLifetime(runner) {} }
-    gateway.startGlobalProtect(routes: offer.sent, isCut: isCut); runner.start()
+    gateway.startGlobalProtect(routes: offer.sent, cut: cut); runner.start()
     try startTunnel(runner, gateway, engineProtocol: .globalProtect)
     #expect(try tunnelEvent(runner) == .tlsConnected)
     guard case .up(let metadata) = try tunnelEvent(runner) else { Issue.record("expected up"); return }
