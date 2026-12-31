@@ -343,9 +343,12 @@ final class EngineSupervisor: @unchecked Sendable {
         defer { decisions.unlock() }
         guard let uid = connection.uid, let ledger else { return .failure(.internalFailure) }
         let taken = ledger.takeBackDNSApproval(uid: uid, profileID: profileID, now: environment.wallSeconds())
-        // Also when it is not certain to last: it may count now.
         for engine in lock.withLock({ engines.values.filter { $0.profileID == profileID && $0.connection.uid == uid } }) {
-            engine.reopenDNSProposal()
+            // Also when it is not certain to last: it may count now. If it was
+            // not saved, the yes still counts, and a start of its names goes on.
+            if taken != .notSaved { engine.reopenDNSProposal() }
+            // Only after that: `runNames` looks for the end of its start once
+            // its driver is registered, so one of the two always takes it back.
             let control = dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control
             switch taken {
             case .takenBack, .uncertain: control?.takeBack()

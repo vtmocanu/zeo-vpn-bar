@@ -2782,6 +2782,41 @@ struct RouteSliceNamesWhileConnectedTests {
         #expect(await eventually { rig.status(lease)?.network?.dnsLastStart == .init(digest: again, end: .configured) } && adds(rig) == 1)
     }
 
+    @Test("a taking back that cannot be saved, during the start: the yes still counts, so the start goes on to its end", arguments: [false, true])
+    func takingBackNotSaved(added: Bool) async throws {
+        let rig = try DNSFixture()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        let digest = try waiting(rig, lease), answer = Locked<DNSWithdrawResult?>(nil), fileSystem = rig.fixture.sandbox.fileSystem
+        let takeBack: @Sendable () -> Void = { [weak supervisor = rig.fixture.supervisor] in
+            guard let supervisor else { return }
+            // The new file's own flush fails, so the earlier decision stays.
+            fileSystem.inject(.synchronize)
+            if case .success(let result) = supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection) { answer.set(result) }
+        }
+        if added { afterTheAdd(rig, takeBack) } else { beforeTheFirstWrite(rig, takeBack) }
+        #expect(approve(rig, lease, digest) == .starting)
+        #expect(await eventually { rig.status(lease)?.network?.dnsLastStart != nil })
+        #expect(answer.value == .notSaved && rig.status(lease)?.network?.dnsLastStart == .init(digest: digest, end: .configured))
+        #expect(rig.status(lease)?.network?.dns == .configured && rig.status(lease)?.network?.dnsProposal == nil)
+        #expect(rig.store.keys.count == 1 && adds(rig) == 1)
+        // Asked again, it is saved and the names go.
+        #expect(withdraw(rig) != .notSaved)
+        #expect(await eventually { withdraw(rig) == .withdrawn && rig.table.rows.isEmpty } && rig.store.keys.isEmpty)
+    }
+
+    @Test("a taking back that cannot be saved leaves an open question as it was")
+    func takingBackNotSavedKeepsQuestion() async throws {
+        let rig = try DNSFixture()
+        // A grant that names the profile, so that a taking back is written down.
+        try rig.grant(servers: ["198.51.100.54"])
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        let digest = try waiting(rig, lease)
+        rig.fixture.sandbox.fileSystem.inject(.createFile)
+        #expect(withdraw(rig) == .notSaved && rig.status(lease)?.network?.dnsProposal == digest)
+        #expect(withdraw(rig) == .withdrawn)
+        #expect(try waiting(rig, lease) != digest)
+    }
+
     @Test("taken back and approved again at once, during the start: what the first yes added goes, and it never ends the second", arguments: [false, true])
     func approvedAgain(added: Bool) async throws {
         let rig = try DNSFixture()
