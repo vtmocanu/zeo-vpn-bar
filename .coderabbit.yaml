@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit is an extra pair of eyes: it approves nothing and blocks nothing.
+# How we use it: .agents/skills/zeo-lander/SKILL.md
+language: en-US
+early_access: false
+tone_instructions: "Only bugs, security problems and wrong claims in the docs. No style, no praise. Name the input or the state that makes it fail."
+
+reviews:
+  profile: quiet
+  high_level_summary: false
+  collapse_walkthrough: true
+  poem: false
+  review_status: true
+  finishing_touches:
+    unit_tests:
+      enabled: false
+  # The gate already runs these, with pinned versions.
+  tools:
+    actionlint:
+      enabled: false
+    gitleaks:
+      enabled: false
+  path_filters:
+    - "!ZeoVPNBar.xcodeproj/**"
+    - "!devbox.lock"
+    - "!ThirdParty/licenses/**"
+    - "!docs/img/**"
+  # Asked for by a comment, once, on the final head.
+  auto_review:
+    enabled: false
+  path_instructions:
+    - path: "Sources/{ZeoVPNHelper,ZeoVPNHelperLaunch}/**"
+      instructions: "This runs as root. Look for input from the app or the gateway that is used before it is checked, a file or process that another user could swap between check and use, and a route, DNS entry, process or tunnel interface that is left behind after an error, a crash or a lost connection. It must refuse when it cannot tell."
+    - path: "Sources/{PrivilegedIPC,PrivilegedIPCCodec,HelperClient,StrictJSON,EngineRunnerProtocol}/**"
+      instructions: "Messages between processes with different rights. Look for a missing check of the peer, a missing bound on size or count, a key that is unknown or doubled and accepted, and a secret in a message that does not need it."
+    - path: "Sources/{OpenConnectRunner,OpenConnectEngine,RunnerTrust,COpenConnect}/**"
+      instructions: "Look for a password, cookie, key or passphrase in arguments, environment, logs, errors or crash output; a server key that is accepted without matching the pin; and memory errors where Swift meets C."
+    - path: "Sources/{CredentialStore,ProfileStore}/**"
+      instructions: "Look for a secret written to a file, used for another server than the one it was saved for, or kept after its profile is deleted, and for a write that can lose the only good copy of the profiles."
+    - path: "Tests/**"
+      instructions: "Only tests that cannot fail, or that depend on the speed of the machine. No style."
+    - path: "{docs,prds}/**"
+      instructions: "Only claims that contradict the code or another document. No style."
