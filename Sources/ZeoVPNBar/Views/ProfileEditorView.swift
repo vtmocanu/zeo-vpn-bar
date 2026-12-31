@@ -200,7 +200,6 @@ struct ProfileEditorView: View {
                 LeftOutRoutesSection(editor: editor)
                 AddedNamesSection(editor: editor)
                 OwnServersSection(editor: editor)
-                if let note = LeftOutRoutesDisplay.applies(whileConnected: editor.routesNeedNewConnection) { EditorNote(note) }
             }
         case .checks: EditorChecksTab(editor: editor)
         }
@@ -293,6 +292,14 @@ struct ProfileEditorView: View {
 
     // MARK: Footer
 
+    /// When changes count. The Routes and DNS tab always says it, and in its
+    /// own words, which must not need scrolling.
+    static func appliesNote(on tab: ProfileEditorTab, of editor: ProfileEditor) -> String? {
+        if tab == .routes, let note = LeftOutRoutesDisplay.applies(whileConnected: editor.routesNeedNewConnection) { return note }
+        return editor.appliesOnNextConnect
+            ? "A connection is in progress. Other changes apply the next time it connects; disconnect before changing the client certificate." : nil
+    }
+
     private var footer: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
@@ -314,9 +321,7 @@ struct ProfileEditorView: View {
                 if editor.needsConfiguration {
                     OpenConnectIncompleteNotice(editor: editor) { tab = .signInAndTrust }
                 }
-                if editor.appliesOnNextConnect {
-                    EditorNote("A connection is in progress. Other changes apply the next time it connects; disconnect before changing the client certificate.")
-                }
+                if let note = Self.appliesNote(on: tab, of: editor) { EditorNote(note) }
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)

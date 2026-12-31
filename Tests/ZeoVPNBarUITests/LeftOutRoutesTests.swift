@@ -207,6 +207,19 @@ struct LeftOutRoutesTests {
         #expect(LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: false) == nil)
     }
 
+    @Test("the footer says on the Routes and DNS tab, without scrolling, when a change counts; other tabs only during a connection")
+    func footer() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(ProfileEditorView.appliesNote(on: .routes, of: editor) == LeftOutRoutesDisplay.applies(whileConnected: false))
+        #expect(ProfileEditorView.appliesNote(on: .general, of: editor) == nil)
+        h.model.runtimeStates[profile.id] = .connected(AttemptID())
+        #expect(ProfileEditorView.appliesNote(on: .routes, of: editor) == LeftOutRoutesDisplay.applies(whileConnected: true))
+        #expect(ProfileEditorView.appliesNote(on: .signInAndTrust, of: editor)?.contains("client certificate") == true)
+    }
+
     @Test("a typed route is added, saved and removed again; the profile is then exactly as it was")
     func adding() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)
