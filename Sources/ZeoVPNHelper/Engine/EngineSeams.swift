@@ -110,8 +110,11 @@ struct TunnelLaunch: Sendable {
     /// has one, and it has no identity descriptor.
     var channelDescriptor: Int32?
 
+    /// The launch shim reads a negative number as "none", so one that is
+    /// given must be real.
     var hasDescriptorsOfItsKind: Bool {
-        switch kind {
+        guard (identityDescriptor ?? 0) >= 0, (channelDescriptor ?? 0) >= 0 else { return false }
+        return switch kind {
         case .openConnect: channelDescriptor == nil
         case .openVPN: channelDescriptor != nil && identityDescriptor == nil
         }

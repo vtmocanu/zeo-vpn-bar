@@ -347,15 +347,15 @@ struct EngineIdentityAndProcessSeamTests {
         #expect(endless.lookup(34_000) == .lookupFailed)
     }
 
-    /// The descriptors are real, so a launch that got past the check would
-    /// start a child and return its number.
+    /// The descriptors are real and the user is one that the launch shim takes,
+    /// so without the check a child would start, and its number would come back.
     @Test
     func aRunnerGetsOnlyTheDescriptorsOfItsKind() throws {
         var ends: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
         defer { ends.forEach { close($0) } }
         func launch(_ kind: RunnerKind, identity: Int32?, channel: Int32?) -> TunnelLaunch {
-            TunnelLaunch(kind: kind, executablePath: "/nonexistent/runner", uid: 4_000_000, gid: 4_000_000,
+            TunnelLaunch(kind: kind, executablePath: "/nonexistent/runner", uid: 34_000, gid: 34_000,
                          socketDescriptor: ends[0], tunnelDescriptor: ends[1], identityDescriptor: identity, channelDescriptor: channel)
         }
         #expect(launch(.openConnect, identity: nil, channel: nil).hasDescriptorsOfItsKind)
@@ -364,9 +364,15 @@ struct EngineIdentityAndProcessSeamTests {
         for wrong in [
             launch(.openConnect, identity: nil, channel: ends[0]), launch(.openConnect, identity: ends[0], channel: ends[0]),
             launch(.openVPN, identity: ends[0], channel: ends[0]), launch(.openVPN, identity: ends[0], channel: nil),
-            launch(.openVPN, identity: nil, channel: nil),
+            launch(.openVPN, identity: nil, channel: nil), launch(.openVPN, identity: nil, channel: -1),
+            launch(.openConnect, identity: -1, channel: nil),
         ] {
-            #expect(throws: TunnelInterfaceError.failed(errno: EINVAL)) { _ = try POSIXEngineProcesses().launchTunnel(wrong) }
+            #expect(!wrong.hasDescriptorsOfItsKind)
+            #expect(throws: TunnelInterfaceError.failed(errno: EINVAL)) {
+                let child = try POSIXEngineProcesses().launchTunnel(wrong)
+                var status: Int32 = 0
+                waitpid(child, &status, 0)
+            }
         }
     }
 
