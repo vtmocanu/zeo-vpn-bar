@@ -4,6 +4,7 @@ import Foundation
 import OpenConnectEngine
 import ProfileStore
 import SwiftUI
+import TestFolders
 import Testing
 import VPNCore
 import VPNRuntime
@@ -19,7 +20,7 @@ struct DemoModeTests {
 
     /// A private place for the demo folders of one test.
     private static func place() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-demo-test-" + UUID().uuidString, isDirectory: true)
+        let url = TestFolders.run.appendingPathComponent("zeo-demo-test-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
         return url
     }

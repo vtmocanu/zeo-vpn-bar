@@ -4,6 +4,7 @@ import EngineRunnerProtocol
 import Foundation
 import OpenConnectRunnerTestSupport
 @testable import OpenConnectRunnerCore
+import TestFolders
 import Testing
 import VPNCore
 
@@ -531,7 +532,7 @@ nonisolated(unsafe) private var dataPhaseHookMode = 0
     defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
     defer { withExtendedLifetime(runner) {} }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tunnel-identity-" + UUID().uuidString)
+    let directory = TestFolders.run.appendingPathComponent("tunnel-identity-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("client.p12").path
@@ -557,7 +558,7 @@ nonisolated(unsafe) private var dataPhaseHookMode = 0
     defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
     defer { withExtendedLifetime(runner) {} }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tunnel-identity-" + UUID().uuidString)
+    let directory = TestFolders.run.appendingPathComponent("tunnel-identity-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("client.p12").path
@@ -1123,7 +1124,7 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
     defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
     defer { withExtendedLifetime(runner) {} }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tunnel-sentinels-" + UUID().uuidString)
+    let directory = TestFolders.run.appendingPathComponent("tunnel-sentinels-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("client.p12").path

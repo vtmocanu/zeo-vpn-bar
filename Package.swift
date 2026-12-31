@@ -202,6 +202,9 @@ let package = Package(
             ],
             path: "Sources/ZeoVPNBar"
         ),
+        // One folder for each test process, and nothing left of it afterwards.
+        .target(name: "TestFolders", path: "Tests/TestFolders"),
+        .testTarget(name: "TestFoldersTests", dependencies: ["TestFolders"]),
         .testTarget(
             name: "AppControlTests",
             dependencies: ["AppControl", "ZeoVPNCLICore"]
@@ -213,7 +216,7 @@ let package = Package(
         .testTarget(name: "LocalChecksTests", dependencies: ["LocalChecks", "VPNCore"]),
         .testTarget(
             name: "PrivilegedIPCTests",
-            dependencies: ["PrivilegedIPC"]
+            dependencies: ["TestFolders", "PrivilegedIPC"]
         ),
         .testTarget(
             name: "PrivilegedIPCCodecTests",
@@ -225,11 +228,12 @@ let package = Package(
         ),
         .testTarget(
             name: "RunnerTrustTests",
-            dependencies: ["RunnerTrust"]
+            dependencies: ["TestFolders", "RunnerTrust"]
         ),
         .testTarget(
             name: "OpenConnectRunnerTests",
             dependencies: [
+                "TestFolders",
                 "OpenConnectRunnerCore", "EngineRunnerProtocol", "VPNCore",
                 "COpenConnect",
                 .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
@@ -239,6 +243,7 @@ let package = Package(
         .testTarget(
             name: "LiveFixtureGatewayTests",
             dependencies: [
+                "TestFolders",
                 "OpenConnectRunnerCore", "EngineRunnerProtocol", "VPNCore", "COpenConnect",
                 .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
                 .product(name: "LiveFixtureGateway", package: "FakeGateway"),
@@ -246,7 +251,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ProfileStoreTests",
-            dependencies: ["ProfileStore", "VPNCore", "StrictJSON", "certificate-check-fixture"]
+            dependencies: ["TestFolders", "ProfileStore", "VPNCore", "StrictJSON", "certificate-check-fixture"]
         ),
         .testTarget(
             name: "CredentialStoreTests",
@@ -254,11 +259,12 @@ let package = Package(
         ),
         .testTarget(
             name: "HelperClientTests",
-            dependencies: ["HelperClient", "PrivilegedIPC", "PrivilegedIPCCodec", "VPNCore"]
+            dependencies: ["TestFolders", "HelperClient", "PrivilegedIPC", "PrivilegedIPCCodec", "VPNCore"]
         ),
         .testTarget(
             name: "ZeoVPNHelperCoreTests",
             dependencies: [
+                "TestFolders",
                 "ZeoVPNHelperCore", "EngineRunnerProtocol", "RunnerTrust", "PrivilegedIPC", "PrivilegedIPCCodec",
                 "VPNCore", "FixtureDNSRecord", "FixtureRecordFileCases",
                 // The app's reading of the helper's route report, held against the helper's own plan.
@@ -267,11 +273,12 @@ let package = Package(
         ),
         .testTarget(
             name: "VPNRuntimeTests",
-            dependencies: ["VPNRuntime", "VPNCore", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "PrivilegedIPC"]
+            dependencies: ["TestFolders", "VPNRuntime", "VPNCore", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "PrivilegedIPC"]
         ),
         .testTarget(
             name: "OpenConnectEngineTests",
             dependencies: [
+                "TestFolders",
                 "OpenConnectEngine", "VPNRuntime", "EngineRunnerProtocol", "RunnerTrust", "HelperClient",
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedIPC", "VPNCore",
                 .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
@@ -280,7 +287,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
-            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "OpenConnectEngine", "AppControl", "LocalChecks"]
+            dependencies: ["TestFolders", "ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "OpenConnectEngine", "AppControl", "LocalChecks"]
         ),
         .testTarget(
             name: "SessionBrokerTests",
@@ -291,6 +298,7 @@ let package = Package(
         .testTarget(
             name: "IntegrationTests",
             dependencies: [
+                "TestFolders",
                 "HelperClient", "ZeoVPNHelperCore", "VPNRuntime", "ProfileStore", "CredentialStore",
                 "CredentialStoreTestSupport", "PrivilegedIPC", "PrivilegedIPCCodec", "VPNCore", "EngineRunnerProtocol",
                 "RunnerTrust", "OpenConnectEngine",

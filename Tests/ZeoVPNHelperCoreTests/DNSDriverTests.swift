@@ -2,6 +2,7 @@
 import Darwin
 import Foundation
 import PrivilegedIPC
+import TestFolders
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
@@ -226,7 +227,7 @@ struct DNSDriverTests {
              requiredPaths: DNSDriver.RequiredPaths = .init(), grant: DNSPilotGrant? = nil) throws {
             pilot = Locked(grant.map(PilotGrantRead.active) ?? .notArmed)
             activation = Locked(activationRead(expiresAt: wallNow + expiresIn))
-            directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-driver-\(UUID().uuidString)")
+            directory = TestFolders.run.appendingPathComponent("zeo-driver-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             let dumpPath = directory.appendingPathComponent("dump").path
             let dump = DNSDriverTests.primary + (render ? "\n" + DNSDriverTests.rendered : "") + "\n" + DNSDriverTests.scoped

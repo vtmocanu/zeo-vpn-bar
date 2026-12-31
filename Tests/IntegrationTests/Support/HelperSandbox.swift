@@ -3,6 +3,7 @@ import Foundation
 import HelperClient
 import PrivilegedIPC
 import PrivilegedIPCCodec
+import TestFolders
 @testable import ZeoVPNHelperCore
 
 /// Capability bytes an integration test can recognize: call `n` fills every
@@ -105,7 +106,7 @@ final class HelperSandbox: @unchecked Sendable {
         fileSystem: any LeaseFileSystem = POSIXLeaseFileSystem(),
         engineEnvironment: (@Sendable (String) throws -> EngineEnvironment)? = nil
     ) throws {
-        let temporary = FileManager.default.temporaryDirectory
+        let temporary = TestFolders.run
             .appendingPathComponent("zeo-integration-\(UUID().uuidString.lowercased())")
         try FileManager.default.createDirectory(
             at: temporary,

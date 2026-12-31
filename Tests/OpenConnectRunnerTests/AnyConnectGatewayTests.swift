@@ -3,6 +3,7 @@ import EngineRunnerProtocol
 import Foundation
 import OpenConnectRunnerTestSupport
 @testable import OpenConnectRunnerCore
+import TestFolders
 import Testing
 import VPNCore
 import COpenConnect
@@ -472,7 +473,7 @@ private func expectPinMismatch(from runner: RunnerFixture) throws {
 @Test func aKeySwappedAfterTheLookGetsNoPasswordAndNoClientCertificate() throws {
     let gateway = try GatewayFixture(rsa: true)
     defer { withExtendedLifetime(gateway) {} }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
+    let directory = TestFolders.run.appendingPathComponent("runner-identity-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let certificate = try clientIdentity(for: gateway, in: directory)
     gateway.start(expectRejectedTLS: true)
@@ -504,7 +505,7 @@ func aRedirectToAnotherKeyGetsNoPasswordAndNoClientCertificate(afterThePassword:
     let other = try GatewayFixture(rsa: true)
     defer { withExtendedLifetime(other) {} }
     #expect(gateway.pin != other.pin)
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
+    let directory = TestFolders.run.appendingPathComponent("runner-identity-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let certificate = try clientIdentity(for: gateway, in: directory)
     fake_gateway_request_client_certificate(other.pointer)
@@ -789,7 +790,7 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
     defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
     defer { withExtendedLifetime(runner) {} }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
+    let directory = TestFolders.run.appendingPathComponent("runner-identity-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("client.p12").path
@@ -1160,7 +1161,7 @@ private func checkWrongCertificatePassphrase(iteration: Int) throws -> Bool {
     var load = [Double](repeating: 0, count: 3)
     _ = getloadavg(&load, 3)
     trace.record("fixture.load=\(load[0]),\(load[1]),\(load[2])")
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
+    let directory = TestFolders.run.appendingPathComponent("runner-identity-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("client.p12").path
@@ -1917,7 +1918,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
     defer { withExtendedLifetime(runner) {} }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("auth-sentinels-" + UUID().uuidString)
+    let directory = TestFolders.run.appendingPathComponent("auth-sentinels-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("client.p12").path

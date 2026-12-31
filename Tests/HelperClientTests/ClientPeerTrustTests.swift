@@ -1,10 +1,11 @@
 import Foundation
 import PrivilegedIPC
+import TestFolders
 import Testing
 @testable import HelperClient
 
 private func fixtureBundle(info: [String: Any]) throws -> Bundle {
-    let bundleURL = FileManager.default.temporaryDirectory
+    let bundleURL = TestFolders.run
         .appendingPathComponent(UUID().uuidString)
         .appendingPathExtension("bundle")
     let contentsURL = bundleURL.appendingPathComponent("Contents")

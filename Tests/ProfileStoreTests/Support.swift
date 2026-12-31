@@ -1,4 +1,5 @@
 import Foundation
+import TestFolders
 import Testing
 import VPNCore
 @testable import ProfileStore
@@ -11,7 +12,7 @@ enum Fixtures {
     static let operationID = "44444444-4444-4444-8444-444444444444"
 
     static func makeBase() -> URL {
-        let base = FileManager.default.temporaryDirectory
+        let base = TestFolders.run
             .appendingPathComponent("profilestore-tests-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base
