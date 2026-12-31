@@ -20,12 +20,22 @@ final class OpenVPNImportModel: Identifiable {
         case failed(String)
     }
 
+    struct LockedFile: Equatable {
+        let part: OpenVPNFile.MissingPart
+        let url: URL
+        var name: String { OpenVPNImportDisplay.fromFile(url.lastPathComponent) }
+    }
+
     static let keyNote = "Zeo has stored the key in your Keychain. The file that it came from still contains it; delete that file if you do not need it."
     static let savedNote = "The VPN is saved."
 
     private(set) var stage = Stage.reading
     /// The reason why a chosen part was not taken.
     private(set) var partMessage: String?
+    /// A PKCS#12 file that waits for its passphrase.
+    private(set) var locked: LockedFile?
+    /// That file is being opened.
+    private(set) var isOpening = false
     private(set) var isSaving = false
     /// What the window says after the import was saved.
     private(set) var endNote = savedNote
@@ -87,7 +97,13 @@ final class OpenVPNImportModel: Identifiable {
     }
 
     func add(_ url: URL, for part: OpenVPNFile.MissingPart) async {
+        guard !isOpening else { return }
         partMessage = nil
+        if part.isPKCS12 {
+            guard case .parts(let parts) = stage, parts.contains(part) else { return }
+            locked = LockedFile(part: part, url: url)
+            return
+        }
         do {
             let contents = try await Self.read(url)
             // Another file can have filled this part in the meantime.
@@ -98,6 +114,29 @@ final class OpenVPNImportModel: Identifiable {
             partMessage = OpenVPNImportDisplay.partName(part.option) + ": " + OpenVPNImportDisplay.text(refusal.reason)
         } catch let error as ClientIdentityError {
             partMessage = Self.text(error)
+        } catch {
+            partMessage = Self.text(.readFailed(code: 0))
+        }
+    }
+
+    func refuseLongPassphrase() { partMessage = UIMessage.clientIdentity(.passphraseTooLong).text }
+
+    /// Opens the waiting PKCS#12 file. After a wrong passphrase it waits again.
+    func unlock(_ passphrase: consuming SecretBytes) async {
+        guard let locked, !isOpening else { return }
+        isOpening = true
+        defer { isOpening = false }
+        partMessage = nil
+        do {
+            let text = try await app.profileStore.unpackClientIdentity(from: locked.url, passphrase: passphrase)
+            guard !isClosed, case .parts(let parts) = stage, parts.contains(locked.part) else { return }
+            try file?.add(text, for: locked.part)
+            self.locked = nil
+            goOn()
+        } catch let refusal as OpenVPNRefusal {
+            partMessage = OpenVPNImportDisplay.partName(refusal.option ?? "") + ": " + OpenVPNImportDisplay.text(refusal.reason)
+        } catch let error as ClientIdentityError {
+            partMessage = UIMessage.clientIdentity(error).text
         } catch {
             partMessage = Self.text(.readFailed(code: 0))
         }
@@ -162,6 +201,7 @@ final class OpenVPNImportModel: Identifiable {
     /// Drops the keys when the window closes.
     func discard() {
         isClosed = true
+        locked = nil
         file = nil
         imported = nil
     }

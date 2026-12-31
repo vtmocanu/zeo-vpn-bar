@@ -58,7 +58,7 @@ import VPNCore
         ("remote 2001:db8::1", .ipv6Server), ("proto udp6", .ipv6Server), ("remote a 0", .unsupportedValue),
         ("remote a 70000", .unsupportedValue), ("route 192.0.2.1 255.255.255.0", .unsupportedValue),
         ("route 192.0.2.0 255.0.255.0", .unsupportedValue), ("route 192.0.2.0 255.255.255.0 198.51.100.1", .unsupportedValue),
-        ("dhcp-option WINS 192.0.2.1", .unsupportedValue), ("dhcp-option DNS x", .unsupportedValue), ("pkcs12 a.p12", .notSupportedYet),
+        ("dhcp-option WINS 192.0.2.1", .unsupportedValue), ("dhcp-option DNS x", .unsupportedValue),
         ("verify-x509-name 'a\"b' name", .unsupportedValue), ("verify-x509-name \"a\tb\" name", .unsupportedValue),
         ("mssfix 1400 x", .unsupportedValue), ("static-challenge Code 1", .missing),
     ] as [(String, OpenVPNRefusal.Reason)])

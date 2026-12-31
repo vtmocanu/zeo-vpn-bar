@@ -85,7 +85,7 @@ the current Development app does not provide the helper needed to reach them.
 
 Only a build that defines `ZEOVPN_OPENVPN` has this import, and no normal build does yet. It saves an OpenVPN file as a profile. **Such a profile cannot connect yet**: the engine is not part of the app, and the profile says "OpenVPN engine not installed".
 
-Choose "Import OpenVPN File…" below the profile list, or "OpenVPN file" on the setup page. In such a build the editor of a new profile no longer offers OpenVPN, because an OpenVPN profile comes only from a file. If the file names other files, such as a certificate or a key, the window asks for each of them; the app opens none by itself.
+Choose "Import OpenVPN File…" below the profile list, or "OpenVPN file" on the setup page. In such a build the editor of a new profile no longer offers OpenVPN, because an OpenVPN profile comes only from a file. If the file names other files, such as a certificate or a key, the window asks for each of them; the app opens none by itself. A PKCS#12 file (`pkcs12`) also needs its passphrase, and macOS 15 or later. If the OpenVPN file has no `ca`, the other certificates in the PKCS#12 file decide which server is accepted, and the window names them.
 
 Before anything is saved, the window shows:
 
@@ -95,7 +95,7 @@ Before anything is saved, the window shows:
 - what is not applied, for example sending all traffic through the VPN, and what is not needed;
 - a warning if the server uses old settings, such as compression or AES-CBC without negotiation.
 
-A file is refused as a whole, and nothing is saved, if it has something the app does not allow, does not know or cannot check. Each reason names the line or the option. Examples are options that start a program, broken encryption, a server with an IPv6 address, and a file with `pkcs12`. The limits are 64 KB, 2,000 lines and 16 servers.
+A file is refused as a whole, and nothing is saved, if it has something the app does not allow, does not know or cannot check. Each reason names the line or the option. Examples are options that start a program, broken encryption, a server with an IPv6 address, and a PKCS#12 file inside the OpenVPN file. The limits are 64 KB, 2,000 lines and 16 servers.
 
 Save puts the private key and the TLS key into your Keychain. The file still contains them, so delete it if you do not need it. A username and password in the file are not taken.
 

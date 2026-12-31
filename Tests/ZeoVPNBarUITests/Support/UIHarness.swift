@@ -4,7 +4,7 @@ import Foundation
 @testable import LocalChecks
 import OpenConnectEngine
 import PrivilegedIPC
-import ProfileStore
+@testable import ProfileStore
 import Testing
 import VPNCore
 import VPNRuntime
@@ -157,6 +157,7 @@ struct UIHarness {
         beforeLoad: ((URL) async throws -> Void)? = nil,
         openVPN: Bool = false,
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
+        identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
         start: Bool = true
     ) async throws -> UIHarness {
         let base = UIFixtures.makeBase()
@@ -174,7 +175,8 @@ struct UIHarness {
             engine: FakeEngineAdapter(policy: policy),
             status: FixedHelperStatusSource(helperObservation),
             openVPN: openVPN,
-            lookAtServerKey: lookAtServerKey
+            lookAtServerKey: lookAtServerKey,
+            identityValidator: identityValidator
         )
         if start { await harness.model.start() }
         return harness
@@ -202,11 +204,12 @@ struct UIHarness {
         engine: FakeEngineAdapter,
         status: FixedHelperStatusSource,
         openVPN: Bool,
-        lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil
+        lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
+        identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator()
     ) -> UIHarness {
         let paths = ProfileStorePaths(baseDirectory: base)
         let credentialStore = CredentialStore(backend: backend)
-        let profileStore = ProfileStore(paths: paths)
+        let profileStore = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(), identityValidator: identityValidator)
         var dependencies = AppDependencies(
             profileStore: profileStore,
             credentialStore: credentialStore,

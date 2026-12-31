@@ -33,6 +33,9 @@ public enum ClientIdentityError: Error, Equatable, Sendable {
     case notPKCS12
     /// The file opened, but holds no certificate with its private key.
     case noIdentity
+    /// The file contains several certificates with their private keys, and a
+    /// key was to be taken out of it.
+    case severalIdentities
     /// The file declares a MAC or encryption iteration count above
     /// ``PKCS12IterationBound/maximumIterations``, which would hold
     /// validation for an unbounded time.

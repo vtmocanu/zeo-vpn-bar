@@ -1,4 +1,5 @@
 import OpenVPNImport
+import ProfileStore
 import SwiftUI
 import UniformTypeIdentifiers
 import VPNCore
@@ -10,6 +11,8 @@ struct OpenVPNImportView: View {
     let systemActions: any SystemActions
     let saved: (ProfileID) -> Void
     @State private var picking: OpenVPNFile.MissingPart?
+    @State private var passphrase = ""
+    @FocusState private var passphraseFocused: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(QuitSheet.self) private var quitSheet: QuitSheet?
 
@@ -32,7 +35,16 @@ struct OpenVPNImportView: View {
         }
         .frame(minWidth: 520, idealWidth: 580, minHeight: 380, idealHeight: 520)
         .interactiveDismissDisabled(model.isSaving)
-        .onDisappear { model.discard() }
+        .onDisappear {
+            SecretEntry.clear(&passphrase)
+            model.discard()
+        }
+        .onChange(of: model.locked) { _, locked in
+            SecretEntry.clear(&passphrase)
+            passphraseFocused = locked != nil
+        }
+        // After a wrong passphrase the next one can be typed at once.
+        .onChange(of: model.isOpening) { _, opens in if !opens, model.locked != nil { passphraseFocused = true } }
         .onChange(of: model.hasUnsavedChanges, initial: true) { _, unsaved in quitSheet?.hasUnsavedChanges = unsaved }
         // Return closes too; a button takes one shortcut.
         .onExitCommand(perform: model.endedWithoutProfile ? { dismiss() } : nil)
@@ -61,19 +73,56 @@ struct OpenVPNImportView: View {
             Text("The file needs other files. Choose each of them; Zeo opens none by itself.")
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(parts, id: \.option) { part in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: OpenVPNImportDisplay.partName(part.option)).fontWeight(.semibold)
-                        EditorNote(OpenVPNImportDisplay.fromFile(part.fileName))
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: OpenVPNImportDisplay.partName(part.option)).fontWeight(.semibold)
+                            EditorNote(OpenVPNImportDisplay.fromFile(part.fileName))
+                        }
+                        Spacer()
+                        Button("Choose…") { choose(part) }
+                            .accessibilityLabel(Text(verbatim: "Choose the file for: " + OpenVPNImportDisplay.partName(part.option)))
+                            .disabled(model.isOpening)
                     }
-                    Spacer()
-                    Button("Choose…") { choose(part) }
-                        .accessibilityLabel(Text(verbatim: "Choose the file for: " + OpenVPNImportDisplay.partName(part.option)))
+                    if let locked = model.locked, locked.part == part { passphraseEntry(locked) }
                 }
                 .padding(12)
                 .editorCard()
             }
             if let message = model.partMessage { Text(verbatim: message).foregroundStyle(StatusColor.bad) }
+        }
+    }
+
+    private func passphraseEntry(_ locked: OpenVPNImportModel.LockedFile) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            EditorNote("Passphrase of " + locked.name)
+            HStack(spacing: 8) {
+                SecureField(text: $passphrase) { Text("Passphrase of this file") }
+                    .textFieldStyle(.roundedBorder)
+                    .focused($passphraseFocused)
+                    .onSubmit(unlock)
+                if model.isOpening { ProgressView().controlSize(.small) }
+                Button("Open", action: unlock)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityLabel(Text("Open the certificate file"))
+            }
+            .disabled(model.isOpening)
+        }
+    }
+
+    /// Return can arrive as a submit and as the default button; the model
+    /// takes one of them, and the entry is empty for the other.
+    private func unlock() {
+        guard !model.isOpening else { return }
+        guard let secret = SecretEntry.take(&passphrase, maximumBytes: ClientIdentityContract.maximumPassphraseBytes) else {
+            SecretEntry.clear(&passphrase)
+            model.refuseLongPassphrase()
+            return
+        }
+        let handoff = SecretHandoff(secret)
+        Task {
+            guard let secret = handoff.take() else { return }
+            await model.unlock(secret)
         }
     }
 

@@ -5,7 +5,7 @@ import VPNCore
 struct OptionReader {
     /// The parts that a file can hold itself or name as another file.
     enum Part: String, CaseIterable {
-        case ca, cert, key, tlsAuth = "tls-auth", tlsCrypt = "tls-crypt", tlsCryptV2 = "tls-crypt-v2"
+        case ca, cert, key, pkcs12, tlsAuth = "tls-auth", tlsCrypt = "tls-crypt", tlsCryptV2 = "tls-crypt-v2"
     }
 
     struct PartSource {
@@ -245,9 +245,7 @@ struct OptionReader {
         case "dhcp-option": try readDHCPOption(arguments)
 
         default:
-            guard let part = Part(rawValue: name) else {
-                throw name == "pkcs12" ? .notSupportedYet : .unknownOption
-            }
+            guard let part = Part(rawValue: name) else { throw .unknownOption }
             try count(part == .tlsAuth ? 1...2 : 1...1)
             if arguments.count == 2 { tlsAuthDirection = try number(1, 0...1) }
             try add(part, PartSource(line: item.line, block: nil, fileName: Self.fileName(arguments[0])))
@@ -270,7 +268,7 @@ struct OptionReader {
             for line in bytes[block].split(whereSeparator: { [0x0A, 0x0D, 0x20, 0x09].contains($0) }) {
                 try addFingerprint(String(decoding: line, as: UTF8.self), line: item.line)
             }
-        case "pkcs12": throw .notSupportedYet
+        case "pkcs12": throw .onlyAsFile
         default:
             guard let part = Part(rawValue: item.name) else {
                 throw Self.neverAllowed.contains(item.name) ? .notAllowed : .unknownOption
@@ -406,7 +404,8 @@ struct OptionReader {
         if draft.servers.isEmpty, serverLines.isEmpty { refuse(.missing, "remote") }
 
         if fingerprints.isEmpty {
-            if parts[.ca] == nil { refuse(.missing, "ca") }
+            // The authority can be in the PKCS#12 file.
+            if parts[.ca] == nil, parts[.pkcs12] == nil { refuse(.missing, "ca") }
             if mark == nil { note(.serverMarkDemanded) }
             draft.trust = .authority("", mark: mark ?? .extendedKeyUsage, name: nameCheck)
         } else {
@@ -418,7 +417,8 @@ struct OptionReader {
 
         if let key = parts[.key], parts[.cert] == nil { refuse(.missing, "cert", key.line) }
         if let certificate = parts[.cert], parts[.key] == nil { refuse(.missing, "key", certificate.line) }
-        if parts[.cert] == nil, parts[.key] == nil, !draft.asksForPassword { refuse(.noSignIn) }
+        if let both = parts[.pkcs12], parts[.cert] != nil || parts[.key] != nil { refuse(.certificateTwice, "pkcs12", both.line) }
+        if parts[.cert] == nil, parts[.key] == nil, parts[.pkcs12] == nil, !draft.asksForPassword { refuse(.noSignIn) }
         if draft.challenge != nil, !draft.asksForPassword { refuse(.missing, "auth-user-pass") }
 
         let control = [Part.tlsAuth, .tlsCrypt, .tlsCryptV2].filter { parts[$0] != nil }

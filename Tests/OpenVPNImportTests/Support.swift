@@ -32,8 +32,9 @@ struct ImportKeys {
             try openssl("req", "-x509", "-newkey", "rsa:\(bits)", "-nodes", "-\(hash)", "-days", "30", "-subj", "/CN=Example \(name)",
                         "-keyout", "\(name).key", "-out", "\(name).crt")
         }
-        func signed(_ name: String, hash: String) throws {
-            try openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=Example \(name)", "-keyout", "\(name).key", "-out", "\(name).csr")
+        func signed(_ name: String, hash: String, subject: String? = nil) throws {
+            try openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=Example \(subject ?? name)",
+                        "-keyout", "\(name).key", "-out", "\(name).csr")
             try openssl("x509", "-req", "-\(hash)", "-days", "30", "-in", "\(name).csr", "-CA", "ca.crt", "-CAkey", "ca.key",
                         "-set_serial", "2", "-out", "\(name).crt")
         }
@@ -42,6 +43,8 @@ struct ImportKeys {
         try own("old-root", hash: "sha1")
         try signed("client", hash: "sha256")
         try signed("sha1", hash: "sha1")
+        // The authority with a new key, signed with its old one.
+        try signed("next-ca", hash: "sha256", subject: "ca")
         try openssl("rsa", "-in", "client.key", "-out", "client-rsa.key")
         try openssl("rsa", "-in", "client.key", "-aes256", "-passout", "pass:example", "-out", "client-old-locked.key")
         try openssl("pkcs8", "-topk8", "-in", "client.key", "-v2", "aes-256-cbc", "-passout", "pass:example", "-out", "client-locked.key")

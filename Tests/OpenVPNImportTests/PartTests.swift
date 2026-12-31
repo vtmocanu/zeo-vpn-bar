@@ -25,6 +25,77 @@ import VPNCore
         }
     }
 
+    // MARK: PKCS#12
+
+    /// What the app takes out of such a file: PEM text, the own certificate
+    /// first.
+    private func opened(_ names: String...) throws -> SecretBytes {
+        let keys = try ImportKeys.shared.get()
+        return SecretBytes(copying: Array(names.map { keys[$0] }.joined().utf8))
+    }
+
+    private func withPKCS12(_ blocks: [String: String] = [:], _ contents: borrowing SecretBytes) throws -> OpenVPNSettings {
+        var whole = try OpenVPNFile(SecretBytes(copying: Array(file("pkcs12 /tmp/client.p12", blocks: blocks).utf8)))
+        let part = try #require(whole.missingParts.first)
+        let count = whole.missingParts.count
+        #expect(count == 1 && part.isPKCS12 && part.fileName == "client.p12")
+        try whole.add(contents, for: part)
+        let result = try whole.finish()
+        let hasKey = result.clientKey != nil
+        #expect(hasKey)
+        return result.settings
+    }
+
+    @Test(arguments: [false, true])
+    func aPKCS12FileGivesCertificateKeyAndAuthority(ownAuthority: Bool) throws {
+        let keys = try ImportKeys.shared.get()
+        // With an authority in the file itself, that one counts.
+        let settings = try withPKCS12(ownAuthority ? ["ca": keys["old-root.crt"]] : [:], opened("client.crt", "ca.crt", "client-rsa.key"))
+        #expect(try #require(settings.clientCertificate).filter { !$0.isWhitespace } == keys["client.crt"].filter { !$0.isWhitespace })
+        guard case .authority(let text, _, _) = settings.trust else { Issue.record("other trust"); return }
+        #expect(settings.notes.contains(.authorityFromPKCS12(["Example ca"])) == !ownAuthority)
+        #expect(text.filter { !$0.isWhitespace } == keys[ownAuthority ? "old-root.crt" : "ca.crt"].filter { !$0.isWhitespace })
+    }
+
+    @Test func aPKCS12FileThatDoesNotFitIsRefused() throws {
+        func reasons(_ names: [String]) throws -> [OpenVPNRefusal.Reason] {
+            let keys = try ImportKeys.shared.get()
+            do { _ = try withPKCS12([:], SecretBytes(copying: Array(names.map { keys[$0] }.joined().utf8))) } catch let error as OpenVPNRefusals {
+                return error.refusals.map(\.reason)
+            } catch let error as OpenVPNRefusal { return [error.reason] }
+            return []
+        }
+        #expect(try reasons(["client.crt", "client.key"]) == [.missing])
+        #expect(try reasons(["client.crt", "ca.crt", "ec.key"]) == [.keyDoesNotMatch])
+        #expect(try reasons(["client.crt", "short.crt", "client.key"]) == [.certificateKeyTooShort])
+        #expect(try reasons(["client.crt", "ca.crt"]) == [.invalidKey])
+        #expect(try reasons(["client.key"]) == [.invalidCertificate])
+        // An intermediate that the file's own authority does not have.
+        // One with the same name as its issuer can be signed by another key.
+        for other in ["sha1.crt", "next-ca.crt"] {
+            #expect(throws: OpenVPNRefusals([OpenVPNRefusal(.intermediateCertificates, option: "pkcs12", line: 5)])) {
+                try withPKCS12(["ca": ImportKeys.shared.get()["ca.crt"]], opened("client.crt", "ca.crt", other, "client.key"))
+            }
+        }
+    }
+
+    @Test func onlyItsOwnKeyMakesACertificateSelfSigned() throws {
+        let keys = try ImportKeys.shared.get()
+        func isSelfSigned(_ name: String) throws -> Bool {
+            let body = keys[name].split(separator: "\n").filter { !$0.hasPrefix("-") }.joined()
+            let data = try #require(Data(base64Encoded: body))
+            return try #require(ImportedCertificate(data)).isSelfSigned
+        }
+        for name in ["ca.crt", "old-root.crt", "ec.crt"] { #expect(try isSelfSigned(name)) }
+        for name in ["client.crt", "next-ca.crt"] { #expect(try !isSelfSigned(name)) }
+    }
+
+    @Test func pkcs12IsAFileOfItsOwnAndTheOnlyOne() throws {
+        let keys = try ImportKeys.shared.get()
+        #expect(reasons(try file("pkcs12 a.p12")) == [.certificateTwice])
+        #expect(reasons(try file(blocks: ["ca": keys["ca.crt"], "pkcs12": "QUJD\n"])).contains(.onlyAsFile))
+    }
+
     @Test func textAroundACertificateIsDropped() throws {
         let keys = try ImportKeys.shared.get()
         let found = try settings(file(blocks: [
