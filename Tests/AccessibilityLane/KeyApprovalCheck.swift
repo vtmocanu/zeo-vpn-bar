@@ -50,9 +50,10 @@ final class KeyApprovalCheck {
         }
     }
 
-    /// Long enough for a wrongly taken answer to reach the store.
+    /// No wait is needed: an answer to the review writes in one step, and the
+    /// stand-in reads behind it. An answer to the editor's question takes more
+    /// steps, so there `saveHasEnded` or the closed editor comes first.
     private func requireStored(_ expected: Stored, _ reason: StaticString) throws {
-        Thread.sleep(forTimeInterval: 0.4)
         guard try stored() == expected else { throw LiveStop.failed(reason) }
     }
 
@@ -125,9 +126,19 @@ final class KeyApprovalCheck {
         return try waitSheet(ServerKeyQuestion.title, says: text, "question-missing")
     }
 
+    /// Save is switched off from its press until all its work is done, also
+    /// that of an answer which was wrongly taken. An editor that closed saved.
+    private func saveHasEnded() throws {
+        _ = try c.clock.wait(10, "save-did-not-end") { () -> Bool? in
+            guard try c.editor() != nil else { throw LiveStop.failed("editor-closed-without-an-approval") }
+            return try c.isEnabled(editor.control("Save")) ? true : nil
+        }
+    }
+
     /// The question went without an approval: nothing is stored, and the editor
     /// is still there with what was typed.
     private func requireKept() throws {
+        try saveHasEnded()
         try requireStored(Stored(profiles: 1, changed: .saved, new: .noProfile), "stored-without-an-approval")
         guard c.string(try editor.control("Name"), kAXValueAttribute) == KeyApprovalServer.newName,
               c.string(try editor.control("Server 1 host"), kAXValueAttribute) == KeyApprovalServer.host else { throw LiveStop.failed("typed-text-lost") }

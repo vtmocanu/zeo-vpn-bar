@@ -143,7 +143,10 @@ func runKeyApprovalHost(_ folder: RehearsalFolder) throws {
             } else if parts == ["window"] {
                 Task { @MainActor in model.opensMainWindow = true }
             } else if parts == ["stored"] {
-                Task { @MainActor in
+                // Behind everything that the app has begun: the main thread takes
+                // the turns in order, and the store takes no other before a write
+                // that already waits there.
+                Task(priority: .low) { @MainActor in
                     // Read from the store, not from the app's list of it.
                     guard let profiles = try? await model.profileStore.profiles() else { return }
                     signInEvent("changed-pin", KeyApprovalPin(profiles.first { $0.id == changed }).rawValue)
