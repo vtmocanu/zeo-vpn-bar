@@ -12,9 +12,12 @@ Clone the repository, install the pinned tools, and run the reusable-module chec
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
 cd zeo-vpn-bar
 devbox install
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task build
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task test
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
+task build
+task test
 ```
+
+The `PATH` holds only for this Terminal window; set it again in a new one. If you call Swift yourself, use [Scripts/native-swift/swift](Scripts/native-swift/swift) in place of `swift`, as the tasks do: the default build system of Xcode 27 does not link these tests yet ([#7](https://github.com/vtmocanu/zeo-vpn-bar/issues/7)).
 
 The x86_64 half of the stack build runs a self-test under Rosetta 2. The stack build is `Scripts/build-openconnect.sh`; [ThirdParty/LICENSES.md](ThirdParty/LICENSES.md) lists every component it links, with its licence.
 
@@ -44,7 +47,8 @@ Do not run the gate under `devbox run` or `devbox shell`: on macOS that exports 
 
 ```bash
 devbox install
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task gate
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
+task gate
 ```
 
 `task gate` runs every check below, in the order listed, and is fail-fast: a red run names one failure, and later targets have not run. Fix it and rerun, or run one target on its own (`task <target>`); see [Taskfile.yml](Taskfile.yml)'s header for why it is serial rather than concurrent and for `task`'s exit-code convention. "CI job (step)" names the `.github/workflows/test.yml` job and step that runs the same target, or the other workflow where the row names one.
@@ -60,7 +64,7 @@ PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task gate
 | `test:private-content-scanner` (about 2-4 minutes, load-dependent) | `compile-checks` ("Self-test the private-content scanner") | M9 eventual-public hygiene criterion, self-test only (fake literals; the real scan needs a local pattern file and never runs in CI) |
 | `test:scan-deps` (a few seconds) | `scans` ("Self-test the dependency scan with a stub grype"), and `scan-deps` in `.github/workflows/scan-deps.yml` ("Self-test the dependency scan with a stub grype") | PRD #3 M2 follow-up: the dependency scan's verdicts, offline with a stub grype and no database: a clean pass listing ignored matches, a stale ignore rule, a missing scoped-ignore probe, a named High match, a missing control CVE, a control or threshold control that does not fail, a grype error, the wrong grype version, and the CI refusal |
 | `test:find-tested-run` (a few seconds) | `scans` ("Self-test the search for an earlier run") | Which earlier run may stand in for the long jobs on `main`, offline with a stub `gh`: a run of someone else, of another commit or tree, or with a job that is missing or did not pass never does |
-| `test:checked-tests` (a few seconds) | `scans` ("Self-test the end of a frozen test run") | A hosted test run that prints nothing for 5 minutes, or 10 with Thread Sanitizer, prints the functions it stands in, ends and fails |
+| `test:checked-tests` (a few seconds) | `scans` ("Self-test the end of a frozen test run") | A hosted test run that prints nothing for 5 minutes, 10 with Thread Sanitizer, or 20 with the OpenVPN runner, prints the functions it stands in, ends and fails |
 | `test:openconnect-build-lock` (about 10 seconds) | `app-and-route-slice` ("Test the stack build lock") | PRD #3 M2: the OpenConnect stack build lock, with stub builds: three concurrent waiters build once and all succeed, a holder killed mid-build releases the lock to the next waiter, and a leftover lock file blocks nothing |
 | `build` | `unit-tests` ("Build modules") | Required in CI: SwiftPM build and unit tests |
 | `build:release` | `compile-checks` ("Build modules in the release configuration") | PRD #3 M1: the release configuration is type-checked, so code only the signed path compiles cannot rot; PRD #3 M2: the release `RunnerTrust` objects carry no ad hoc verifier marker |
@@ -98,14 +102,15 @@ controls. They do not replace a root run or the live daemon lane.
 The separate debug lanes are prepared and checked as the desktop user.
 `privileged:build` prepares the stack and builds the crypto-bearing desktop
 fixture from its nested package, then stages it beside the root lane.
-Plain `build` and `build:release` remain stack-free:
+`build`, `build:release` and `app:build` also build or reuse the stack first:
 
 ```sh
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:build
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:self-test
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task app:build
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:command
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:accessibility
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
+task privileged:build
+task privileged:self-test
+task app:build
+task privileged:command
+task privileged:accessibility
 ```
 
 The command targets print instructions; they do not run sudo or grant privacy
