@@ -680,7 +680,8 @@ func startRequest(
     gateway: IPAddressLiteral = fixtureGateway,
     leftOut: [String] = [],
     added: [String] = [],
-    names: [String] = []
+    names: [String] = [],
+    servers: [String] = []
 ) throws -> EngineStartRequest {
     let identity: EngineClientIdentity? = withIdentity
         ? try EngineClientIdentity(passphrase: SecretBytes(copying: fixturePassphrase), pkcs12: SecretBytes(copying: fixturePKCS12))
@@ -698,7 +699,8 @@ func startRequest(
         clientIdentity: identity,
         excludedRoutes: leftOut.map { IPPrefix(rawValue: $0)! },
         includedRoutes: added.map { IPPrefix(rawValue: $0)! },
-        extraDomains: names.map { DNSDomain(rawValue: $0)! }
+        extraDomains: names.map { DNSDomain(rawValue: $0)! },
+        dnsServers: servers.map { IPAddressLiteral(rawValue: $0)! }
     )
 }
 

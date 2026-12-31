@@ -54,6 +54,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
     private let excludedRoutes: [IPPrefix]
     private let includedRoutes: [IPPrefix]
     private let extraDomains: [DNSDomain]
+    private let dnsServers: [IPAddressLiteral]
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
 
@@ -67,12 +68,14 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         clientIdentity: consuming EngineClientIdentity?,
         excludedRoutes: [IPPrefix] = [],
         includedRoutes: [IPPrefix] = [],
-        extraDomains: [DNSDomain] = []
+        extraDomains: [DNSDomain] = [],
+        dnsServers: [IPAddressLiteral] = []
     ) throws {
         try EngineStartRequest.validateCookie(cookie)
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
         let includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
         let extraDomains = try EngineStartRequest.validateExtraDomains(extraDomains)
+        let dnsServers = try EngineStartRequest.validateDNSServers(dnsServers)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -83,6 +86,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         self.excludedRoutes = excludedRoutes
         self.includedRoutes = includedRoutes
         self.extraDomains = extraDomains
+        self.dnsServers = dnsServers
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -103,6 +107,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         let excludedRoutes = self.excludedRoutes
         let includedRoutes = self.includedRoutes
         let extraDomains = self.extraDomains
+        let dnsServers = self.dnsServers
         let cookie = self.cookie
         let clientIdentity = self.clientIdentity
         return try EngineStartRequest(
@@ -118,7 +123,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
             clientIdentity: clientIdentity,
             excludedRoutes: excludedRoutes,
             includedRoutes: includedRoutes,
-            extraDomains: extraDomains
+            extraDomains: extraDomains,
+            dnsServers: dnsServers
         )
     }
 }

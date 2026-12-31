@@ -68,6 +68,11 @@ final class SupervisedEngine: @unchecked Sendable {
     let addedRoutes: [IPPrefix]
     /// The names it adds, by the same rule.
     let addedDomains: [DNSDomain]
+    /// The DNS servers it sets in place of the gateway's, by the same rule.
+    let ownDNSServers: [IPAddressLiteral]
+    /// What the gateway sent last, when `ownDNSServers` took the place of a
+    /// part of it: the status shows this, everything else uses the other.
+    private var sentMetadata: EngineNetworkMetadata?
     private var networkReportValue: RouteSliceApplier.Report?
     /// What the route plan installed in this attempt, refreshed by every
     /// takeover. Kept once applying succeeded, even if publication or a
@@ -211,13 +216,15 @@ final class SupervisedEngine: @unchecked Sendable {
         dnsSubject: DNSSubject? = nil,
         leftOutRoutes: [IPPrefix] = [],
         addedRoutes: [IPPrefix] = [],
-        addedDomains: [DNSDomain] = []
+        addedDomains: [DNSDomain] = [],
+        ownDNSServers: [IPAddressLiteral] = []
     ) {
         self.routeSlice = routeSlice
         self.dnsSubject = dnsSubject
         self.leftOutRoutes = leftOutRoutes
         self.addedRoutes = addedRoutes
         self.addedDomains = addedDomains
+        self.ownDNSServers = ownDNSServers
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
@@ -242,6 +249,15 @@ final class SupervisedEngine: @unchecked Sendable {
 
     var currentMetadata: EngineNetworkMetadata? { lock.withLock { metadata } }
 
+    /// The settings this attempt uses, from what the gateway sent. Never the
+    /// gateway's DNS servers when the user set others: nil then ends it.
+    func used(_ sent: EngineNetworkMetadata) -> EngineNetworkMetadata? {
+        guard !ownDNSServers.isEmpty else { return sent }
+        guard let used = try? sent.using(dnsServersOf: ownDNSServers) else { return nil }
+        lock.withLock { sentMetadata = sent }
+        return used
+    }
+
     /// The wire status. Never waits.
     func status() -> EngineStatusResult? {
         lock.withLock {
@@ -257,7 +273,7 @@ final class SupervisedEngine: @unchecked Sendable {
             return try? EngineStatusResult(
                 engineState: state,
                 interfaceName: interface?.name,
-                metadata: state == .starting ? nil : metadata,
+                metadata: state == .starting ? nil : metadata.map { sentMetadata ?? $0 },
                 exitReason: reason,
                 diagnostics: diagnostics
             )

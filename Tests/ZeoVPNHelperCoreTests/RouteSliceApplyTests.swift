@@ -38,10 +38,10 @@ private func sliceStatus(_ fixture: EngineFixture, _ lease: CreatedLease, profil
 
 /// Starts a route-slice engine and brings its runner up with `metadata`.
 private func startSlice(_ fixture: EngineFixture, metadata: EngineNetworkMetadata, leftOut: [String] = [],
-                        added: [String] = [], names: [String] = []) async throws -> (CreatedLease, FakeRunner) {
+                        added: [String] = [], names: [String] = [], servers: [String] = []) async throws -> (CreatedLease, FakeRunner) {
     let lease = try fixture.lease(profileA, 1)
     guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1), leftOut: leftOut, added: added,
-                                                                    names: names),
+                                                                    names: names, servers: servers),
                                                    connection: fixture.connection, routeSlice: true) else {
         throw LeaseTestError.unexpectedBody
     }
@@ -905,6 +905,35 @@ struct RouteSliceScopedDNSTests {
         let path = rig.fixture.sandbox.root + "/dns-pilot/" + DNSPilotProposal.fileName(for: profileA.rawValue)
         let proposal = try #require(DNSPilotProposal.parse(try Data(contentsOf: URL(fileURLWithPath: path))))
         #expect(proposal.subject.domains.map(\.rawValue) == ["corp.test"] && proposal.subject.profileDomains.map(\.rawValue) == [name])
+    }
+
+    @Test("the user's DNS servers take the gateway's place, also when it sends none; the status still says what the gateway sent", arguments: [["192.0.2.53"], []])
+    func ownServers(sent: [String]) async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let metadata = try routedMetadata(dns: sent, split: ["corp.test"])
+        let (lease, runner) = try await startSlice(rig.fixture, metadata: metadata, servers: ["198.51.100.53"])
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        let expected = try ResolverEntry(servers: [address("198.51.100.53")], matchDomains: [DNSDomain(rawValue: "corp.test")!], interfaceName: nil)
+        #expect(try rig.store.value(#require(rig.store.keys.first)) == .entry(expected))
+        #expect(rig.status(lease)?.metadata == metadata && rig.status(lease)?.network?.ownDNSServers == [address("198.51.100.53")])
+        // Other servers of the gateway change nothing: they are not used.
+        runner.push(.reconnecting)
+        runner.push(.metadata(try routedMetadata(dns: ["192.0.2.54"], split: ["corp.test"])))
+        #expect(await eventually { rig.status(lease)?.metadata?.dnsServers == [address("192.0.2.54")] && rig.status(lease)?.engineState == .up })
+        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        #expect(rig.store.keys.count == 1)
+    }
+
+    @Test("own DNS servers that are not approved, or that no route leads to: no DNS, and never the gateway's in their place",
+          arguments: ["198.51.100.54", "192.0.2.53"])
+    func ownServersNotUsable(server: String) async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, servers: [server])
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .publicationHeld)
+        #expect(rig.store.keys.isEmpty && rig.table.installs == 0)
     }
 
     @Test("an added name macOS does not list for the approved servers: never configured, everything withdrawn")

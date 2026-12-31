@@ -242,6 +242,9 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// The names the user adds that this attempt was started with, in
     /// alphabetical order: asked for, not proof that they are published.
     public let addedDomains: [DNSDomain]
+    /// The DNS servers the user set in place of the gateway's for this
+    /// attempt, in their order; empty when it uses the gateway's.
+    public let ownDNSServers: [IPAddressLiteral]
     /// Skipped entries omitted beyond `maximumSkipped`.
     public let skippedOverflow: UInt32
     public let dnsServersNotApplied: UInt16
@@ -271,7 +274,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
                 failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = [],
                 dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, leftOutRoutes: [IPPrefix] = [], addedRoutes: [IPPrefix] = [],
-                addedDomains: [DNSDomain] = [], requestedReconnects: Int = 0) throws {
+                addedDomains: [DNSDomain] = [], ownDNSServers: [IPAddressLiteral] = [], requestedReconnects: Int = 0) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
@@ -283,6 +286,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
               (try? NetworkPolicy.validated(leftOutRoutes)) == leftOutRoutes,
               (try? NetworkPolicy.validatedIncluded(addedRoutes)) == addedRoutes, Set(addedRoutes).isDisjoint(with: leftOutRoutes),
               (try? NetworkPolicy.validatedExtra(addedDomains)) == addedDomains,
+              (try? NetworkPolicy.validatedServers(ownDNSServers)) != nil,
               let requestedReconnects = UInt16(exactly: requestedReconnects)
         else { throw EngineResultError.inconsistentStatus }
         self.installedRouteCount = UInt16(installedRouteCount); self.protectionRouteCount = UInt16(protectionRouteCount)
@@ -293,6 +297,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.leftOutRoutes = leftOutRoutes
         self.addedRoutes = addedRoutes
         self.addedDomains = addedDomains
+        self.ownDNSServers = ownDNSServers
         self.dns = dns
         self.dnsPlan = dnsPlan
         self.dnsSkippedDomains = dnsSkippedDomains

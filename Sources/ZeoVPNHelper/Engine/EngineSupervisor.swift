@@ -97,6 +97,7 @@ final class EngineSupervisor: @unchecked Sendable {
         let dnsSubject = (try? VPNEndpoint(host: request.connectURL.host, port: Int(request.connectURL.port)))
             .map { SupervisedEngine.DNSSubject(endpoint: $0, pin: request.serverPin) }
         let leftOutRoutes = request.excludedRoutes, addedRoutes = request.includedRoutes, addedDomains = request.extraDomains
+        let ownDNSServers = request.dnsServers
         let engine = SupervisedEngine(
             leaseID: leaseID,
             profileID: profileID,
@@ -108,7 +109,8 @@ final class EngineSupervisor: @unchecked Sendable {
             dnsSubject: dnsSubject,
             leftOutRoutes: leftOutRoutes,
             addedRoutes: addedRoutes,
-            addedDomains: addedDomains
+            addedDomains: addedDomains,
+            ownDNSServers: ownDNSServers
         )
         #if ZEOVPN_ROUTE_SLICE
         // Read before the lock (a ledger call); an engine journaled after
@@ -186,7 +188,7 @@ final class EngineSupervisor: @unchecked Sendable {
                                                       dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis,
                                                       dnsHold: engine.dnsHold, leftOutRoutes: engine.leftOutRoutes,
                                                       addedRoutes: engine.addedRoutes, addedDomains: engine.addedDomains,
-                                                      unapprovedDomains: driver?.authorization.unapprovedDomains ?? [],
+                                                      unapprovedDomains: driver?.authorization.unapprovedDomains ?? [], ownDNSServers: engine.ownDNSServers,
                                                       localRanges: engine.localRanges,
                                                       requestedReconnects: engine.requestedReconnects),
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
@@ -791,8 +793,8 @@ final class EngineSupervisor: @unchecked Sendable {
                 engine.appendDiagnostic(line)
             case .tlsConnected:
                 _ = ledger.removeEngineIdentityFile(leaseID: engine.leaseID)
-            case .up(let metadata):
-                guard metadata.gatewayAddress == engine.gatewayAddress else {
+            case .up(let sent):
+                guard sent.gatewayAddress == engine.gatewayAddress, let metadata = engine.used(sent) else {
                     violation(engine)
                     return
                 }
@@ -846,8 +848,8 @@ final class EngineSupervisor: @unchecked Sendable {
                 // Readiness and readback evidence from before the reconnect no longer counts.
                 dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control.reconnectStarted()
                 #endif
-            case .reconnected(let metadata):
-                guard metadata.gatewayAddress == engine.gatewayAddress else {
+            case .reconnected(let sent):
+                guard sent.gatewayAddress == engine.gatewayAddress, let metadata = engine.used(sent) else {
                     violation(engine)
                     return
                 }
@@ -1184,7 +1186,7 @@ final class EngineSupervisor: @unchecked Sendable {
                               dnsDiagnosis: EngineNetworkReport.DNSDiagnosis? = nil,
                               dnsHold: EngineNetworkReport.DNSHold? = nil, leftOutRoutes: [IPPrefix] = [],
                               addedRoutes: [IPPrefix] = [], addedDomains: [DNSDomain] = [],
-                              unapprovedDomains: [DNSDomain] = [], localRanges: [IPPrefix: LocalRange] = [:],
+                              unapprovedDomains: [DNSDomain] = [], ownDNSServers: [IPAddressLiteral] = [], localRanges: [IPPrefix: LocalRange] = [:],
                               requestedReconnects: Int = 0) -> EngineNetworkReport? {
         guard let metadata, report != nil || failure != nil else { return nil }
         let dns = RouteSlicePlan.dnsNotApplied(metadata)
@@ -1252,7 +1254,8 @@ final class EngineSupervisor: @unchecked Sendable {
             // driver still proving readiness carry none.
             dnsDiagnosis: dnsLabel.flatMap(Self.dnsState) == nil ? nil : dnsDiagnosis,
             dnsHold: dnsState == .publicationHeld ? dnsHold : nil, leftOutRoutes: leftOutRoutes,
-            addedRoutes: addedRoutes, addedDomains: addedDomains, requestedReconnects: min(requestedReconnects, Int(UInt16.max)))
+            addedRoutes: addedRoutes, addedDomains: addedDomains, ownDNSServers: ownDNSServers,
+            requestedReconnects: min(requestedReconnects, Int(UInt16.max)))
     }
 
     /// M3 D5: the published plan as the status reports it. Nil only if it

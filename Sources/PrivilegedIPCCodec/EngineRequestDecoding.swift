@@ -242,6 +242,7 @@ extension WireEnvelopeCodec {
             }
         }
         let excludedTexts = try texts("excludedRoutes"), includedTexts = try texts("includedRoutes"), extraTexts = try texts("extraDomains")
+        let serverTexts = try texts("dnsServers")
         guard secrets.cookiePresence == .string,
               secrets.passphrasePresence == .string || secrets.passphrasePresence == .null,
               secrets.pkcs12Presence == .array || secrets.pkcs12Presence == .null,
@@ -264,8 +265,9 @@ extension WireEnvelopeCodec {
         let excludedRoutes = excludedTexts.compactMap(IPPrefix.init(rawValue:))
         let includedRoutes = includedTexts.compactMap(IPPrefix.init(rawValue:))
         let extraDomains = extraTexts.compactMap(DNSDomain.init(rawValue:))
+        let dnsServers = serverTexts.compactMap(IPAddressLiteral.init(rawValue:))
         guard excludedRoutes.count == excludedTexts.count, includedRoutes.count == includedTexts.count,
-              extraDomains.count == extraTexts.count else { throw CodecSemanticError(.invalidArgument) }
+              extraDomains.count == extraTexts.count, dnsServers.count == serverTexts.count else { throw CodecSemanticError(.invalidArgument) }
         let capability: LeaseCapability
         do {
             capability = try LeaseCapability(
@@ -306,7 +308,8 @@ extension WireEnvelopeCodec {
                 clientIdentity: identity.take(),
                 excludedRoutes: excludedRoutes,
                 includedRoutes: includedRoutes,
-                extraDomains: extraDomains
+                extraDomains: extraDomains,
+                dnsServers: dnsServers
             )
         } catch {
             throw CodecSemanticError(.invalidArgument)

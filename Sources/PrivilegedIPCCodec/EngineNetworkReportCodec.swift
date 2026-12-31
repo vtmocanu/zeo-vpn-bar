@@ -6,7 +6,7 @@ import VPNCore
 /// every count bounded; unknown tokens refused.
 public enum EngineNetworkReportCodec {
     static let keys: Set<String> = [
-        "addedDomains", "addedRoutes", "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "leftOutRoutes", "protectionRouteCount",
+        "addedDomains", "addedRoutes", "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "leftOutRoutes", "ownDNSServers", "protectionRouteCount",
         "requestedReconnects", "retainedProtectionCount", "reusedHostRouteCount", "skipped", "skippedOverflow",
     ]
 
@@ -23,6 +23,7 @@ public enum EngineNetworkReportCodec {
             "failure": report.failure.map { .string($0.rawValue) } ?? .null,
             "installedRouteCount": CodecScalars.numberToken(report.installedRouteCount),
             "leftOutRoutes": .array(report.leftOutRoutes.map { .string($0.rawValue) }),
+            "ownDNSServers": .array(report.ownDNSServers.map { .string($0.rawValue) }),
             "protectionRouteCount": CodecScalars.numberToken(report.protectionRouteCount),
             "requestedReconnects": CodecScalars.numberToken(report.requestedReconnects),
             "retainedProtectionCount": CodecScalars.numberToken(report.retainedProtectionCount),
@@ -42,6 +43,7 @@ public enum EngineNetworkReportCodec {
               case .array(let rawLeftOut)? = value.member("leftOutRoutes"), rawLeftOut.count <= NetworkPolicy.maximumExcludedRoutes,
               case .array(let rawAdded)? = value.member("addedRoutes"), rawAdded.count <= NetworkPolicy.maximumIncludedRoutes,
               case .array(let rawNames)? = value.member("addedDomains"), rawNames.count <= NetworkPolicy.maximumExtraDomains,
+              case .array(let rawServers)? = value.member("ownDNSServers"), rawServers.count <= NetworkPolicy.maximumDNSServers,
               let failureValue = value.member("failure"), let dnsValue = value.member("dns")
         else { return nil }
         let dns: EngineNetworkReport.DNSState?, dnsPlan: EngineNetworkReport.DNSPlan?
@@ -75,12 +77,15 @@ public enum EngineNetworkReportCodec {
         let leftOut = rawLeftOut.compactMap { CodecScalars.string(from: $0).flatMap(IPPrefix.init(rawValue:)) }
         let added = rawAdded.compactMap { CodecScalars.string(from: $0).flatMap(IPPrefix.init(rawValue:)) }
         let names = rawNames.compactMap { CodecScalars.string(from: $0).flatMap(DNSDomain.init(rawValue:)) }
-        guard leftOut.count == rawLeftOut.count, added.count == rawAdded.count, names.count == rawNames.count else { return nil }
+        let ownServers = rawServers.compactMap { CodecScalars.string(from: $0).flatMap(IPAddressLiteral.init(rawValue:)) }
+        guard leftOut.count == rawLeftOut.count, added.count == rawAdded.count, names.count == rawNames.count,
+              ownServers.count == rawServers.count else { return nil }
         return try? EngineNetworkReport(installedRouteCount: installed, protectionRouteCount: protections, reusedHostRouteCount: reused,
                                         retainedProtectionCount: retained, skipped: skipped, skippedOverflow: overflow,
                                         dnsServersNotApplied: servers, dnsDomainsNotApplied: domains, failure: failure, dns: dns,
                                         dnsPlan: dnsPlan, dnsSkippedDomains: dnsSkippedDomains, dnsDiagnosis: dnsDiagnosis, dnsHold: dnsHold,
-                                        leftOutRoutes: leftOut, addedRoutes: added, addedDomains: names, requestedReconnects: reconnects)
+                                        leftOutRoutes: leftOut, addedRoutes: added, addedDomains: names, ownDNSServers: ownServers,
+                                        requestedReconnects: reconnects)
     }
 
     /// `owner` is present exactly for `ownedByOtherProfile`, as a canonical
