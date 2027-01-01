@@ -120,7 +120,13 @@ func rootRouteSliceRouterChange(_ lane: RootRouteSliceMulti, cancellation: LaneC
         do {
             guard try way.set(other) else { throw test.end(.inconclusive, "own-route-not-changed") }
             guard try wait(.seconds(15), { try observe(moved) == .matching }) else { throw test.end(.caseFailed, "protection-did-not-follow") }
-        } catch { window.stop(); throw error }
+        } catch {
+            window.stop()
+            guard !cancellation.isRequested else { throw error }
+            // A look without the route counts more than a case that could not be decided.
+            do { try window.record(test.name + "-window") } catch { throw test.end(.caseFailed, "protection-missing") }
+            throw error
+        }
         window.stop()
         try window.record(test.name + "-window")
         try requireBoth()

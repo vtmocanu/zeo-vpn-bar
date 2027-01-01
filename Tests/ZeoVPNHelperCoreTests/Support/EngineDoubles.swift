@@ -221,10 +221,7 @@ final class FakeAddressTable: InterfaceAddressTable, @unchecked Sendable {
     @Guarded var firstReadGate: Gate? = nil
 
     func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral>? {
-        let gate: Gate? = lock.withLock {
-            defer { firstReadGate = nil }
-            return firstReadGate
-        }
+        let gate = lock.withLock { $firstReadGate.take() }
         gate?.wait()
         return lock.withLock { addresses }
     }
@@ -819,8 +816,7 @@ final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
     @Guarded var afterAttachedRead: (@Sendable () -> Void)? = nil
     func attachedNetworks() -> [LocalNetwork]? {
         let (answer, then) = lock.withLock {
-            defer { afterAttachedRead = nil }
-            return (attached ?? lans?.map { LocalNetwork(prefix: $0, interfaceIndex: 5) }, afterAttachedRead)
+            (attached ?? lans?.map { LocalNetwork(prefix: $0, interfaceIndex: 5) }, $afterAttachedRead.take())
         }
         then?()
         return answer
