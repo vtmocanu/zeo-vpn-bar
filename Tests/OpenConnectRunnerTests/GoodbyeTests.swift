@@ -90,6 +90,18 @@ private final class GoodbyeFixture {
     #expect(fixture.control.hasBegunGoodbye)
 }
 
+/// Nobody reads the channel after the stop, so its end is not seen. The limit
+/// does not need it.
+@Test func aHelperThatEndsAfterTheStopChangesNothingOfTheLimit() throws {
+    let fixture = try GoodbyeFixture(limit: .milliseconds(200))
+    let gateway = try fixture.connect()
+    fixture.control.setStanding(true)
+    try fixture.stop()
+    #expect(shutdown(fixture.helper, SHUT_RDWR) == 0)
+    #expect(fixture.control.hasBegunGoodbye)
+    #expect(fixture.isShut(gateway, within: 10_000))
+}
+
 @Test func aStopWithoutAStandingConnectionIsForcedAtOnce() throws {
     let fixture = try GoodbyeFixture(limit: .seconds(600))
     let gateway = try fixture.connect()
