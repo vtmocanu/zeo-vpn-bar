@@ -152,6 +152,7 @@ While it is connected:
 | "This server wants to carry all your traffic. Zeo does not do that yet." | See [What goes through the VPN](#what-goes-through-the-vpn) |
 | "A route of the server could not be read." | One of the VPN's networks may not work. Tell your administrator |
 | "This server asks to block IPv4, IPv6 or DNS outside the VPN. Zeo does not do that." | Do not use Zeo for this VPN if you must keep that rule. Ask your administrator |
+| Connected, but nothing loads | The server may be an old one that uses another encryption than your file says, without telling Zeo. Ask your administrator which cipher the server uses, and for a file that names it |
 | Connected, but a name does not open | Look at the VPN's page: its names may still wait for your approval |
 
 A new file from your administrator goes into the same VPN with "Import New File…" on its page. It keeps the VPN's name and username.
