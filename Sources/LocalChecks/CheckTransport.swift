@@ -19,6 +19,8 @@ enum AttemptOutcome: Equatable, Sendable {
     /// The connection was not made.
     case refused
     case failed
+    /// Only through a VPN's tunnel: it took no connection, or its period ended.
+    case notSent
     /// Cancelled before it was decided.
     case interrupted
 }

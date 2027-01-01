@@ -51,7 +51,12 @@ final class GuardTableDouble: ResolverGuardTable, @unchecked Sendable {
         onDump?()
         return try lock.withLock {
             dumpCount += 1
-            if failDumps > 0 { failDumps -= 1; throw GuardTableError.unavailable }
+            let fails = $failDumps.update { left in
+                guard left > 0 else { return false }
+                left -= 1
+                return true
+            }
+            if fails { throw GuardTableError.unavailable }
             if failDumpNumbers.contains(dumpCount) { throw GuardTableError.unavailable }
             return storage
         }

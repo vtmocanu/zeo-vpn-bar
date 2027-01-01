@@ -798,16 +798,19 @@ private final class DNSFixture: @unchecked Sendable {
     /// `reapTimeout` is long, so that a busy Mac does not end the attempt before
     /// its clean-up: the next start would be refused until that is done. Only
     /// a test in which something hangs on purpose takes a short one.
-    init(alsoRendered: [String] = [], body: ((String) -> String)? = nil, reapTimeout: Duration = .seconds(10), withholdKill: Bool = false,
+    /// A VPN's entry that macOS does not render goes after 10 seconds, so a test
+    /// with two VPNs names the second one's (`renderedForSecond`) as well.
+    init(alsoRendered: [String] = [], renderedForSecond: [String] = [], body: ((String) -> String)? = nil, reapTimeout: Duration = .seconds(10), withholdKill: Bool = false,
          routeCheckInterval: Duration? = nil, networkApplyTimeout: Duration? = nil) throws {
         directory = TestFolders.run.appendingPathComponent("zeo-dns-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        let added = alsoRendered.enumerated().map { index, name in
+        let more = alsoRendered.map { ($0, "198.51.100.53") } + renderedForSecond.map { ($0, "203.0.113.153") }
+        let added = more.enumerated().map { index, entry in
             """
 
             resolver #\(index + 3)
-              domain   : \(name)
-              nameserver[0] : 198.51.100.53
+              domain   : \(entry.0)
+              nameserver[0] : \(entry.1)
               flags    : Supplemental, Request A records
               reach    : 0x00000002 (Reachable)
               order    : 100000
@@ -1222,7 +1225,7 @@ struct RouteSliceScopedDNSTests {
 
     @Test("a name that competes with the other VPN's is held for the later one, whichever side added it; its other names go in", arguments: [false, true])
     func pilotAddedNameOverlap(laterAdds: Bool) async throws {
-        let rig = try DNSFixture()
+        let rig = try DNSFixture(alsoRendered: laterAdds ? [] : ["lab.test"], renderedForSecond: laterAdds ? ["other.test"] : [])
         try rig.grant(domains: ["corp.test"], extra: laterAdds ? [] : ["lab.test"], second: (["203.0.113.153"], [laterAdds ? "other.test" : "a.lab.test"]),
                       secondExtra: laterAdds ? ["corp.test"] : [])
         twoProfiles(rig)
@@ -1998,8 +2001,7 @@ struct RouteSliceScopedDNSTests {
         ("lab.test", "mylab.test", true),
     ])
     func pilotDomainOverlap(first: String, second: String, publishes: Bool) async throws {
-        // Rendered, or the first VPN's entry would go after 10 seconds.
-        let rig = try DNSFixture(alsoRendered: [first])
+        let rig = try DNSFixture(alsoRendered: [first], renderedForSecond: publishes ? [second] : [])
         try rig.grant(domains: [first], second: (["203.0.113.153"], [second]))
         twoProfiles(rig)
         let (a, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: [first]))
@@ -2014,7 +2016,7 @@ struct RouteSliceScopedDNSTests {
 
     @Test("a name both VPNs want stays with the first; the later one publishes its other names, and keeps only those from others")
     func pilotSameName() async throws {
-        let rig = try DNSFixture()
+        let rig = try DNSFixture(renderedForSecond: ["lab.test"])
         try rig.grant(second: (["203.0.113.153"], ["corp.test", "lab.test"]))
         twoProfiles(rig)
         let onlyA = try routedMetadata(includes: ["198.51.100.0/25"], split: ["corp.test"])

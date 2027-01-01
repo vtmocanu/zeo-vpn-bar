@@ -161,6 +161,7 @@ struct UIHarness {
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
         makeStore: ((ProfileStorePaths) -> ProfileStore)? = nil,
         identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
+        attachedNetworks: @escaping @Sendable () -> [IPPrefix] = { [] },
         notifications: FakeDelivery? = nil,
         start: Bool = true
     ) async throws -> UIHarness {
@@ -180,6 +181,7 @@ struct UIHarness {
             status: FixedHelperStatusSource(helperObservation),
             openVPN: openVPN,
             lookAtServerKey: lookAtServerKey,
+            attachedNetworks: attachedNetworks,
             makeStore: makeStore,
             identityValidator: identityValidator,
             notifications: notifications
@@ -217,6 +219,7 @@ struct UIHarness {
         status: FixedHelperStatusSource,
         openVPN: Bool,
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
+        attachedNetworks: @escaping @Sendable () -> [IPPrefix] = { [] },
         makeStore: ((ProfileStorePaths) -> ProfileStore)? = nil,
         identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
         notifications: FakeDelivery? = nil
@@ -238,6 +241,7 @@ struct UIHarness {
             )) }
         )
         if openVPN { dependencies.openVPN = OpenVPNProfiles(profiles: profileStore, credentials: credentialStore, presence: OpenVPNPresence(paths: paths)) }
+        dependencies.attachedNetworks = attachedNetworks
         if let lookAtServerKey { dependencies.lookAtServerKey = lookAtServerKey }
         if let notifications { dependencies.notifications = { notifications } }
         let model = AppModel(dependencies: dependencies).ignoringUnresponsiveHelper()

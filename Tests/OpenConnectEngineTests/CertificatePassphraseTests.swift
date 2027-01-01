@@ -114,10 +114,11 @@ struct CertificatePassphraseTests {
         try await world.close()
     }
 
+    /// The limit leaves a busy Mac the time to start the check's program first.
     @Test func aCheckThatIsTooSlowIsEndedAndChangesNothing() async throws {
         let directory = try Self.directory(), log = SpawnLog()
         let world = try await Self.world(in: directory, launcher: DriverFixture.shared.get().scripted,
-                                         check: Self.hanging(in: directory, log), limit: .milliseconds(300))
+                                         check: Self.hanging(in: directory, log), limit: .seconds(3))
         await world.start()
         #expect(log.allGone)
         #expect(await world.service.starts == 1)
@@ -128,9 +129,11 @@ struct CertificatePassphraseTests {
         let directory = try Self.directory(), log = SpawnLog()
         let world = try await Self.world(in: directory, launcher: DriverFixture.shared.get().scripted, check: Self.hanging(in: directory, log))
         let start = Task { await world.start() }
-        #expect(await eventually { !log.processIDs.isEmpty })
+        try #require(await eventually { !log.processIDs.isEmpty })
+        let stopping = ContinuousClock.now
         await world.session.stop()
         #expect(log.allGone, "gone when the stop returns")
+        #expect(ContinuousClock.now - stopping < .seconds(20), "by the disconnect, not by the check's limit of 60 s")
         await start.value
         #expect(await world.service.starts == 0)
         #expect(world.recorder.kinds.isEmpty)

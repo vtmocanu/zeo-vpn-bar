@@ -26,7 +26,7 @@ trap 'rm -rf "$temporary"' EXIT
 read_mode() {
     [[ -f "$mode_record" && ! -L "$mode_record" ]] || fail 'build mode record is missing or not a regular file'
     mode="$(cat "$mode_record")"
-    [[ "$mode" == normal || "$mode" == openvpn || "$mode" == openvpn-proof ]] \
+    [[ "$mode" == normal || "$mode" == openvpn ]] \
         || fail 'build mode record is invalid'
 }
 
@@ -48,15 +48,12 @@ verify_run() {
 }
 
 # PRD #125: ZEOVPN_OPENVPN=1 builds the OpenVPN engine into this signed run only,
-# for a test, not for an installation. ZEOVPN_OPENVPN=proof asks for the mode of
-# its root proof as well. The code of that mode is not in this version, so such a
-# build is refused at the end. Unset or 0 is a normal run; anything else is
-# refused at once.
+# for a test, not for an installation. Unset or 0 is a normal run; anything else
+# is refused.
 case "${ZEOVPN_OPENVPN:-0}" in
     0) requested=normal ;;
     1) requested=openvpn ;;
-    proof) requested=openvpn-proof ;;
-    *) fail 'ZEOVPN_OPENVPN must be 0, 1 or proof' ;;
+    *) fail 'ZEOVPN_OPENVPN must be 0 or 1' ;;
 esac
 
 if [[ "${1:-}" == '--verify' ]]; then
@@ -99,7 +96,6 @@ swift_flags='$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
 openvpn=()
 case "$mode" in
     openvpn) swift_flags+=' -DZEOVPN_OPENVPN'; openvpn=(ZEO_OPENVPN_ENGINE=YES) ;;
-    openvpn-proof) swift_flags+=' -DZEOVPN_OPENVPN -DZEOVPN_OPENVPN_PROOF'; openvpn=(ZEO_OPENVPN_ENGINE=YES) ;;
 esac
 
 if ! "$source/Scripts/build-openconnect.sh" >"$output/dependencies.log" 2>&1; then

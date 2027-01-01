@@ -73,6 +73,8 @@ struct PopoverRenderTests {
             T.row(.failed(.userCancelled), .connect, name: "Cancelled"),
             T.row(.failed(.authenticationRejected), .connect, name: "Failed"),
             T.row(.disconnected, .unavailable(.helperNotReady), name: "Unavailable"),
+            T.row(.cleanupPending(T.lease), .unavailable(.ownCleanupOpen), name: "Work VPN"),
+            T.row(.disconnected, .unavailable(.waitsForCleanup(["Work VPN"])), name: "Waits"),
         ]
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             try Self.write(Self.popover(.rows(mock), rows: mock), "popover", appearance)
@@ -369,12 +371,13 @@ struct PopoverRenderTests {
         }
     }
 
-    @Test("the editor's Routes and DNS tab: before a report, filled in, with mistakes, with only the user's own, during a connection, and in the smallest window")
+    @Test("the editor's Routes and DNS tab: before a report, filled in, with mistakes, with only the user's own, during a connection, with a hint about the local network, and in the smallest window")
     func routesTab() async throws {
         let profile = try VPNProfile(
             displayName: "Work VPN", backend: .openConnect, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
             backendExtension: .openConnect(OpenConnectEditorTests.settings()))
-        let h = try await UIHarness.make(profiles: [profile])
+        let h = try await UIHarness.make(
+            profiles: [profile], attachedNetworks: { ["198.51.100.0/24", "203.0.113.0/27"].compactMap(IPPrefix.init(rawValue:)) })
         defer { try? FileManager.default.removeItem(at: h.base) }
         let small = NSSize(width: 620, height: 480)
         func editor() -> ProfileEditor { ProfileEditor(model: h.model, mode: .edit(profile.id)) }
