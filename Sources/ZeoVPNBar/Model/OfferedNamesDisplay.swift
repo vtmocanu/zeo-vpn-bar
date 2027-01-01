@@ -86,7 +86,7 @@ struct OfferedNamesDisplay: Equatable, Sendable {
     /// the user. The app has no list of all such endings.
     static func isSharedEnding(_ name: DNSDomain) -> Bool {
         let labels = name.rawValue.split(separator: ".")
-        return labels.count == 2 && labels[1].utf8.count == 2
+        return labels.count == 2 && labels[1].count == 2
             && ["ac", "co", "com", "edu", "gob", "gouv", "gov", "ne", "net", "or", "org"].contains(labels[0])
     }
 
