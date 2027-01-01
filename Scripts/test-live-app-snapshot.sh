@@ -73,7 +73,7 @@ printf '// neutral comment\nDEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_
 cp "$temporary/config/local" "$temporary/config/own"
 printf 'ZEO_APP_BUNDLE_IDENTIFIER = com.example.my-zeo // note\n' >>"$temporary/config/own"
 [[ "$("$checker" --app-identifier "$temporary/config/own")" == com.example.my-zeo ]] || { printf 'app identifier was not reported\n' >&2; exit 1; }
-[[ "$("$checker" --signing-values "$temporary/config/own")" == "$("$checker" --signing-values "$temporary/config/local")" ]]
+[[ "$("$checker" --signing-values "$temporary/config/own")" == "$("$checker" --signing-values "$temporary/config/local")" ]] || { printf 'the app identifier changed the signing values\n' >&2; exit 1; }
 expect_bad_identifier() {
     local diagnosis="$1"; shift
     cp "$temporary/config/local" "$temporary/config/bad-identifier"
