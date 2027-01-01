@@ -78,7 +78,10 @@ final class AppModel {
 
     var storeStatus: StoreStatus = .loading
     /// Fail-closed until the store has been read.
-    var manifestInRecovery = true
+    var manifestInRecovery = true {
+        // A recovery drops what waits to be connected after the login.
+        didSet { if manifestInRecovery { reconnect.withdrawAllLoginStarts() } }
+    }
     var profiles: [VPNProfile] = []
     /// Kept in the file as they are; this version cannot use them. Whatever
     /// removes things of deleted profiles must count them as existing.

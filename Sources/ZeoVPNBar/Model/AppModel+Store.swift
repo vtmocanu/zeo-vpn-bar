@@ -640,7 +640,6 @@ extension AppModel {
 
     func restoreCleanupRecords() async {
         guard manifestInRecovery else { return }
-        reconnect.withdrawAllLoginStarts()
         do {
             try await profileStore.restoreManifestFromBackup()
             retainedManifestCopy = await profileStore.hasRetainedCorruptManifest
@@ -659,7 +658,6 @@ extension AppModel {
     /// view asks for confirmation first.
     func discardCleanupRecords() async {
         guard manifestInRecovery else { return }
-        reconnect.withdrawAllLoginStarts()
         do {
             try await profileStore.discardCorruptManifest()
             storeMessage = nil

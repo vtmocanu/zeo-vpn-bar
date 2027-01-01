@@ -390,12 +390,11 @@ struct LoginConnectTests {
     enum Stop: CaseIterable {
         case disconnect, toolDisconnect, optionOff, editor, save, toolRename, delete
         case approvalTakenBack, importedServers, userName, serverKey
-        case approvalTakenBack, importedServers, userName, serverKey
-        case loginItemOff, loginItemOffInSystemSettings, helperRemoval, quit, terminate
+        case loginItemOff, loginItemOffInSystemSettings, helperRemoval, quit, terminate, cleanupRecovery
 
         var stopsAll: Bool {
             switch self {
-            case .loginItemOff, .loginItemOffInSystemSettings, .helperRemoval, .quit, .terminate: true
+            case .loginItemOff, .loginItemOffInSystemSettings, .helperRemoval, .quit, .terminate, .cleanupRecovery: true
             default: false
             }
         }
@@ -429,6 +428,8 @@ struct LoginConnectTests {
         case .helperRemoval: _ = await w.model.removeHelper(ledgerPolicy: .requireEmpty)
         case .quit: w.model.acceptQuit()
         case .terminate: AppControlEndpoint.shutDown(model: w.model, endpoint: nil)
+        // As a reload that finds the cleanup records unreadable sets it.
+        case .cleanupRecovery: w.model.manifestInRecovery = true
         }
         if stop.stopsAll {
             await w.pass(2)
