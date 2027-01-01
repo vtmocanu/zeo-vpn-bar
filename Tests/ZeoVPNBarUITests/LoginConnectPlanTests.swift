@@ -6,7 +6,7 @@ import VPNCore
 /// PRD #54: what is started after a login, and when. Pure, with given times.
 @Suite("Login connect plan")
 struct LoginConnectPlanTests {
-    private typealias Plan = LoginConnectPlan
+    typealias Plan = LoginConnectPlan
 
     private let launched = ContinuousClock.now
     private let a = ProfileID(), b = ProfileID(), c = ProfileID()

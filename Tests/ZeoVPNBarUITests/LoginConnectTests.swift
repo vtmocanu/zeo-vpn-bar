@@ -106,7 +106,7 @@ struct LoginConnectTests {
     private static func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
 
     @Test("nothing starts unless macOS marked the launch, on a measured version, with the login item on",
-          arguments: [(false, true, LoginItemStatus.on), (nil, true, .on), (true, false, .on), (true, true, .off), (true, true, .approvalNeeded)])
+          arguments: [(false as Bool?, true, LoginItemStatus.on), (nil, true, .on), (true, false, .on), (true, true, .off), (true, true, .approvalNeeded)])
     func noPlan(openedAtLogin: Bool?, measured: Bool, item: LoginItemStatus) async throws {
         let w = try await Self.world(openedAtLogin: openedAtLogin, measured: measured)
         defer { w.cleanUp() }
