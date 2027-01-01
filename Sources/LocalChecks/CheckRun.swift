@@ -208,8 +208,15 @@ enum CheckRun {
             }
         }
         let seen = await attempt(addresses, usable: usable, port: port, in: scope, withoutWay, tunnel, isOver)
-        for address in usable {
-            let reason = await tunnel.skip(address)
+        // All at once: this comes after the deadline too, and a name can have
+        // many addresses, each with a wait of its own.
+        let reasons = await withTaskGroup(of: (Int, CheckSkip?).self) { group in
+            for (index, address) in usable.enumerated() { group.addTask { (index, await tunnel.skip(address)) } }
+            var found = [CheckSkip?](repeating: nil, count: usable.count)
+            for await (index, reason) in group { found[index] = reason }
+            return found
+        }
+        for (address, reason) in zip(usable, reasons) {
             // One that had no way was not tried, so it must still have none.
             if withoutWay.contains(address), reason == .noRoute { continue }
             if reason != nil || withoutWay.contains(address) { return .skipped(reason ?? .noRoute) }

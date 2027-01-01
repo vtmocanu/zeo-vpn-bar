@@ -155,7 +155,7 @@ While it is connected:
 | Connected, but nothing loads, perhaps with a reconnect every few minutes | The server may be an old one that uses another encryption than your file says, without telling Zeo. Ask your administrator which cipher the server uses, and for a file that names it |
 | Connected, but a name does not open | Look at the VPN's page: its names may still wait for your approval |
 
-A new file from your administrator goes into the same VPN with "Import New File…" on its page. It keeps the VPN's name and username.
+A new file from your administrator goes into the same VPN with "Import New File…" on its page. The VPN keeps its name. If the new file still asks for a username, Zeo fills in the old one, and you can change it.
 
 ## Remove the VPN
 

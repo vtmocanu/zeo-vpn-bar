@@ -114,10 +114,11 @@ struct CertificatePassphraseTests {
         try await world.close()
     }
 
+    /// The limit leaves a busy Mac the time to start the check's program first.
     @Test func aCheckThatIsTooSlowIsEndedAndChangesNothing() async throws {
         let directory = try Self.directory(), log = SpawnLog()
         let world = try await Self.world(in: directory, launcher: DriverFixture.shared.get().scripted,
-                                         check: Self.hanging(in: directory, log), limit: .milliseconds(300))
+                                         check: Self.hanging(in: directory, log), limit: .seconds(3))
         await world.start()
         #expect(log.allGone)
         #expect(await world.service.starts == 1)

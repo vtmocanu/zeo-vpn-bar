@@ -290,6 +290,24 @@ struct TunnelCheckTests {
         #expect(await Self.end(try Self.named(), try Self.willing(), Ways(["198.51.100.7": [.none, .tunnel]])) == .skipped(.noRoute))
     }
 
+    /// It comes after the deadline too, and each question can wait for a second.
+    @Test("the last questions about a name's addresses are asked at the same time")
+    func lastWaysTogether() async throws {
+        let tunnel = try Self.willing(), open = OSAllocatedUnfairLock(initialState: 0)
+        let end = await CheckRun.end(of: try Self.named(), sockets: tunnel, clock: ManualClock(), way: { _ in
+            guard tunnel.connection.attemptCount > 0 else { return .tunnel }
+            open.withLock { $0 += 1 }
+            let start = ContinuousClock.now
+            // Neither is answered before the other one is asked.
+            while open.withLock({ $0 }) < 2 {
+                guard ContinuousClock.now - start < .seconds(20) else { return .unknown }
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            return .tunnel
+        })
+        #expect(try Self.observation(end) == .connected(try address("192.0.2.1")))
+    }
+
     @Test("nothing is sent when the question about the way took the rest of the time, and an answer in time counts however long the second one takes")
     func waysTakeTime() async throws {
         for check in [try Self.connect(), try Self.query()] {
