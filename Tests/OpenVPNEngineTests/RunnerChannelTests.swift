@@ -28,7 +28,9 @@ struct RunnerChannelTests {
     @Test(arguments: [false, true])
     func aValueThatNobodyTakesIsDropped(comesLate: Bool) async {
         let drops = OSAllocatedUnfairLock(initialState: 0)
-        let mayPut = DispatchSemaphore(value: comesLate ? 0 : 1)
+        // From zero: one that ends below its first value stops the program.
+        let mayPut = DispatchSemaphore(value: 0)
+        if !comesLate { mayPut.signal() }
         func begin() {
             let handOver = HandOver<Marked>()
             Thread.detachNewThread {
