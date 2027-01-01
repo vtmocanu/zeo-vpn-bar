@@ -21,6 +21,7 @@ struct AddedNamesSection: View {
     @Bindable var editor: ProfileEditor
 
     var body: some View {
+        let offered = editor.offeredNames
         EditorGroup(title: "Names", info: editor.usesGatewayNames ? [Self.meaning, Self.approval] : [Self.gatewayNamesOff]) {
             if editor.showsGatewaySwitch(isOn: editor.usesGatewayNames) {
                 Toggle(Self.useGatewayNames, isOn: $editor.usesGatewayNames).toggleStyle(.switch)
@@ -33,7 +34,7 @@ struct AddedNamesSection: View {
                 EditorNote(editor.addedNames.isEmpty ? Self.noName : Self.alone)
             }
             if editor.leavesOutNamesNewly { EditorWarning(Self.switchedOff) } else if editor.hasNewNames { EditorWarning(Self.newNames) }
-            AddedEntriesCard(entries: editor.addedNames, text: \.rawValue, kind: "name") { editor.removeAddedName($0) }
+            AddedEntriesCard(entries: editor.namesBesideOffered(offered), text: \.rawValue, kind: "name") { editor.removeAddedName($0) }
             if LeftOutRoutesDisplay.isAvailable {
                 HStack {
                     TextField(text: Binding { editor.typedDomain } set: { editor.typedDomain = $0 }, prompt: Text(verbatim: "dev.example.com")) {
@@ -48,7 +49,50 @@ struct AddedNamesSection: View {
                 }
                 FieldErrorText(error: editor.fieldErrors[.newName])
             }
+            if let offered { OfferedNamesList(editor: editor, offered: offered) }
         }
+    }
+}
+
+/// The names that the gateway sent and Zeo does not use, each with a tick.
+struct OfferedNamesList: View {
+    let editor: ProfileEditor
+    let offered: OfferedNamesDisplay
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: OfferedNamesDisplay.title).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Select All") { editor.selectAllOffered() }
+                    .disabled(offered.selectable.isEmpty)
+                    .accessibilityHint("Ticks the names without a warning")
+            }
+            EditorNote(OfferedNamesDisplay.meaning)
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(offered.rows) { row in
+                    Toggle(isOn: Binding { row.isChosen } set: { editor.setOffered($0, row.name) }) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: UnusedNamesDisplay.text(row.name))
+                                .font(.body.monospaced())
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let note = row.note { EditorNote(note) }
+                            ForEach(row.warnings, id: \.self) { EditorWarning($0) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .toggleStyle(.checkbox)
+                    .disabled(!row.canChange)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    if row.id != offered.rows.last?.id { Divider() }
+                }
+            }
+            .editorCard()
+            if offered.isCut { EditorNote(UnusedNamesDisplay.more) }
+            EditorNote(OfferedNamesDisplay.counts)
+        }
+        .padding(.top, 8)
     }
 }
 

@@ -17,13 +17,11 @@ extension AppModel {
         renaming.contains(id) ? nil : ProfileEditor(model: self, mode: .edit(id))
     }
 
-    /// The same with `name` typed and added, as the user would do it: nothing
-    /// is saved, and a name that is refused stays in the field with the reason.
-    func editor(for id: ProfileID, adding name: DNSDomain) -> ProfileEditor? {
-        guard let editor = editor(for: id) else { return nil }
-        editor.opensAt = .routes
-        editor.typedDomain = name.rawValue
-        editor.addTypedDomain()
+    /// The same, open at the names that the gateway sent. Nothing is ticked.
+    func editorForNames(of id: ProfileID) -> ProfileEditor? {
+        let editor = editor(for: id)
+        editor?.opensAt = .routes
+        editor?.opensAtNames = true
         return editor
     }
 

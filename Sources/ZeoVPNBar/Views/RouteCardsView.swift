@@ -5,7 +5,7 @@ import VPNCore
 struct RouteCardsView: View {
     let cards: RouteCardsDisplay
     /// Nil where nothing can be edited.
-    var addName: ((DNSDomain) -> Void)?
+    var addNames: (() -> Void)?
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -18,13 +18,13 @@ struct RouteCardsView: View {
     private var both: some View {
         // The ideal width decides what fits, not that of the longest line.
         RouteCardView(card: cards.routes).frame(minWidth: 0, idealWidth: 300, maxWidth: .infinity)
-        RouteCardView(card: cards.names, addName: addName).frame(minWidth: 0, idealWidth: 300, maxWidth: .infinity)
+        RouteCardView(card: cards.names, addNames: addNames).frame(minWidth: 0, idealWidth: 300, maxWidth: .infinity)
     }
 }
 
 struct RouteCardView: View {
     let card: RouteCardsDisplay.Card
-    var addName: ((DNSDomain) -> Void)?
+    var addNames: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -67,20 +67,17 @@ struct RouteCardView: View {
                 .font(.subheadline.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             ForEach(unused.rows) { row in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: UnusedNamesDisplay.text(row.name))
-                        .font(.callout)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 0)
-                    if row.canAdd, let addName {
-                        Button("Add…") { addName(row.name) }
-                            .controlSize(.small)
-                            .accessibilityLabel(Text(verbatim: "Add " + UnusedNamesDisplay.text(row.name) + " to this VPN's names"))
-                    }
-                }
+                Text(verbatim: UnusedNamesDisplay.text(row.name))
+                    .font(.callout)
+                    .textSelection(.enabled)
                 if let note = row.note { notes([note]) }
             }
             notes(unused.notes)
+            if let addNames, unused.rows.contains(where: \.canAdd) {
+                Button("Add Names…", action: addNames)
+                    .controlSize(.small)
+                    .accessibilityLabel("Add names that the gateway sent")
+            }
         }
     }
 

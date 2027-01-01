@@ -428,5 +428,16 @@ struct PopoverRenderTests {
         #expect(connected.appliesOnNextConnect && !connected.needsConfiguration)
         try write(connected, "routes-tab-connected")
         try write(connected, "routes-tab-connected-small", small)
+        // The gateway's other names: one ticked, one each with a warning and a reason.
+        let attempt = AttemptID()
+        var sent = RuntimeConnectionDetails(attemptID: attempt)
+        sent.metadata = try OfferedNamesTests.metadata(["work.example.com", "branch.example.net", "co.uk", "vpn.first.example"], more: true)
+        h.model.runtimeStates[profile.id] = .connected(attempt)
+        h.model.connectionDetails[profile.id] = sent
+        let offered = editor()
+        offered.setOffered(true, try #require(DNSDomain(rawValue: "work.example.com")))
+        #expect(offered.offeredNames?.rows.filter(\.isChosen).count == 1)
+        try write(offered, "routes-tab-offered")
+        try write(offered, "routes-tab-offered-small", small)
     }
 }

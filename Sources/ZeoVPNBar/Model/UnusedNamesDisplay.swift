@@ -2,14 +2,14 @@ import PrivilegedIPC
 import VPNCore
 
 /// The search names that the gateway sent and Zeo does not use (PRD #4). The
-/// user can take one over as a name of their own; nothing here uses it.
+/// editor offers them as names of the user's own; nothing here uses them.
 struct UnusedNamesDisplay: Equatable, Sendable {
     static let title = "Also sent by the gateway, not used"
     static let more = "The gateway sent more names than the app keeps."
 
     struct Row: Equatable, Sendable, Identifiable {
         let name: DNSDomain
-        /// Why there is nothing to add; nil beside the button.
+        /// Why there is nothing to add.
         let note: String?
         var canAdd: Bool { note == nil }
         var id: String { name.rawValue }
@@ -43,7 +43,7 @@ struct UnusedNamesDisplay: Equatable, Sendable {
             } else if let over = wanted.first(where: { Self.covers($0, name) }) {
                 // No promise: that name can wait, be held or be off.
                 "Below " + Self.text(over) + ", which " + (sent.contains(over) ? "the gateway sent as a name to use." : "you added.")
-            } else if !NetworkPolicy.canAnswer(name) {
+            } else if !OfferedNamesDisplay.canAdd(name) {
                 "Zeo cannot add this name."
             } else if saved.count >= NetworkPolicy.maximumExtraDomains {
                 "This VPN already has \(NetworkPolicy.maximumExtraDomains) names that you added, the most it can have."
