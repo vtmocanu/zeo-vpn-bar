@@ -57,6 +57,9 @@ final class ProfileEditor {
     /// A write of the option failed and may still be on disk, so what the
     /// model reads back does not prove it: the next save writes again.
     private var reconnectOptionUnconfirmed = false
+    /// Saved like the option above.
+    var connectAtLogin: Bool
+    private var connectAtLoginUnconfirmed = false
     /// As typed; empty means the default. Saved like the option above.
     private var menuBarLabelText: String
     private var menuBarLabelUnconfirmed = false
@@ -126,6 +129,7 @@ final class ProfileEditor {
             hasHadPins = profile.backendExtension != nil
             draft = ProfileDraft(profile)
             reconnectAutomatically = model.localPreferences?.reconnectAutomatically(id) ?? false
+            connectAtLogin = model.localPreferences?.connectAtLogin(id) ?? false
             menuBarLabelText = model.storedMenuBarLabels[id] ?? ""
             title = "Edit " + DisplayText.sanitize(profile.displayName)
         } else {
@@ -140,6 +144,7 @@ final class ProfileEditor {
             draft = new
             menuBarLabelText = ""
             reconnectAutomatically = false
+            connectAtLogin = false
             title = mode == .create ? "New VPN" : "Edit VPN"
         }
         savedIdentity = draft.openConnect?.clientIdentityID
@@ -148,7 +153,8 @@ final class ProfileEditor {
         savedAddedNames = draft.addedNames
         savedServers = draft.dnsServers
         savedGatewaySwitches = gatewaySwitches
-        baseline = Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText)
+        baseline = fields
+        if case .edit(let id) = mode { model.reconnect.withdrawLoginStart(id) }
         model.openEditors.removeAll { $0.editor == nil }
         model.openEditors.append(OpenEditor(editor: self))
     }
@@ -169,15 +175,28 @@ final class ProfileEditor {
     private struct Fields: Equatable {
         var draft: ProfileDraft
         var reconnectAutomatically: Bool
+        var connectAtLogin: Bool
         var menuBarLabel: String
     }
+
+    private var fields: Fields {
+        Fields(
+            draft: draft, reconnectAutomatically: reconnectAutomatically, connectAtLogin: connectAtLogin,
+            menuBarLabel: menuBarLabelText
+        )
+    }
+
+    /// Hidden where the app could not tell a login from any other start.
+    var offersConnectAtLogin: Bool { model.connectAtLoginIsOffered }
+
+    /// Without the login item there is no start at login to connect after.
+    var canChangeConnectAtLogin: Bool { model.loginItemStatus == .on }
 
     /// Quitting now would lose something. An open passphrase entry counts,
     /// because what is typed there stays in the view.
     var hasUnsavedChanges: Bool {
         saving || importing || pendingCertificateFile != nil || !importedIdentities.isEmpty || asksForDetails
-            || reconnectOptionUnconfirmed || menuBarLabelUnconfirmed
-            || Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText) != baseline
+            || reconnectOptionUnconfirmed || connectAtLoginUnconfirmed || menuBarLabelUnconfirmed || fields != baseline
     }
 
     /// Ordinary edits apply on the next attempt; changing the client identity
@@ -978,7 +997,7 @@ final class ProfileEditor {
     /// Saves what is kept beside the profile. One that fails does not keep the
     /// other from being saved.
     private func savePreferences(_ id: ProfileID) async -> UIMessage? {
-        let refusals = [await saveReconnectOption(id), await saveMenuBarLabel(id)].compactMap { $0 }
+        let refusals = [await saveReconnectOption(id), await saveConnectAtLogin(id), await saveMenuBarLabel(id)].compactMap { $0 }
         return refusals.count > 1 ? .several(refusals) : refusals.first
     }
 
@@ -1006,6 +1025,27 @@ final class ProfileEditor {
         case let failure?:
             menuBarLabelUnconfirmed = true
             return .menuBarLabelUnconfirmed(failure)
+        }
+    }
+
+    /// Like ``saveReconnectOption(_:)``.
+    private func saveConnectAtLogin(_ id: ProfileID) async -> UIMessage? {
+        let chosen = connectAtLogin
+        guard connectAtLoginUnconfirmed || chosen != (model.localPreferences?.connectAtLogin(id) ?? false) else {
+            baseline?.connectAtLogin = chosen
+            return nil
+        }
+        switch await model.setConnectAtLogin(chosen, for: id) {
+        case nil:
+            connectAtLoginUnconfirmed = false
+            baseline?.connectAtLogin = chosen
+            return nil
+        case .localPreferences(let error)?:
+            if error == .newerVersion { connectAtLoginUnconfirmed = false }
+            return .connectAtLoginNotSaved(.localPreferences(error))
+        case let failure?:
+            connectAtLoginUnconfirmed = true
+            return .connectAtLoginUnconfirmed(failure)
         }
     }
 

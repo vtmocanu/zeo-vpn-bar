@@ -1138,10 +1138,13 @@ actor ProfileRuntime {
     ///
     /// Two calls can ask for the same lease at once, which the helper allows.
     /// One that fails after the other succeeded owes nothing any more, so
-    /// failures of released operations do not count.
-    func recoverOrphanedIntents(_ intents: [LeaseIntent]) async -> CleanupSummary? {
+    /// failures of released operations do not count. `unlessDeleting` is for a call
+    /// no user asked for: from the moment a deletion begins, it asks for no
+    /// further lease.
+    func recoverOrphanedIntents(_ intents: [LeaseIntent], unlessDeleting: Bool = false) async -> CleanupSummary? {
         var failed: [(operation: OperationID, code: CleanupFailureCode)] = []
         for intent in intents where intent.profileID == profileID {
+            if unlessDeleting, deleting { break }
             guard let operationID = intent.operation.operationID, !activeOperations.contains(operationID) else {
                 continue
             }

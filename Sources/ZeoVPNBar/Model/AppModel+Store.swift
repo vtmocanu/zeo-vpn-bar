@@ -282,6 +282,7 @@ extension AppModel {
         var effectiveDraft = draft
         if case .edit(let id) = mode {
             reconnect.endSequence(id)
+            reconnect.withdrawLoginStart(id)
             do {
                 guard let existing = try await profileStore.profile(id: id) else {
                     return .failed(.profileStore(.profileNotFound))

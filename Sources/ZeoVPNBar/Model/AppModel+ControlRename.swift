@@ -46,6 +46,9 @@ extension AppModel {
         // can open in between.
         guard renaming.insert(id).inserted else { return .refusal(ControlError(.busy)) }
         defer { renaming.remove(id) }
+        // Before the write: a start must not get in while it runs, and a write
+        // that fails can still have changed the name.
+        reconnect.withdrawLoginStart(id)
 
         let renamed: VPNProfile
         do {
