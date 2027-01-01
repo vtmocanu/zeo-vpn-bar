@@ -35,6 +35,7 @@ enum SilentDNSJudge {
     /// Rounds on both sides of the time after which the app warns.
     static func showsGrace(_ rounds: [SilentDNSRound]) -> Bool { rounds.contains { !$0.isDegraded } && rounds.contains(where: \.isDegraded) }
 
+    /// Together with the question seen outside the tunnel: a reply came.
     /// A new name that nobody has: the answer is that it does not exist. An
     /// address is one too, from a server that invents them. Only an API that
     /// tells an answer from a missing one will do.
@@ -106,8 +107,9 @@ enum SilentDNSJudge {
 /// - A name of the VPN then gets no address and no "no such host", and no
 ///   question for it leaves the Mac outside the tunnel. An encrypted question
 ///   would not be seen, and neither would one over TCP that is cut in two.
-/// - A name that is not the VPN's still gets a quick answer: that it does not
-///   exist. Without one before the silence, the case ends as inconclusive.
+/// - A name that is not the VPN's still gets a quick answer, that it does not
+///   exist, to a question seen outside the tunnel. Without one before the
+///   silence, as with encrypted questions, the case ends as inconclusive.
 /// - In each phase the entry, the guard, the routes, the interface, the process
 ///   and the gateway's one connection are the same as before.
 ///
@@ -187,12 +189,11 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
         defer { asked.forEach { $0.session.abandon() } }
         for wanted in names {
             let query = try fresh()
-            if wanted.name == .fixture { inside.insert(query.label) }
+            if wanted.name == .fixture { inside.insert(query.label) } else { controls.insert(query.label) }
             let request = try NetworkSpikeLookupRequest(owner: owner, query: query, name: wanted.name, method: wanted.method)
-            let session = try RootNetworkSpikeLookupSession(request: request, identity: invoking)
-            asked.append(Asked(label: query.label, session: session, method: wanted.method, name: wanted.name))
             // The journey's clean-up confirms that it is gone, whatever happens here.
-            try lane.resources.record(session.child, uid: nil)
+            let session = try RootNetworkSpikeLookupSession(request: request, identity: invoking) { try lane.resources.record($0, uid: nil) }
+            asked.append(Asked(label: query.label, session: session, method: wanted.method, name: wanted.name))
         }
         let start = ContinuousClock.now
         // The system gives a question up after about half a minute.
@@ -275,7 +276,12 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
     func isOtherNameQuick(_ phase: String) throws -> Bool {
         for _ in 1...2 {
             let other = try lookUp([(.unmatched, .multiResolver)], phase)[0]
-            if SilentDNSJudge.isAnswered(other.outcome), other.seconds < quick { return true }
+            _ = try capture.watch(.milliseconds(300))
+            // The system can say "no such host" by itself. Once the question
+            // has left the Mac, only a reply brings that result so soon.
+            let hasLeft = seenControls.contains(other.label)
+            measured("\(phase)-other-name-question-\(hasLeft ? "seen" : "not-seen")-outside-the-tunnel")
+            if hasLeft, SilentDNSJudge.isAnswered(other.outcome), other.seconds < quick { return true }
         }
         return false
     }

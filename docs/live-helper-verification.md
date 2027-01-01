@@ -414,8 +414,9 @@ Names of the VPN must get no address and no "no such host", and the questions
 must have come to the silent server. No such question may leave the Mac outside
 the tunnel: every interface is watched, and a control before and after shows
 that the watch works. A name that is not the VPN's must still get an answer
-within 5 seconds; without one before the silence, the case is inconclusive. In each phase the resolver entry, the
-guard, the routes, the tunnel, the process and the gateway's connection must be
+within 5 seconds, to a question seen outside the tunnel; without one before the
+silence, for example with encrypted questions, the case is inconclusive.
+In each phase the resolver entry, the guard, the routes, the tunnel, the process and the gateway's connection must be
 the same.
 
 What is only measured: the result of `getaddrinfo` in the silence, which has one
