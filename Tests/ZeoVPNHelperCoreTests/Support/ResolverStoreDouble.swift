@@ -65,7 +65,7 @@ final class ResolverStoreDouble: @unchecked Sendable {
         private func refusal() -> ResolverStoreError? {
             if closed { return .closed }
             if generation != store.generation { return .sessionInvalid }
-            if let failure = failNext { failNext = nil; return failure }
+            if let failure = $failNext.take() { return failure }
             return nil
         }
 
@@ -76,7 +76,7 @@ final class ResolverStoreDouble: @unchecked Sendable {
                 if store.values[key] != nil { return .exists }
                 store.values[key] = .entry(entry)
                 store.owners[key] = ObjectIdentifier(self)
-                if let failure = failAfterAdd { failAfterAdd = nil; return failure }
+                if let failure = $failAfterAdd.take() { return failure }
                 return nil
             }
             onAdd?()

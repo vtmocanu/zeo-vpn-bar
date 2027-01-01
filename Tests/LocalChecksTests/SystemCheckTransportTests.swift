@@ -188,11 +188,18 @@ struct SystemCheckTransportTests {
             "import VPNCore", "import Darwin", "import Dispatch", "import dnssd",
             "import struct Foundation.Date", "import struct Foundation.UUID",
         ]
-        // The request for a page needs TLS and the system's trust settings.
-        let forWebsites: Set<String> = ["import Network", "import Security", "import struct Foundation.Data"]
+        let more: [String: Set<String>] = [
+            // The request for a page needs TLS and the system's trust settings.
+            "WebsiteRequest.swift": ["import Network", "import Security", "import struct Foundation.Data"],
+            // The relay waits on a thread of its own, and hands a test's own
+            // certificates on to the request.
+            "PageRelay.swift": ["import class Foundation.NSLock", "import class Foundation.Thread", "import Security"],
+            // A connected socket is given from one thread to another.
+            "SystemCheckTransport.swift": ["import class Foundation.NSLock"],
+        ]
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
-            let allowed = file.lastPathComponent == "WebsiteRequest.swift" ? allowed.union(forWebsites) : allowed
+            let allowed = allowed.union(more[file.lastPathComponent] ?? [])
             for line in text.split(separator: "\n") where line.contains("import ") && !line.hasPrefix("//") {
                 #expect(allowed.contains(String(line)), "\(file.lastPathComponent): \(line)")
             }

@@ -151,9 +151,9 @@ tasks:
   test:
     desc: Run the unit tests
     # At most 32 at once by default, here and in test:openvpn. Unbounded, the
-    # test process was seen with descriptor 1046. OpenConnect waits with
-    # select(), which takes none from 1024 on: the suspected cause of tests that
-    # did not reach the local gateway now and then. No failing call was seen.
+    # test process goes past descriptor 1023. OpenConnect waits with select(),
+    # which takes none from 1024 on: three tests failed with their sockets at
+    # 1381, 1563 and 1582, and passed with the limit.
     cmds:
       - python3 -B Scripts/test-check-test-folders.py
       - task: test:engine-driver

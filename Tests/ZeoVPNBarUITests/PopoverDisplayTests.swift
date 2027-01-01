@@ -36,6 +36,7 @@ struct PopoverDisplayTests {
     static let reasons: [ConnectUnavailableReason] = [
         .storeUnavailable, .helperNotReady, .cleanupRecordsNeedRecovery, .deletionPending, .busy,
         .profileIncomplete, .importIncomplete, .checkingSettings, .settingsUnavailable, .profileSaveBusy,
+        .ownCleanupOpen, .waitsForCleanup(["Work VPN"]),
     ]
 
     static func details(

@@ -174,7 +174,8 @@ require_slice_strings() {
     local text
     local control
     slices="$(mktemp -d "${TMPDIR:-/tmp}/zeo-slices.XXXXXX")"
-    for arch in $(lipo -archs "$binary"); do
+    # Both by name: a list that could not be read must not pass as scanned.
+    for arch in arm64 x86_64; do
         slice="$slices/$arch"
         lipo -thin "$arch" "$binary" -output "$slice"
         text="$(strings -a "$slice")"

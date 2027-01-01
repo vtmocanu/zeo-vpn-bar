@@ -183,7 +183,7 @@ struct StatusCardDisplay: Equatable, Sendable {
                 return Content(
                     tone: .needsUser, title: "Cleanup still owed",
                     body: ["The helper has not confirmed that it released this profile's network resources."]
-                        + (control == .connect ? ["You can still connect."] : reason(control)),
+                        + (control == .connect ? [CleanupHold.own] : reason(control)),
                     actions: ordinary(control)
                 )
             case .profileDeletion:

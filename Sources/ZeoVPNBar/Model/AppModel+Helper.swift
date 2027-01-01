@@ -73,6 +73,13 @@ extension AppModel {
            Self.endsManualRecovery(resolved, registration: observation.registration) {
             setHelperRemovalPhase(nil)
         }
+        // Not during the removal: the helper still reads ready until it pauses.
+        if helperRemovalUnresolved, helperRemovalPhase == nil {
+            switch resolved {
+            case .ready, .outdated, .notInstalled: helperRemovalUnresolved = false
+            default: break
+            }
+        }
         helperStatus = HelperStatus.overlay(status, phase: helperRemovalPhase)
         helperPublishedGeneration = generation
         helperPublishedRegistration = observation.registration
@@ -87,10 +94,11 @@ extension AppModel {
             }
         }
         evaluateHelperWaiters()
+        rereadWhileCleanupHolds()
     }
 
     func performHelperAction(_ action: HelperAction) async {
-        guard !isStopped, helperStatus.actions.contains(action) else { return }
+        guard !isStopped, offeredHelperActions.contains(action) || helperStatus.actions.contains(action) else { return }
         switch action {
         case .installHelper:
             _ = await installHelper()

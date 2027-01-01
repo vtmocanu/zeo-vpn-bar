@@ -14,8 +14,8 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
     var timeout: Duration = .seconds(30)
     var didSpawn: (@Sendable (pid_t) -> Void)?
 
-    /// Blocks its thread for as long as the child runs, as the check itself
-    /// did. Cancelling the calling task ends the child.
+    /// Blocks its thread for as long as the child runs, so ``ProfileStore``
+    /// calls it on one of its own. Cancelling the calling task ends the child.
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
         try ask(ClientIdentityCheckProcess.argument, contents, passphrase) { child, deadline in
             let answer = try child.receive(limit: ClientIdentityCheckReply.maximumBytes, until: deadline)
