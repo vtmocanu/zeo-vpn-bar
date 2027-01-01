@@ -27,6 +27,9 @@ jobs:
           persist-credentials: false
       - name: Set up
         uses: ./.github/actions/set-up-mac
+      # A restored stack is not yet linked into the tree; the gate's tasks do that.
+      - name: Link the OpenConnect stack
+        run: task deps:openconnect
       - name: Build the tests
         run: |
           code=0
