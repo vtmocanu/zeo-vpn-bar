@@ -51,19 +51,17 @@ struct InternetSwitchTests {
         #expect(change.phase == .through && change.chosen == a)
     }
 
-    @Test("health rounds rest while the test's route can make a server answer")
-    func healthRests() {
+    @Test("the profile a route may be held for is known until it is proven gone, and each change is counted")
+    func holding() {
         var change = InternetSwitch()
         _ = change.choose(a, connected: first)
-        #expect(change.withoutHealthReadings == nil)
+        #expect(change.heldProfile == nil && change.holdings == 0)
         _ = change.lookedUp(step: 1, address: address)
-        #expect(change.withoutHealthReadings == a)
-        _ = change.answered(step: 2, worked: true)
-        _ = change.answered(step: 3, worked: true)
-        _ = change.answered(step: 4, worked: true)
-        #expect(change.withoutHealthReadings == nil, "ordinary traffic goes the same way now")
-        _ = change.answered(step: 5, worked: false)
-        #expect(change.withoutHealthReadings == a)
+        #expect(change.heldProfile == a && change.holdings == 1)
+        _ = change.choose(nil, connected: nil)
+        #expect(change.heldProfile == a && change.holdings == 1)
+        _ = change.gaveBack(step: 3, proven: true)
+        #expect(change.heldProfile == nil && change.holdings == 2)
     }
 
     @Test("a VPN that is off is waited for")
