@@ -13,6 +13,7 @@ private let idString = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 private let capabilityString = String(repeating: "A", count: 43)
 private let tuple = "\"attemptID\":\"\(idString)\",\"capability\":\"\(capabilityString)\",\"leaseID\":\"\(idString)\",\"profileID\":\"\(idString)\""
 private let statusPayload = "{\(tuple)}"
+private let internetPayload = "{\(tuple),\"action\":\"on\",\"number\":1}"
 private let startPayload = "{\(tuple),\"certificatePassphrase\":null,\"connectURL\":\"https://vpn.example.com\",\"cookie\":\"sentinel-cookie\",\"gatewayAddress\":\"203.0.113.1\",\"pkcs12Chunks\":null,\"protocol\":\"globalProtect\",\"serverPin\":\"pin-sha256:\(String(repeating: "A", count: 43))=\"}"
 
 private func raw(_ operation: String, _ payload: String, version: UInt16) -> Data {
@@ -67,6 +68,7 @@ struct EngineOperationRoutingTests {
             ("engine.status", statusPayload),
             ("engine.stop", statusPayload),
             ("engine.reconnect", statusPayload),
+            ("engine.internet", internetPayload),
         ] {
             let reply = try responseData(router.handle(raw(operation, payload, version: 1)))
             expect(try WireEnvelopeCodec.decodeResponseFrame(reply), operation: .error, version: 1, code: .unknownOperation)
@@ -84,6 +86,7 @@ struct EngineOperationRoutingTests {
         expect(try decode(router.handle(raw("engine.start", startPayload, version: 2))), operation: .engineStart, version: 2, code: .internalFailure)
         // engine.reconnect came with the route slice: v2 does not have it.
         expect(try decode(router.handle(raw("engine.reconnect", statusPayload, version: 2))), operation: .error, version: 2, code: .unknownOperation)
+        expect(try decode(router.handle(raw("engine.internet", internetPayload, version: 2))), operation: .error, version: 2, code: .unknownOperation)
         // The frame version is checked before the operation's version gate.
         expect(try decode(router.handle(raw("engine.status", statusPayload, version: 1))), operation: .engineStatus, version: 2, code: .protocolVersionMismatch)
     }
