@@ -32,6 +32,7 @@ func rootRouteCase(resources: RootResources, fixture: String, invoking: Invoking
         LaneRoutes.reportDelta(site: "scoped-route-install", before: baseline, after: installed, testInterface: name)
         throw ScopedRouteFailure.changed
     }
+    LaneRoutes.reportOwnAddressChange(site: "scoped-route-install", before: baseline, after: installed)
     interface.removeHostAddresses()
     guard try KernelInterfaceSnapshot.read(name).addresses.isEmpty else { throw ScopedRouteFailure.changed }
     guard try LaneRoutes.capture(interface: name).contains(where: { RootScopedRoute.isTarget($0) }) else {
