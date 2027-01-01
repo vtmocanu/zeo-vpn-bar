@@ -50,6 +50,9 @@ final class AuthControl: @unchecked Sendable {
     /// after a stop. Well below the helper's own limit for the runner's end.
     static let goodbyeLimit = DispatchTimeInterval.seconds(2)
     private let goodbyeLimit: DispatchTimeInterval
+    /// AnyConnect opens a TCP connection after the first only to repair it, and
+    /// says goodbye on the one it has. GlobalProtect signs out on a new one.
+    private let newConnectionIsRepair: Bool
     private enum Goodbye { case none, underway, over }
     private var goodbye = Goodbye.none
     private var wakeReader: Int32 = -1
@@ -59,13 +62,14 @@ final class AuthControl: @unchecked Sendable {
 
     init(
         descriptor: Int32, secrets: RunnerSecretHandoff? = nil,
-        goodbyeLimit: DispatchTimeInterval = AuthControl.goodbyeLimit,
+        goodbyeLimit: DispatchTimeInterval = AuthControl.goodbyeLimit, newConnectionIsRepair: Bool = true,
         trace: @escaping @Sendable (String) -> Void = { _ in },
         diagnosticClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) throws {
         self.descriptor = descriptor
         self.secrets = secrets
         self.goodbyeLimit = goodbyeLimit
+        self.newConnectionIsRepair = newConnectionIsRepair
         self.trace = trace
         diagnosticBudget = RunnerStreamBudget(
             framesPerSecond: EngineRunnerProtocolContract.diagnosticFramesPerSecond,
@@ -219,6 +223,12 @@ final class AuthControl: @unchecked Sendable {
     var hasBegunGoodbye: Bool {
         condition.lock(); defer { condition.unlock() }
         return goodbye != .none
+    }
+
+    /// The library began to repair the connection in the moment of the stop:
+    /// there is no session left to say goodbye to on it.
+    func repairBegan() {
+        if hasBegunGoodbye { endInput(protocolViolation: false) }
     }
 
     private func endInput(protocolViolation: Bool) {
@@ -422,6 +432,10 @@ final class AuthControl: @unchecked Sendable {
         if interruptSocket >= 0 { close(interruptSocket) }
         interruptSocket = owned
         trace("socket.captured")
+        if newConnectionIsRepair {
+            isStanding = false
+            if goodbye == .underway { goodbye = .over }
+        }
         // The connection that GlobalProtect says goodbye on may be made.
         if cancelled, goodbye != .underway {
             _ = shutdown(interruptSocket, SHUT_RDWR)

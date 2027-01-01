@@ -23,7 +23,7 @@ enum TunnelSession {
         globalProtectTLSOnly: Bool, stallLimit: DispatchTimeInterval,
         trace: @escaping @Sendable (String) -> Void
     ) throws -> TunnelExitCode {
-        let control = try AuthControl(descriptor: descriptor, trace: trace)
+        let control = try AuthControl(descriptor: descriptor, newConnectionIsRepair: start.engineProtocol == .anyConnect, trace: trace)
         let context = try TunnelLibraryContext(start, control: control, tunnelDescriptor: tunnelDescriptor)
         let watchdog = StallWatchdog(limit: stallLimit, rescue: { control.pause(if: $0) }, interrupt: { control.interrupt() },
                                      report: { [ending = context.ending] in
@@ -185,7 +185,13 @@ enum TunnelSession {
     }
 
     private static let progressClass: copenconnect_progress_class_vfn = { opaque, code in
-        guard let context = context(opaque), !context.control.isCancelled else { return }
+        guard let context = context(opaque) else { return }
+        if context.control.isCancelled {
+            // GlobalProtect says this before every reconnect and never before
+            // it signs out.
+            if code == Int32(COPENCONNECT_RECONNECT_DUE.rawValue) { context.control.repairBegan() }
+            return
+        }
         context.progress(code)
     }
 }
