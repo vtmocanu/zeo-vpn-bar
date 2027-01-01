@@ -100,6 +100,8 @@ public struct NetworkPolicy: Equatable, Sendable {
                 hostEntries: [HostEntry] = []) throws {
         guard !excludedRoutes.isEmpty || !includedRoutes.isEmpty || !extraDomains.isEmpty || !dnsServers.isEmpty
                 || !usesGatewayRoutes || !usesGatewayNames || !hostEntries.isEmpty else { throw ValidationError.nothingChanged }
+        // A VPN's name never leads to this Mac; only one for all networks may.
+        guard hostEntries.allSatisfy({ $0.address.bytes[0] != 127 }) else { throw HostEntry.Refusal.loopbackAddress }
         self.hostEntries = try HostEntryList(hostEntries).entries
         self.usesGatewayRoutes = usesGatewayRoutes
         self.usesGatewayNames = usesGatewayNames

@@ -53,7 +53,9 @@ public struct HostEntry: Hashable, Sendable {
         if scope == .vpn, address.bytes[0] == 127 { return .loopbackAddress }
         let hosts = servers.map { $0.host.lowercased() }
         if hosts.contains(where: { $0 == name.rawValue || $0.hasSuffix("." + name.rawValue) }) { return .serverName }
-        if hosts.contains(address.rawValue) { return .serverAddress }
+        // Also a server that is written as IPv4 inside IPv6.
+        let mapped = [UInt8](repeating: 0, count: 10) + [0xFF, 0xFF] + address.bytes
+        if hosts.contains(where: { $0 == address.rawValue || IPAddressLiteral(rawValue: $0)?.bytes == mapped }) { return .serverAddress }
         return nil
     }
 }

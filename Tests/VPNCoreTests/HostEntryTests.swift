@@ -54,6 +54,17 @@ struct HostEntryTests {
         #expect(try refused("git.example.net", "127.0.0.1", in: .vpn) == .loopbackAddress)
     }
 
+    @Test func aServerWrittenInsideIPv6IsTheSameServer() throws {
+        let servers = [try VPNEndpoint(host: "::ffff:192.0.2.1", port: 443)]
+        #expect(try HostEntry(name: "git.example.net", address: "192.0.2.1").refusal(in: .vpn, servers: servers) == .serverAddress)
+        #expect(try HostEntry(name: "git.example.net", address: "192.0.2.2").refusal(in: .vpn, servers: servers) == nil)
+    }
+
+    @Test func aVPNNeverHoldsANameForThisMac() throws {
+        let entry = try HostEntry(name: "git.example.com", address: "127.0.0.1")
+        #expect(throws: HostEntry.Refusal.loopbackAddress) { try NetworkPolicy(excludedRoutes: [], hostEntries: [entry]) }
+    }
+
     @Test func aListIsBoundedAndHasEachNameOnce() throws {
         let entries = try (0...HostEntryList.maximumEntries).map { try HostEntry(name: "h\($0).example.com", address: "192.0.2.10") }
         #expect(throws: HostEntryList.Refusal.tooMany) { try HostEntryList(entries) }
