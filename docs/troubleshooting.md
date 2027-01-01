@@ -125,7 +125,7 @@ The VPN's page also says why a route or name is not in use:
 - **also your local network: the VPN keeps this range.** You joined the network while connected. Its devices with these addresses cannot be reached until you disconnect.
 - **also your local network, which may not be reachable.** The helper could not confirm that this traffic goes to the local network. Turn Wi-Fi off and on, or reconnect the cable. If that does not help, disconnect the VPN.
 - **was your local network and is not back in the VPN yet.** You left that network. Zeo keeps trying; to be sure, disconnect and connect again.
-- **another route already holds it.** Another program added exactly this range. Zeo never replaces it. `netstat -rn -f inet` shows the interface it uses.
+- **another route already holds it.** Another program added exactly this range. Zeo never replaces it. `netstat -rn -f inet` shows the interface it uses. If no such route is there, Zeo has not finished removing one of its own older routes to this address: disconnect all VPNs in Zeo, use Retry Cleanup if it is shown, and connect again.
 - **Other DNS settings on this Mac** lists settings of other programs for the same names. See [Replacing your own DNS setup](replacing-other-dns.md).
 
 In the verification lane, terminal failures distinguish a wrong pin, rejected
