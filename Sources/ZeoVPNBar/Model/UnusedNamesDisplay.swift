@@ -27,14 +27,15 @@ struct UnusedNamesDisplay: Equatable, Sendable {
         // A name that the user has taken out again is still in the report.
         let asked = sent + report.addedDomains.filter(saved.contains)
         // The helper leaves nothing unnamed that is not in use, but only once
-        // the names are in place at all.
-        let used = report.dns == .configured ? asked.filter { skipped[$0] == nil } : []
+        // the names are in place at all. After a reconnect with other names
+        // the report can still be the one from before.
+        let used = report.dns == .configured && !report.dnsChangedSinceConnect ? asked.filter { skipped[$0] == nil } : []
         // Without the ones that this VPN cannot answer whatever the user does.
         let wanted = (asked + saved).filter { skipped[$0] == nil || skipped[$0] == .notApproved }
         let waits = report.dnsHold.map { [.notApproved, .approvalExpired, .approvalChanged].contains($0) } ?? false
         rows = metadata.unusedSearchDomains.map { name in
             let note: String? = if saved.contains(name) {
-                if !report.addedDomains.contains(name) { "Added by you. It counts from the next connection." }
+                if !report.addedDomains.contains(name) { "Added by you. The next connection asks for it." }
                 else if waits || skipped[name] == .notApproved { "Added by you. It waits for your approval." }
                 else { "Added by you." }
             } else if let over = used.first(where: { Self.covers($0, name) }) {

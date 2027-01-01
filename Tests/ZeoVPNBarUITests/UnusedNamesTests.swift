@@ -28,11 +28,11 @@ struct UnusedNamesTests {
     }
 
     private static func report(added: [String] = [], isUp: Bool = false, hold: Report.DNSHold? = nil, skipped: [String] = [],
-                               reason: Report.DNSDomainSkipReason = .requiresVPNWideDNS, usesNames: Bool = true) throws -> Report {
+                               reason: Report.DNSDomainSkipReason = .requiresVPNWideDNS, usesNames: Bool = true, changed: Bool = false) throws -> Report {
         try Report(installedRouteCount: 9, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [], skippedOverflow: 0,
                    dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, dns: isUp ? .configured : hold == nil ? nil : .publicationHeld,
                    dnsPlan: isUp ? .init(servers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))], matchDomainCount: 1, skippedServers: []) : nil,
-                   dnsSkippedDomains: names(skipped).map { .init(domain: $0, reason: reason) }, dnsHold: hold,
+                   dnsSkippedDomains: names(skipped).map { .init(domain: $0, reason: reason) }, dnsHold: hold, dnsChangedSinceConnect: changed,
                    addedDomains: names(added), usesGatewayNames: usesNames)
     }
 
@@ -74,7 +74,7 @@ struct UnusedNamesTests {
             == "Added by you. It waits for your approval.")
         #expect(try note("second.example", saved: ["second.example"], Self.report(added: ["second.example"], isUp: true)) == "Added by you.")
         #expect(try note("second.example", saved: ["second.example"], Self.report(added: ["second.example"], hold: .namesHeld)) == "Added by you.")
-        #expect(try note("second.example", saved: ["second.example"], Self.report()) == "Added by you. It counts from the next connection.")
+        #expect(try note("second.example", saved: ["second.example"], Self.report()) == "Added by you. The next connection asks for it.")
         // Taken out of the profile while the connection still has it.
         #expect(try note("second.example", Self.report(added: ["second.example"])) == nil)
         // Below a name that is in use, one of the gateway's or the user's.
@@ -82,7 +82,7 @@ struct UnusedNamesTests {
         #expect(try note("a.split.example", split: ["split.example"], Self.report(isUp: true)) == "Already covered by split.example.")
         #expect(try note("a.own.example", saved: ["own.example"], Self.report(added: ["own.example"], isUp: true)) == "Already covered by own.example.")
         // Nothing is called covered while the names are not in place, or while that one waits.
-        for report in [try Self.report(), try Self.report(hold: .notApproved), try Self.report(hold: .namesHeld),
+        for report in [try Self.report(), try Self.report(isUp: true, changed: true), try Self.report(hold: .notApproved), try Self.report(hold: .namesHeld),
                        try Self.report(isUp: true, skipped: ["first.example"], reason: .notApproved)] {
             #expect(try note("vpn.first.example", report) == "Below first.example, which the gateway sent as a name to use.")
         }
