@@ -8,12 +8,10 @@ struct LeftOutRoutesSection: View {
 
     var body: some View {
         let display = editor.routesDisplay
-        EditorGroup(title: "Routes") {
+        EditorGroup(title: "Routes", info: display.routesInfo) {
             if editor.showsGatewaySwitch(isOn: editor.usesGatewayRoutes) {
                 Toggle(LeftOutRoutesDisplay.useGatewayRoutes, isOn: $editor.usesGatewayRoutes).toggleStyle(.switch)
-                if !editor.usesGatewayRoutes { EditorNote(LeftOutRoutesDisplay.gatewayRoutesOff) }
             }
-            if let meaning = display.switchMeaning { EditorNote(meaning) }
             EditorNote(display.source)
             if !display.rows.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -41,7 +39,6 @@ struct LeftOutRoutesSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if LeftOutRoutesDisplay.isAvailable {
-                EditorNote(LeftOutRoutesDisplay.localNetworks)
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(LeftOutRoutesDisplay.everything, isOn: .constant(false))
                         .toggleStyle(.checkbox)
@@ -56,7 +53,11 @@ struct LeftOutRoutesSection: View {
 
     @ViewBuilder
     private func addedRoutes(_ display: LeftOutRoutesDisplay) -> some View {
-        Text("Added by you").font(.headline).padding(.top, 8)
+        HStack(alignment: .firstTextBaseline) {
+            Text("Added by you").font(.headline).accessibilityAddTraits(.isHeader)
+            InfoButton(subject: "Added by you", paragraphs: LeftOutRoutesDisplay.addedInfo)
+        }
+        .padding(.top, 8)
         EditorNote(display.addedMeaning)
         if !display.added.isEmpty {
             LazyVStack(alignment: .leading, spacing: 0) {

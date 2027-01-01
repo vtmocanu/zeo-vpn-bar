@@ -43,9 +43,9 @@ struct ProfileStatusDisplay: Equatable, Sendable {
         case .cleanupPending(let summary):
             switch summary.scope {
             case .leaseRelease:
-                self.init(.needsUser, "Cleanup still owed", "The helper has not released this profile yet")
+                self.init(.needsUser, CleanupHold.title, "The last connection did not end completely")
             case .profileDeletion:
-                self.init(.needsUser, "Cleanup still owed", ConnectUnavailableReason.deletionPending.text)
+                self.init(.needsUser, CleanupHold.title, ConnectUnavailableReason.deletionPending.text)
             }
         case .failed(.userCancelled):
             // The runtime reports a cancelled attempt as a failure. Nothing

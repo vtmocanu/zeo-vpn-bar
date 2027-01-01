@@ -20,8 +20,9 @@ struct CleanupHold: Equatable, Sendable {
     /// nobody, so without these reads "paused" would stay on the page.
     static let rereads: [Duration] = [.seconds(1), .seconds(3), .seconds(10)]
 
+    static let title = "Cleanup not finished"
     /// For the VPN whose own cleanup is open.
-    static let own = "Zeo can try a new connection once this cleanup is done. Wait a few seconds. If nothing changes, retry the cleanup."
+    static let own = "Wait a few seconds. If this does not go away, choose Retry Cleanup. Then you can connect again."
 
     /// For every other VPN and the Helper page.
     static func text(_ names: [String]) -> String {

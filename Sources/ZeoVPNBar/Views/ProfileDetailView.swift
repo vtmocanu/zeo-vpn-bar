@@ -258,12 +258,20 @@ struct LeaseCleanupSection: View {
     var body: some View {
         if let lines = model.leaseCleanupLines(profileID, state: state) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: lines.headline)
-                ForEach(Array(lines.details.enumerated()), id: \.offset) { _, detail in
-                    Text(verbatim: detail)
-                        .foregroundStyle(StatusColor.quiet)
-                }
+                if let headline = lines.headline { Text(verbatim: headline).fixedSize(horizontal: false, vertical: true) }
                 Button("Retry Cleanup") { Task { await model.retryCleanup(profileID) } }
+                if !lines.details.isEmpty {
+                    DisclosureGroup("Details") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(lines.details.enumerated()), id: \.offset) { _, detail in
+                                Text(verbatim: detail)
+                                    .foregroundStyle(StatusColor.quiet)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             }
         }
     }

@@ -12,22 +12,27 @@ struct AddedNamesSection: View {
     static let gatewayNamesOff = "Off: the names that this VPN reports are left out. Its DNS servers, or your own if you set them, still answer the names you add below. "
         + "If your approval has names that this VPN reports, the names you add need a new one, which this VPN's page asks for while it is connected. Until then this VPN answers no names. "
         + "The other names use your normal DNS or another VPN's, so internal ones may not be found."
+    static let beside = "Names to look up through this VPN, beside the ones it reports."
+    static let alone = "Only these names are looked up through this VPN."
+    static let newNames = "The new names wait for your approval. This VPN's page asks for it while it is connected."
+    static let switchedOff = "Your DNS approval may not fit any more. Then this VPN answers no names until you approve again on its page."
     static let noName = "You added no name, so this VPN answers none."
 
     @Bindable var editor: ProfileEditor
 
     var body: some View {
-        EditorGroup(title: "Names") {
+        EditorGroup(title: "Names", info: editor.usesGatewayNames ? [Self.meaning, Self.approval] : [Self.gatewayNamesOff]) {
             if editor.showsGatewaySwitch(isOn: editor.usesGatewayNames) {
                 Toggle(Self.useGatewayNames, isOn: $editor.usesGatewayNames).toggleStyle(.switch)
-                if !editor.usesGatewayNames { EditorNote(Self.gatewayNamesOff) }
             }
-            if editor.usesGatewayNames {
-                EditorNote(Self.meaning)
-            } else if editor.addedNames.isEmpty, LeftOutRoutesDisplay.isAvailable {
-                EditorNote(Self.noName)
+            if !LeftOutRoutesDisplay.isAvailable {
+                EditorNote(Self.unavailable)
+            } else if editor.usesGatewayNames {
+                EditorNote(Self.beside)
+            } else {
+                EditorNote(editor.addedNames.isEmpty ? Self.noName : Self.alone)
             }
-            if !LeftOutRoutesDisplay.isAvailable { EditorNote(Self.unavailable) } else if editor.usesGatewayNames { EditorNote(Self.approval) }
+            if editor.leavesOutNamesNewly { EditorWarning(Self.switchedOff) } else if editor.hasNewNames { EditorWarning(Self.newNames) }
             AddedEntriesCard(entries: editor.addedNames, text: \.rawValue, kind: "name") { editor.removeAddedName($0) }
             if LeftOutRoutesDisplay.isAvailable {
                 HStack {
@@ -54,19 +59,16 @@ struct OwnServersSection: View {
     static let route = "A route of this VPN must lead to every server here, or none of them is used. A missing route can be added above; "
         + "a server that your normal network or another VPN uses, too, may still not work."
     static let approval = "If the servers differ from the ones in this VPN's DNS approval, it needs a new one, which this VPN's page asks for while it is connected. Until then this VPN answers no names at all."
+    static let short = "Up to 3 IPv4 addresses, used in place of all that this VPN sends."
+    static let changed = "You changed the servers. If your DNS approval does not have them, this VPN answers no names until you approve again on its page."
     static let unavailable = "This version of the app cannot set DNS servers. What is set here is kept, and has no effect."
 
     let editor: ProfileEditor
 
     var body: some View {
-        EditorGroup(title: "DNS servers") {
-            EditorNote(Self.meaning)
-            if LeftOutRoutesDisplay.isAvailable {
-                EditorNote(Self.route)
-                EditorNote(Self.approval)
-            } else {
-                EditorNote(Self.unavailable)
-            }
+        EditorGroup(title: "DNS servers", info: [Self.meaning, Self.route, Self.approval]) {
+            EditorNote(LeftOutRoutesDisplay.isAvailable ? Self.short : Self.unavailable)
+            if editor.hasChangedServers { EditorWarning(Self.changed) }
             AddedEntriesCard(entries: editor.draft.dnsServers, text: \.rawValue, kind: "DNS server") { editor.removeServer($0) }
             if LeftOutRoutesDisplay.isAvailable {
                 HStack {

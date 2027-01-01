@@ -105,8 +105,8 @@ struct LeftOutRoutesTests {
         let nested = LeftOutRoutesDisplay(reported: reported, shown: one, leftOut: routes("198.51.100.64/26"), usesGatewayRoutes: false, isAvailable: true)
         #expect(nested.rows.map(\.isOn) == [true, false])
         #expect(nested.rows.map(\.note) == ["Not asked for: the routes this VPN reports are not used", "Also left out of the routes you add"])
-        #expect(alone.addedMeaning.hasPrefix("Only the routes you add here are asked for. A route that is off,"))
-        #expect(display(reported).addedMeaning.hasPrefix("Added routes are asked for beside the ones the VPN reports. A route that is off,"))
+        #expect(alone.addedMeaning == "Only these routes are used." && alone.routesInfo == [LeftOutRoutesDisplay.gatewayRoutesOff])
+        #expect(display(reported).addedMeaning == "Routes to use beside the ones the VPN reports." && display(reported).routesInfo == [LeftOutRoutesDisplay.meaning])
     }
 
     @Test("the user's own DNS servers are known without a connection, and routes that are off count together")

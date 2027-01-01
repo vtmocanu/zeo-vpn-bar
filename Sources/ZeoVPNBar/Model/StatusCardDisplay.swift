@@ -181,13 +181,13 @@ struct StatusCardDisplay: Equatable, Sendable {
             switch summary.scope {
             case .leaseRelease:
                 return Content(
-                    tone: .needsUser, title: "Cleanup still owed",
-                    body: ["The helper has not confirmed that it released this profile's network resources."]
+                    tone: .needsUser, title: CleanupHold.title,
+                    body: ["The last connection did not end completely. A route or a DNS setting of this VPN may still be in place."]
                         + (control == .connect ? [CleanupHold.own] : reason(control)),
                     actions: ordinary(control)
                 )
             case .profileDeletion:
-                return Content(tone: .needsUser, title: "Cleanup still owed", body: [ConnectUnavailableReason.deletionPending.text])
+                return Content(tone: .needsUser, title: CleanupHold.title, body: [ConnectUnavailableReason.deletionPending.text])
             }
         case .failed(.userCancelled):
             let copy = FailureCopy(.userCancelled)

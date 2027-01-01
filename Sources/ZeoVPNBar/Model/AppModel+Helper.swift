@@ -154,8 +154,8 @@ extension AppModel {
                 return LeaseCleanupLines(headline: leaseRecordsNotice, details: [])
             }
             return LeaseCleanupLines(
-                headline: "The helper lease of the last connection was not released.",
-                details: summary.failures.map(UIText.cleanupFailure)
+                headline: nil,
+                details: ["The helper lease of the last connection was not released."] + summary.failures.map(UIText.cleanupFailure)
             )
         }
         if profilesWithLeaseRecords.contains(id), state.attemptID == nil {
@@ -436,6 +436,8 @@ enum HelperRemovalResult: Equatable, Sendable {
 
 /// What a profile's lease cleanup section shows.
 struct LeaseCleanupLines: Equatable, Sendable {
-    let headline: String
+    /// Nil when the card's own text says it.
+    let headline: String?
+    /// For a report; shown on request.
     let details: [String]
 }

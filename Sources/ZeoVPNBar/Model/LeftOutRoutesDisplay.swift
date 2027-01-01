@@ -49,6 +49,8 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     /// when the VPN's routes are not used: the rows then say it themselves.
     let switchMeaning: String?
     let addedMeaning: String
+    /// The longer explanations of the list and its switches.
+    let routesInfo: [String]
     let warnings: [String]
 
     /// Whether the helper can leave routes out.
@@ -59,14 +61,18 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     static let meaning = "Each route below has its own switch. On: this VPN may carry the route. Off: its addresses are left out of this VPN, also from its wider routes. "
         + "They may then use another VPN, or your normal network outside any VPN, or have no route at all."
 
-    static let addedBeside = "Added routes are asked for beside the ones the VPN reports. "
-    static let addedAlone = "Only the routes you add here are asked for. "
+    static let addedBeside = "Routes to use beside the ones the VPN reports."
+    static let addedAlone = "Only these routes are used."
     static let addedLimits = "A route that is off, or that the VPN excludes, still wins. "
         + "The VPN's server decides what it lets through. A route to one of the VPN's DNS servers can make names work that you already approved."
 
     /// Says where the traffic goes, not that local devices can be reached.
     static let localNetworks = "A private local network of ordinary size with the same addresses can take a route from this VPN, also while it is connected. "
         + "That traffic may then go outside the VPN. Zeo tries to put the route back when the network is gone."
+
+    static var addedInfo: [String] { isAvailable ? [addedLimits, localNetworks] : [addedLimits] }
+
+    static let untilConnected = "The list is empty again each time the app starts. Routes you switched off stay in it."
 
     static let useGatewayRoutes = "Use the routes this VPN reports"
     static let gatewayRoutesOff = "Off: this VPN carries only the routes you add below. All other addresses that it reports no longer go through it. "
@@ -118,13 +124,14 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             return AddedRow(route: route, note: note)
         }
         switchMeaning = usesGatewayRoutes && !rows.isEmpty ? Self.meaning : nil
-        addedMeaning = (usesGatewayRoutes ? Self.addedBeside : Self.addedAlone) + Self.addedLimits
+        addedMeaning = usesGatewayRoutes ? Self.addedBeside : Self.addedAlone
+        routesInfo = !usesGatewayRoutes ? [Self.gatewayRoutesOff] : reported == nil ? [Self.meaning, Self.untilConnected] : [Self.meaning]
         source = if !isAvailable {
             "This version of the app cannot change routes. What is set here is kept, and has no effect."
         } else if !usesGatewayRoutes {
             "The routes this VPN reports are not used."
         } else if reported == nil {
-            "Connect once to see the routes this VPN reports. The list is empty again each time the app starts; routes you switched off stay."
+            "Connect once to see the routes this VPN reports."
         } else if known.isEmpty {
             "The last connection reported no route that can be switched off."
         } else {

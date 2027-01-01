@@ -41,8 +41,8 @@ struct StatusCardDisplayTests {
             (.connected(a), .disconnect, .good, "Connected", [.disconnect]),
             (.connectedWithPersistenceWarning(a, slots: [T.slot: -25308]), .disconnect, .good, "Connected", [.disconnect]),
             (.disconnecting(a), .unavailable(.busy), .neutral, "Disconnecting", []),
-            (.cleanupPending(T.lease), .connect, .needsUser, "Cleanup still owed", [.connect]),
-            (.cleanupPending(T.deletion), .unavailable(.deletionPending), .needsUser, "Cleanup still owed", []),
+            (.cleanupPending(T.lease), .connect, .needsUser, "Cleanup not finished", [.connect]),
+            (.cleanupPending(T.deletion), .unavailable(.deletionPending), .needsUser, "Cleanup not finished", []),
             (.failed(.userCancelled), .connect, .neutral, "Cancelled", [.connect]),
             (.failed(.gatewayUnreachable), .connect, .bad, "Connection failed", [.tryAgain]),
         ]

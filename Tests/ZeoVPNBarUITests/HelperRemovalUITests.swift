@@ -146,8 +146,8 @@ struct HelperRemovalUITests {
         await rig.model.refreshHelperStatus()
         #expect(rig.model.leaseRecordsNotice == "Helper lease records for this profile are outstanding.")
         let installed = try #require(rig.model.leaseCleanupLines(a.id, state: stranded))
-        #expect(installed.headline == "The helper lease of the last connection was not released.")
-        #expect(installed.details == ["Helper lease: helper unavailable"])
+        #expect(installed.headline == nil)
+        #expect(installed.details == ["The helper lease of the last connection was not released.", "Helper lease: helper unavailable"])
     }
 
     @Test("Remove Anyway is refused while a profile has an attempt, naming it")
