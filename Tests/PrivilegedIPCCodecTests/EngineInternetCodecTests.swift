@@ -49,7 +49,7 @@ private func allReports() -> [Report] {
                     // Beside any outcome but its own good end the preparation
                     // is an older request.
                     let prepared = state != .testable ? nil : ended.map { ended in
-                        ended.outcome == .done && ended.number != highest ? ended.number : number(ended.number.rawValue - 1)
+                        ended.outcome == .done && ended.number.rawValue < .max - 1 ? ended.number : number(min(ended.number.rawValue - 1, .max - 2))
                     }
                     if let report = try? Report(state: state, running: running, last: ended, givenBack: givenBack, prepared: prepared) {
                         found.append(report)
@@ -71,7 +71,7 @@ struct EngineInternetCodecTests {
     @Test(arguments: InternetAction.allCases)
     func requestGoldenBytesAndRoundTrip(_ action: InternetAction) throws {
         let version = PrivilegedIPCWireContract.routeSliceProtocolVersion
-        let highest = number(action == .off ? .max : .max - 1)
+        let highest = number(action == .off ? .max : action == .on ? .max - 1 : .max - 2)
         let address = action == .prepare ? IPAddressLiteral(rawValue: "255.255.255.254") : nil
         let preparation = action == .on ? number(.max - 2) : nil
         let request = try EngineInternetRequest(
@@ -239,6 +239,9 @@ struct EngineInternetCodecTests {
         }
         let highest: JSONValue = .number("4294967295")
         #expect(!decodes(testable.merging(["prepared": highest]) { $1 }.merging(last(["number": highest])) { $1 }))
+        // Nor the one before it: no number would be left for its `on`.
+        let beforeHighest: JSONValue = .number("4294967294")
+        #expect(!decodes(testable.merging(["prepared": beforeHighest]) { $1 }.merging(last(["number": beforeHighest])) { $1 }))
     }
 
     @Test("the next request follows the highest number in the status, also for an app that was started again")
@@ -255,6 +258,9 @@ struct EngineInternetCodecTests {
         #expect(try next(last: .max - 2) == .max - 1)
         #expect(try next(.off, last: .max - 1) == .max && next(.off, running: .max - 1) == .max)
         #expect(try next(last: .max - 1) == nil)
+        // A `prepare` leaves a number for the `on` after it.
+        #expect(try next(.prepare, last: .max - 3) == .max - 2)
+        #expect(try next(.prepare, last: .max - 2) == nil && next(.on, last: .max - 2) == .max - 1)
         // None is left. Counting from the start again would be refused as lower.
         #expect(try next(.off, last: .max) == nil && next(running: .max, last: 7) == nil)
         #expect(InternetRequestNumber(rawValue: 0) == nil)

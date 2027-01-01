@@ -32,7 +32,7 @@ public struct EngineInternetRequest: ~Copyable, Sendable {
     private let capability: LeaseCapability
 
     /// The last number there is can only be an `off`, so that the traffic can
-    /// always be given back.
+    /// always be given back, and the one before it no `prepare`.
     public init(profileID: ProfileID, leaseID: LeaseID, capability: consuming LeaseCapability, attemptID: AttemptID,
                 action: InternetAction, number: InternetRequestNumber,
                 testAddress: IPAddressLiteral? = nil, preparation: InternetRequestNumber? = nil) throws {
@@ -68,7 +68,15 @@ public struct InternetRequestNumber: RawRepresentable, Comparable, Hashable, Sen
         self.rawValue = rawValue
     }
 
-    func allows(_ action: InternetAction) -> Bool { action == .off || rawValue < .max }
+    /// The last number is kept for an `off`, and the one before it for an `on`
+    /// that can follow the last `prepare`.
+    func allows(_ action: InternetAction) -> Bool {
+        switch action {
+        case .off: true
+        case .on: rawValue < .max
+        case .prepare: rawValue < .max - 1
+        }
+    }
 
     public static func < (left: Self, right: Self) -> Bool { left.rawValue < right.rawValue }
 }
@@ -223,9 +231,9 @@ public struct EngineInternetReport: Equatable, Sendable {
         }
         guard (prepared != nil) == (state == .testable) else { throw EngineResultError.inconsistentStatus }
         if let prepared {
-            // A `prepare` that ended well, and older than whatever runs. The
-            // last number there is can only be an `off`.
-            guard let last, prepared.rawValue < .max, prepared < last.number || prepared == last.number && last.outcome == .done,
+            // A `prepare` that ended well, older than whatever runs, and one
+            // that an `on` can still follow.
+            guard let last, prepared.allows(.prepare), prepared < last.number || prepared == last.number && last.outcome == .done,
                   running.map({ prepared < $0 }) != false else { throw EngineResultError.inconsistentStatus }
         }
         self.state = state; self.running = running; self.last = last; self.givenBack = givenBack; self.prepared = prepared
