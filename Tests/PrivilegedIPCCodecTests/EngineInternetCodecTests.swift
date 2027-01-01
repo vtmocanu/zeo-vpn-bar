@@ -24,7 +24,9 @@ private func payload(_ overrides: [String: JSONValue] = [:], removing: String? =
         "capability": .string(Base64URLCodec.encode(capabilityBytes)),
         "leaseID": .string(leaseString),
         "number": .number("7"),
+        "preparation": .number("0"),
         "profileID": .string(profileString),
+        "testAddress": .null,
     ]
     for (key, value) in overrides { members[key] = value }
     if let removing { members[removing] = nil }
@@ -44,7 +46,10 @@ private func allReports() -> [Report] {
             for givenBack in [nil] + Report.GivenBack.allCases.map(Optional.some) {
                 for running in [nil, highest] {
                     let ended = last.map { Report.Ended(number: running == nil ? highest : before, outcome: $0) }
-                    if let report = try? Report(state: state, running: running, last: ended, givenBack: givenBack) { found.append(report) }
+                    let prepared = state == .testable ? ended?.number : nil
+                    if let report = try? Report(state: state, running: running, last: ended, givenBack: givenBack, prepared: prepared) {
+                        found.append(report)
+                    }
                 }
             }
         }
@@ -63,20 +68,23 @@ struct EngineInternetCodecTests {
     func requestGoldenBytesAndRoundTrip(_ action: InternetAction) throws {
         let version = PrivilegedIPCWireContract.routeSliceProtocolVersion
         let highest = number(action == .off ? .max : .max - 1)
+        let address = action == .prepare ? IPAddressLiteral(rawValue: "255.255.255.254") : nil
+        let preparation = action == .on ? number(.max - 2) : nil
         let request = try EngineInternetRequest(
             profileID: try #require(ProfileID(rawValue: profileString)), leaseID: try #require(LeaseID(rawValue: leaseString)),
             capability: try LeaseCapability(copying: capabilityBytes), attemptID: try #require(AttemptID(rawValue: attemptString)),
-            action: action, number: highest)
+            action: action, number: highest, testAddress: address, preparation: preparation)
         let frame = try WireEnvelopeCodec.encodeEngineInternetRequest(
             requestID: #require(RequestID(rawValue: requestIDString)), protocolVersion: version, request: request)
         let data = frame.withUnsafeBytes { Data($0) }
         #expect(String(decoding: data, as: UTF8.self) == """
-        {"operation":"engine.internet","payload":{"action":"\(action.rawValue)","attemptID":"\(attemptString)","capability":"\(Base64URLCodec.encode(capabilityBytes))","leaseID":"\(leaseString)","number":\(highest.rawValue),"profileID":"\(profileString)"},"protocolVersion":\(version),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+        {"operation":"engine.internet","payload":{"action":"\(action.rawValue)","attemptID":"\(attemptString)","capability":"\(Base64URLCodec.encode(capabilityBytes))","leaseID":"\(leaseString)","number":\(highest.rawValue),"preparation":\(preparation?.rawValue ?? 0),"profileID":"\(profileString)","testAddress":\(address.map { "\"\($0.rawValue)\"" } ?? "null")},"protocolVersion":\(version),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
         """)
         guard case .decoded(let decoded) = WireEnvelopeCodec.decodeRequestFrame(data) else { Issue.record("expected a decoded frame"); return }
         let read = try RequestPayloadDecoders.decodeEngineInternet(decoded.payload)
         #expect(read.profileID.rawValue == profileString && read.leaseID.rawValue == leaseString && read.attemptID.rawValue == attemptString)
         #expect(read.action == action && read.number == highest)
+        #expect(read.testAddress == address && read.preparation == preparation)
         #expect(read.withCapabilityBytes { Array($0) } == capabilityBytes)
     }
 
@@ -90,14 +98,34 @@ struct EngineInternetCodecTests {
         }
     }
 
+    @Test("a test address is IPv4 and goes with prepare only, and an on names an earlier preparation")
+    func preparationAndAddress() throws {
+        func decode(_ members: [String: JSONValue]) throws { _ = try RequestPayloadDecoders.decodeEngineInternet(payload(members)) }
+        let address: JSONValue = .string("192.0.2.7")
+        try decode(["action": .string("prepare"), "testAddress": address])
+        try decode(["preparation": .number("6")])
+        let bad: [[String: JSONValue]] = [
+            ["action": .string("prepare")], ["testAddress": address], ["action": .string("off"), "testAddress": address],
+            ["action": .string("prepare"), "testAddress": .string("2001:db8::1")],
+            ["action": .string("prepare"), "testAddress": .string("vpn.example.com")],
+            ["action": .string("prepare"), "testAddress": address, "preparation": .number("6")],
+            ["action": .string("off"), "preparation": .number("6")], ["preparation": .number("7")], ["preparation": .number("8")],
+            ["preparation": .number("-1")], ["preparation": .number("4294967296")],
+        ]
+        for members in bad {
+            #expect(throws: CodecSemanticError(.invalidArgument)) { try decode(members) }
+        }
+    }
+
     @Test("a wrong key or type is an invalid request, a wrong value an invalid argument")
     func badRequests() {
         func decode(_ value: JSONValue) throws { _ = try RequestPayloadDecoders.decodeEngineInternet(value) }
-        for key in ["action", "attemptID", "capability", "leaseID", "number", "profileID"] {
+        for key in ["action", "attemptID", "capability", "leaseID", "number", "preparation", "profileID", "testAddress"] {
             #expect(throws: CodecSemanticError(.invalidRequest)) { try decode(payload(removing: key)) }
         }
         let wrongType: [[String: JSONValue]] = [
             ["extra": .null], ["action": .bool(true)], ["action": .null], ["number": .string("7")], ["number": .null], ["capability": .number("1")],
+            ["preparation": .null], ["preparation": .string("6")], ["testAddress": .number("1")], ["testAddress": .bool(false)],
         ]
         for bad in wrongType {
             #expect(throws: CodecSemanticError(.invalidRequest)) { try decode(payload(bad)) }
@@ -125,7 +153,7 @@ struct EngineInternetCodecTests {
             #expect(try ResultPayloadDecoders.decodeEngineInternet(value) == result)
         }
         #expect(EngineInternetResult.Refusal.allCases.map(\.rawValue)
-            == ["notOffered", "otherAttempt", "lowerNumber", "heldByAnother", "busy", "cleanupPending"])
+            == ["notOffered", "otherAttempt", "lowerNumber", "heldByAnother", "busy", "cleanupPending", "preparationGone"])
         for refusal in EngineInternetResult.Refusal.allCases {
             let value = PayloadEncoders.engineInternetResultPayload(.refused(refusal))
             #expect(bytes(value) == "{\"outcome\":\"refused\",\"reason\":\"\(refusal.rawValue)\"}")
@@ -143,24 +171,28 @@ struct EngineInternetCodecTests {
 
     @Test("golden bytes of the status, and every report round-trips")
     func reports() throws {
-        #expect(bytes(EngineInternetReportCodec.payload(.none)) == #"{"givenBack":null,"last":null,"running":null,"state":"none"}"#)
+        #expect(bytes(EngineInternetReportCodec.payload(.none)) == #"{"givenBack":null,"last":null,"prepared":null,"running":null,"state":"none"}"#)
         let running = try Report(state: .none, running: number(4), last: .init(number: number(3), outcome: .refused(.localRangeMissing)), givenBack: nil)
         #expect(bytes(EngineInternetReportCodec.payload(running))
-            == #"{"givenBack":null,"last":{"number":3,"outcome":"refused","reason":"localRangeMissing"},"running":4,"state":"none"}"#)
+            == #"{"givenBack":null,"last":{"number":3,"outcome":"refused","reason":"localRangeMissing"},"prepared":null,"running":4,"state":"none"}"#)
         let back = try Report(state: .none, running: nil, last: .init(number: number(3), outcome: .done), givenBack: .offerGone)
         #expect(bytes(EngineInternetReportCodec.payload(back))
-            == #"{"givenBack":"offerGone","last":{"number":3,"outcome":"done","reason":null},"running":null,"state":"none"}"#)
-        #expect(Report.State.allCases.map(\.rawValue) == ["none", "on", "unknown", "cleanupPending"])
+            == #"{"givenBack":"offerGone","last":{"number":3,"outcome":"done","reason":null},"prepared":null,"running":null,"state":"none"}"#)
+        let testable = try Report(state: .testable, running: nil, last: .init(number: number(3), outcome: .done), givenBack: nil, prepared: number(3))
+        #expect(bytes(EngineInternetReportCodec.payload(testable))
+            == #"{"givenBack":null,"last":{"number":3,"outcome":"done","reason":null},"prepared":3,"running":null,"state":"testable"}"#)
+        #expect(Report.State.allCases.map(\.rawValue) == ["none", "on", "testable", "unknown", "cleanupPending"])
         #expect(Report.Reason.allCases.map(\.rawValue) == [
             "notConnected", "noNetwork", "noOffer", "serverLeavesOut", "userLeavesOut", "heldByAnother", "cleanupPending", "noWayAround", "routerNotProven",
             "tooManyWaysAround", "tooManyRoutes", "localRangeMissing", "routeTaken", "routesUnreadable", "routeFailed", "notRecorded", "outOfTime",
-            "appGone", "replaced",
+            "appGone", "replaced", "testAddressElsewhere",
         ])
         #expect(Report.GivenBack.allCases.map(\.rawValue) == ["offerGone", "routeLost", "routesUnreadable", "wayAroundLost", "localRangeMissing"])
         let all = allReports()
         // Each state without a reason of the helper's own, running or not;
         // such a reason only in two states, with nothing running.
-        #expect(all.count == (outcomes.count + 1) * (4 * 2 + 2 * Report.GivenBack.allCases.count))
+        // `testable` needs an ended request.
+        #expect(all.count == (outcomes.count + 1) * (4 * 2 + 2 * Report.GivenBack.allCases.count) + outcomes.count * 2)
         for report in all { #expect(EngineInternetReportCodec.decode(EngineInternetReportCodec.payload(report)) == report) }
     }
 
@@ -168,18 +200,22 @@ struct EngineInternetCodecTests {
     func badReports() {
         let ended: JSONValue = .object(["number": .number("3"), "outcome": .string("done"), "reason": .null])
         func decodes(_ overrides: [String: JSONValue], removing: String? = nil) -> Bool {
-            var members: [String: JSONValue] = ["givenBack": .null, "last": ended, "running": .null, "state": .string("none")]
+            var members: [String: JSONValue] = ["givenBack": .null, "last": ended, "prepared": .null, "running": .null, "state": .string("none")]
             for (key, value) in overrides { members[key] = value }
             if let removing { members[removing] = nil }
             return EngineInternetReportCodec.decode(.object(members)) != nil
         }
         #expect(decodes([:]) && decodes(["running": .number("4")]) && decodes(["givenBack": .string("routeLost")]))
-        for key in ["givenBack", "last", "running", "state"] { #expect(!decodes([:], removing: key)) }
+        #expect(decodes(["state": .string("testable"), "prepared": .number("3"), "running": .number("4")]))
+        for key in ["givenBack", "last", "prepared", "running", "state"] { #expect(!decodes([:], removing: key)) }
         func last(_ overrides: [String: JSONValue]) -> [String: JSONValue] {
             guard case .object(let members) = ended else { return [:] }
             return ["last": .object(members.merging(overrides) { $1 })]
         }
         let bad: [[String: JSONValue]] = [
+            ["state": .string("testable")], ["prepared": .number("3")], ["state": .string("testable"), "prepared": .number("4")],
+            ["state": .string("testable"), "prepared": .number("3"), "running": .number("3")],
+            ["state": .string("testable"), "prepared": .number("3"), "last": .null],
             ["extra": .null], ["state": .string("partly")], ["state": .null], ["givenBack": .string("noOffer")], ["givenBack": .bool(true)],
             // The running request is the newest one.
             ["running": .number("3")], ["running": .number("2")], ["running": .number("0")], ["running": .string("4")],

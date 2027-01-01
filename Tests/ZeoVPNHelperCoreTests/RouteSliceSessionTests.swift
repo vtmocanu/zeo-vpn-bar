@@ -80,11 +80,14 @@ struct RouteSliceSessionTests {
                 #expect(frame.operation == .engineInternet && frame.protocolVersion == version)
                 return frame.body
             }
-            for action in ["on", "off"] {
-                guard case .success(let value) = try answer(#""action":"\#(action)","number":1"#) else { Issue.record("no answer"); return }
+            let rest = #""preparation":0,"testAddress":null"#
+            for members in [#""action":"on","number":1,"# + rest, #""action":"off","number":1,"# + rest,
+                            #""action":"prepare","number":1,"preparation":0,"testAddress":"192.0.2.7""#] {
+                guard case .success(let value) = try answer(members) else { Issue.record("no answer"); return }
                 #expect(try ResultPayloadDecoders.decodeEngineInternet(value) == .refused(.notOffered))
             }
-            for (members, code) in [(#""action":"on""#, PrivilegedIPCErrorCode.invalidRequest), (#""action":"on","number":0"#, .invalidArgument)] {
+            for (members, code) in [(#""action":"on","# + rest, PrivilegedIPCErrorCode.invalidRequest),
+                                    (#""action":"on","number":0,"# + rest, .invalidArgument)] {
                 guard case .failure(let error) = try answer(members) else { Issue.record("a bad request was answered"); return }
                 #expect(error.code == code)
             }
@@ -114,10 +117,10 @@ struct RouteSliceSessionTests {
         #expect(try negotiate(HelperRequestRouter(), [1, 2, slice]) == slice)
         // An older app without routes offers only v1 and v2.
         #expect(try negotiate(HelperRequestRouter(), [1, 2]) == 2)
-        // An app with an earlier version (0x7F10, before internet through one VPN; 0x7F0F, before the offers of all traffic; 0x7F0E, before the kinds and the unused search names of the metadata; 0x7F0C, before the switches for what the gateway reports; 0x7F0B, before the approval in the app; 0x7F0A, before the names the user adds; 0x7F09, M5 without engine.reconnect; 0x7F08, before both; 0x7F07, before left-out routes; 0x7F06, before the lost-route failures; 0x7F05, before the DNS hold reasons; 0x7F04, before the DNS diagnosis;
+        // An app with an earlier version (0x7F11, before the traffic could be tested first; 0x7F10, before internet through one VPN; 0x7F0F, before the offers of all traffic; 0x7F0E, before the kinds and the unused search names of the metadata; 0x7F0C, before the switches for what the gateway reports; 0x7F0B, before the approval in the app; 0x7F0A, before the names the user adds; 0x7F09, M5 without engine.reconnect; 0x7F08, before both; 0x7F07, before left-out routes; 0x7F06, before the lost-route failures; 0x7F05, before the DNS hold reasons; 0x7F04, before the DNS diagnosis;
         // 0x7F03, before the DNS plan and skips; 0x7F02, before network.dns)
         // falls to v2, as does one from a later build.
-        #expect(slice == 0x7F11)
+        #expect(slice == 0x7F12)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F02]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F03]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F04]) == 2)
@@ -133,6 +136,7 @@ struct RouteSliceSessionTests {
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0E]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0F]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F10]) == 2)
+        #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F11]) == 2)
     }
 
     @Test("a route-slice start refuses beside a live engine of the other kind; slice engines start beside each other, nothing else beside them")
