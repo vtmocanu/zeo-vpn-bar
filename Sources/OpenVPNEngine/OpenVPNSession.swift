@@ -345,7 +345,7 @@ actor OpenVPNSession: EngineSession {
         signIn.password = nil
         signIn.code = nil
         guard let channel, target?.hasPassword == true, questions < Self.maximumQuestions,
-              let id = ChallengePromptID(rawValue: questions + 1), let question = await channel.question(within: .seconds(5))?.take(),
+              let id = ChallengePromptID(rawValue: questions + 1), let question = await channel.question(within: .seconds(5)),
               let form = try? Self.form(question, id: id)
         else { return fail(.unsupportedForm) }
         guard !isStopping else { return }
