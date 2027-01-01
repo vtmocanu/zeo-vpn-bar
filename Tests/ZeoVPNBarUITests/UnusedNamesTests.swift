@@ -27,10 +27,12 @@ struct UnusedNamesTests {
             overflow: .searchDomains, unusedSearchDomains: names(unused), moreUnusedSearchDomains: more)
     }
 
-    private static func report(added: [String] = [], hold: Report.DNSHold? = nil, skipped: [String] = [], usesNames: Bool = true) throws -> Report {
+    private static func report(added: [String] = [], isUp: Bool = false, hold: Report.DNSHold? = nil, skipped: [String] = [],
+                               reason: Report.DNSDomainSkipReason = .requiresVPNWideDNS, usesNames: Bool = true) throws -> Report {
         try Report(installedRouteCount: 9, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [], skippedOverflow: 0,
-                   dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, dns: hold == nil ? nil : .publicationHeld,
-                   dnsSkippedDomains: names(skipped).map { .init(domain: $0, reason: .requiresVPNWideDNS) }, dnsHold: hold,
+                   dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, dns: isUp ? .configured : hold == nil ? nil : .publicationHeld,
+                   dnsPlan: isUp ? .init(servers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))], matchDomainCount: 1, skippedServers: []) : nil,
+                   dnsSkippedDomains: names(skipped).map { .init(domain: $0, reason: reason) }, dnsHold: hold,
                    addedDomains: names(added), usesGatewayNames: usesNames)
     }
 
@@ -67,19 +69,32 @@ struct UnusedNamesTests {
         for hold in [Report.DNSHold.notApproved, .approvalExpired, .approvalChanged] {
             #expect(try note("second.example", saved: ["second.example"], Self.report(added: ["second.example"], hold: hold)) == "Added by you. It waits for your approval.")
         }
+        // The others work, and this one alone waits.
+        #expect(try note("second.example", saved: ["second.example"], Self.report(added: ["second.example"], isUp: true, skipped: ["second.example"], reason: .notApproved))
+            == "Added by you. It waits for your approval.")
+        #expect(try note("second.example", saved: ["second.example"], Self.report(added: ["second.example"], isUp: true)) == "Added by you.")
         #expect(try note("second.example", saved: ["second.example"], Self.report(added: ["second.example"], hold: .namesHeld)) == "Added by you.")
         #expect(try note("second.example", saved: ["second.example"], Self.report()) == "Added by you. It counts from the next connection.")
         // Taken out of the profile while the connection still has it.
         #expect(try note("second.example", Self.report(added: ["second.example"])) == nil)
         // Below a name that is in use, one of the gateway's or the user's.
-        #expect(try note("vpn.first.example", Self.report()) == "Already covered by first.example.")
-        #expect(try note("a.split.example", split: ["split.example"], Self.report()) == "Already covered by split.example.")
-        #expect(try note("a.own.example", saved: ["own.example"], Self.report(added: ["own.example"])) == "Already covered by own.example.")
-        #expect(try note("a.own.example", saved: ["own.example"], Self.report()) == "Covered by own.example from the next connection.")
+        #expect(try note("vpn.first.example", Self.report(isUp: true)) == "Already covered by first.example.")
+        #expect(try note("a.split.example", split: ["split.example"], Self.report(isUp: true)) == "Already covered by split.example.")
+        #expect(try note("a.own.example", saved: ["own.example"], Self.report(added: ["own.example"], isUp: true)) == "Already covered by own.example.")
+        // Nothing is called covered while the names are not in place, or while that one waits.
+        for report in [try Self.report(), try Self.report(hold: .notApproved), try Self.report(hold: .namesHeld),
+                       try Self.report(isUp: true, skipped: ["first.example"], reason: .notApproved)] {
+            #expect(try note("vpn.first.example", report) == "Below first.example, which the gateway sent as a name to use.")
+        }
+        #expect(try note("a.own.example", saved: ["own.example"], Self.report(isUp: true)) == "Below own.example, which you added.")
         #expect(try note("notfirst.example", Self.report()) == nil)
         // Not when that name is not used.
         #expect(try note("vpn.first.example", Self.report(usesNames: false)) == nil)
-        #expect(try note("vpn.first.example", Self.report(skipped: ["first.example"])) == nil)
+        #expect(try note("vpn.first.example", Self.report(isUp: true, skipped: ["first.example"])) == nil)
+        // No button that the editor would refuse.
+        let full = (0..<32).map { "n\($0).test" }
+        #expect(try note("second.example", saved: full, Self.report()) == "This VPN already has 32 names that you added, the most it can have.")
+        #expect(try note("second.example", saved: Array(full.dropLast()), Self.report()) == nil)
         for name in ["corp", "2.0.192.in-addr.arpa", "printer.local"] { #expect(try note(name, Self.report()) == "Zeo cannot add this name.") }
     }
 
