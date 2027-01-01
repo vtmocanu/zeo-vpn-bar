@@ -56,14 +56,14 @@ extension AppModel {
         return notices
     }
 
-    /// "All your traffic" when every family that the tunnel has is offered.
-    /// Otherwise the one that is. Nil without an offer.
+    /// "All your traffic" only when both families are offered: the Mac can have
+    /// IPv6 beside a tunnel that has none. Nil without an offer.
     private static func offeredTraffic(_ metadata: EngineNetworkMetadata) -> String? {
         switch (metadata.allTrafficIPv4.isOffered, metadata.allTrafficIPv6.isOffered) {
         case (false, false): nil
-        case (true, false) where metadata.ipv6 != nil: "all your IPv4 traffic"
-        case (false, true) where metadata.ipv4 != nil: "all your IPv6 traffic"
-        default: "all your traffic"
+        case (true, false): "all your IPv4 traffic"
+        case (false, true): "all your IPv6 traffic"
+        case (true, true): "all your traffic"
         }
     }
 

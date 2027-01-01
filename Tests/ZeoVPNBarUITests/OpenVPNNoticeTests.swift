@@ -48,7 +48,7 @@ struct OpenVPNNoticeTests {
         let state = ProfileRuntimeState.connected(attempt)
         let notices = AppModel.openVPNNotices(state: state, details: details)
         #expect(notices.count == 2)
-        #expect(notices[0].text == "This server wants to carry all your traffic. Zeo does not do that yet.")
+        #expect(notices[0].text == "This server wants to carry all your IPv4 traffic. Zeo does not do that yet.")
         #expect(notices[1].text == "A route of the server could not be read.")
         let card = StatusCardDisplay(state: state, control: .disconnect, details: details, connectionNotices: notices)
         #expect(card.notices == notices)
@@ -62,7 +62,7 @@ struct OpenVPNNoticeTests {
     @Test func aServerWithoutOtherRoutesIsSaid() throws {
         let notices = AppModel.openVPNNotices(state: .connected(attempt), details: try details([.wideRoute, .noOtherRoute], offer: .explicit))
         #expect(notices.map(\.text) == [
-            "This server wants to carry all your traffic. Zeo does not do that yet. Besides the VPN's own network, it sends no route that Zeo can use.",
+            "This server wants to carry all your IPv4 traffic. Zeo does not do that yet. Besides the VPN's own network, it sends no route that Zeo can use.",
         ])
     }
 

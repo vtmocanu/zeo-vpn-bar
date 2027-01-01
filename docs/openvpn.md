@@ -94,7 +94,7 @@ You can have the password and the passphrase remembered. Codes are never saved. 
 
 **Only the VPN's own networks.** These are the networks in the file, the ones the server names, and routes you add. Zeo takes only those that pass its checks. Everything else, such as normal web pages, does not go through this VPN: macOS sends it over your usual connection, or over another VPN that has a route for it.
 
-Many servers want to carry all traffic. Zeo then uses only the narrower routes, if there are any and they pass its checks, and says: "This server wants to carry all your traffic. Zeo does not do that yet." If the VPN has IPv4 and IPv6 and the server wants only one of them, the message names it. If you rely on such a VPN to protect all your traffic, for example in a public Wi-Fi, do not use Zeo for it.
+Many servers want to carry all traffic. Zeo then uses only the narrower routes, if there are any and they pass its checks, and says: "This server wants to carry all your traffic. Zeo does not do that yet." If the server wants only IPv4 or only IPv6, the message names it, for example "all your IPv4 traffic". If you rely on such a VPN to protect all your traffic, for example in a public Wi-Fi, do not use Zeo for it.
 
 Zeo uses the VPN's DNS servers for its names, such as `intranet.example.com`, only after you approve them once. The approval lets Zeo try; it does not promise that a name works. See "Your own routes, names and DNS servers" under [Connecting with OpenVPN](usage.md#connecting-with-openvpn).
 
@@ -150,7 +150,7 @@ While it is connected:
 
 | What you see | What to do |
 |---|---|
-| "This server wants to carry all your traffic. Zeo does not do that yet." | See [What goes through the VPN](#what-goes-through-the-vpn) |
+| "This server wants to carry all your traffic. Zeo does not do that yet.", also with "IPv4 traffic" or "IPv6 traffic" | See [What goes through the VPN](#what-goes-through-the-vpn) |
 | "This server sends a very wide route. Zeo does not use it yet." | The same, but it is not clear that the server wants all traffic |
 | "A route of the server could not be read." | One of the VPN's networks may not work. Tell your administrator |
 | "This server asks to block IPv4, IPv6 or DNS outside the VPN. Zeo does not do that." | Do not use Zeo for this VPN if you must keep that rule. Ask your administrator |

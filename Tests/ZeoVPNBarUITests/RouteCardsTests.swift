@@ -54,8 +54,8 @@ struct RouteCardsTests {
         func sentences(_ card: RouteCardsDisplay.Card) -> [String] { card.parts.flatMap(\.notes) }
         #expect(sentences(try routes(.none, .unclear)).isEmpty)
         #expect(sentences(try routes(.byProtocol, .byProtocol)) == [
-            "This VPN sent no list of networks to include. By its protocol, that means a route for all IPv4 addresses. Zeo did not use it.",
-            "This VPN sent no list of networks to include. By its protocol, that means a route for all IPv6 addresses. Zeo did not use it.",
+            "Zeo received no list of networks to include from this VPN. A VPN of this kind then normally carries all IPv4 addresses. Zeo did not do that.",
+            "Zeo received no list of networks to include from this VPN. A VPN of this kind then normally carries all IPv6 addresses. Zeo did not do that.",
         ])
         let explicit = "This VPN reported a route for all IPv4 addresses. Zeo did not use it."
         #expect(sentences(try routes(.explicit, .unclear)) == [explicit])
