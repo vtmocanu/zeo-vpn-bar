@@ -33,6 +33,15 @@ extension ProfileStore {
 
     /// A failure can still leave the new value on disk, as with
     /// ``setReconnectAutomatically(_:for:)``.
+    public func setConnectAtLogin(_ value: Bool, for profileID: ProfileID) throws {
+        guard try profile(id: profileID) != nil else { throw ProfileStoreError.profileNotFound }
+        var tree = pruned(try editableLocalPreferences())
+        tree.setAutomaticFlag(.connectAtLogin, of: profileID, to: value)
+        try persistLocalPreferences(tree)
+    }
+
+    /// A failure can still leave the new value on disk, as with
+    /// ``setReconnectAutomatically(_:for:)``.
     public func setAppPreference(_ preference: AppPreference, to value: Bool) throws {
         var tree = pruned(try editableLocalPreferences())
         tree.setAppPreference(preference, to: value)

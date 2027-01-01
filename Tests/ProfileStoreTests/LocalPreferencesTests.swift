@@ -64,7 +64,7 @@ private struct PreferencesHarness {
     func writeFlagsAndUnknownKeys() throws {
         try write("""
         {"app":{"later":[1,2.50,null]},"future":true,"profiles":{\
-        "\(Fixtures.idA)":{"automatic":{"laterFlag":true,"reconnectAutomatically":true},"label":"a \\"b\\" \\u0001\\n"},\
+        "\(Fixtures.idA)":{"automatic":{"connectAtLogin":true,"laterFlag":true,"reconnectAutomatically":true},"label":"a \\"b\\" \\u0001\\n"},\
         "\(Fixtures.idB)":{"automatic":{"reconnectAutomatically":true}}},"schemaVersion":1}
         """)
     }
@@ -313,6 +313,20 @@ func aWriteThatFailsAfterTheRenameIsReadBack() async throws {
     #expect(await store.localPreferences.reconnectAutomatically(h.idA))
 }
 
+@Test
+func connectAtLoginIsOffByDefaultAndKeptPerProfile() async throws {
+    let h = try await PreferencesHarness()
+    let store = try await h.open()
+    #expect(await !store.localPreferences.connectAtLogin(h.idA))
+    try await store.setConnectAtLogin(true, for: h.idA)
+    let next = try await h.open()
+    #expect(await next.localPreferences.connectAtLogin(h.idA))
+    #expect(await !next.localPreferences.connectAtLogin(h.idB))
+    #expect(await !next.localPreferences.reconnectAutomatically(h.idA))
+    try await next.setConnectAtLogin(false, for: h.idA)
+    #expect(await !next.localPreferences.connectAtLogin(h.idA))
+}
+
 // MARK: Restoring profiles
 
 @Test
@@ -325,6 +339,7 @@ func aRestoreClearsEveryAutomaticFlagAndKeepsTheRest() async throws {
 
     #expect(await store.state == .ready)
     #expect(await !store.localPreferences.reconnectAutomatically(h.idA))
+    #expect(await !store.localPreferences.connectAtLogin(h.idA))
     #expect(try h.text() == """
     {"app":{"later":[1,2.50,null]},"future":true,"profiles":{\
     "\(Fixtures.idA)":{"label":"a \\"b\\" \\u0001\\n"},"\(Fixtures.idB)":{}},"schemaVersion":1}

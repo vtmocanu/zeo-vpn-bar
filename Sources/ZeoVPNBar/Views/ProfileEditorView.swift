@@ -247,6 +247,13 @@ struct ProfileEditorView: View {
                 Toggle("Start a new connection automatically if this one ends", isOn: $editor.reconnectAutomatically)
                 EditorNote(Self.reconnectNote)
             }
+            if editor.offersConnectAtLogin {
+                EditorGroup(title: "At login") {
+                    Toggle("Connect when I log in to this Mac", isOn: $editor.connectAtLogin)
+                        .disabled(!editor.canChangeConnectAtLogin)
+                    EditorNote(editor.canChangeConnectAtLogin ? Self.loginNote : Self.loginItemNote)
+                }
+            }
         }
     }
 
@@ -266,6 +273,16 @@ struct ProfileEditorView: View {
             }
         }
     }
+
+    static let loginItemNote = "Turn on \"Open Zeo VPN Bar when I log in\" in Settings first."
+    static let loginNote: String = {
+        let start = "Starts once the helper is ready, one VPN after the other. "
+        #if ZEOVPN_ROUTE_SLICE
+        return start + "It can ask for your password or send a sign-in request to your phone, and it changes routes and DNS without anyone at the Mac."
+        #else
+        return start + "It can ask for your password or send a sign-in request to your phone."
+        #endif
+    }()
 
     /// The numbers come from the policy, so the note cannot drift from it.
     static let reconnectNote = "When the network fails and the connection ends: up to \(ReconnectPolicy.maximumTries) tries with a growing pause, and a Cancel in the menu bar. "

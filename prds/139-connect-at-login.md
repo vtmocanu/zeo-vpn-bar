@@ -75,11 +75,17 @@ Blocked by: the measurement of the launch signal.
   - The app keeps no history of its starts. That would be a log by another name.
   - One marked login does not add a version to the list. It does not show what the mark says when macOS reopens the app with the login item off, or when the user starts the app in the first minutes after the login. A logout without a restart, fast user switching and other patch versions stay open too. The list stays empty until the maintainer has decided, with the results and these gaps in view.
   - To decide then: whether a start must also come soon after the login, and at most once for each login. Both would limit a wrong mark, not prevent it. The mark stays required in any case.
-- **A start at login needs its own path to the runtime.** The withdrawal and the 2 minutes must be checked in the step that creates the attempt; a check right before `connect` is too early. No code for it before the measurement.
+- **A start at login needs its own path to the runtime.** The withdrawal and the 2 minutes must be checked in the step that creates the attempt; a check right before `connect` is too early. It is written on `feature/139-connect-at-login`, off on every version, and does not go to `main` before the measurement.
+- **A measured version is a major and minor version, such as 27.2** (for now; the maintainer is asked). Objection from the review: one entry then also covers patches of 27.2 that nobody measured, and a patch could change the mark. Reason for the choice: with the exact build, the option would disappear after every macOS update until someone measures again with a logout and a restart. No version is added to the list before the maintainer has answered. To change it: `LaunchMark.isMeasured`.
+- **One VPN after the other** (for now; the maintainer is asked). A phone then gets one sign-in request at a time. Rejected: all at once, which is faster. To change it: `loginProgress` in `AppModel+LoginConnect.swift`, where a profile that is connecting would count as settled.
+- **Nothing starts later than 10 minutes after the launch** (for now; the maintainer is asked). Without this bound, a Mac that sleeps while the first VPN signs in could start the next one hours later. To change it: `LoginConnectPlan.overallLimit`.
+- **The app looks every 2 seconds while a profile waits,** for at most 10 minutes. Neither the helper nor owed cleanup tells the app when it is ready. Rejected: a wakeup from every place that can change something, which is easy to miss one of.
+- **Owed cleanup is asked for again while a profile waits,** every 10 seconds, one request at a time, until the deadline. The first recover can fail with a healthy helper, because it only begins the teardown. A failure that a retry cannot fix ends the asking for that profile. The cleanup of a deleted profile is waited for, not driven from here.
+- **A connection that the helper refuses as `routeSliceBusy` is not tried again.** That is a real attempt that failed, and its page says so.
 
 ## Progress
 
 - [x] `LoginConnectPlan` with tests, on the branch `feature/prd-54-login-connect-plan`
 - [x] the app reports the candidate signal, the login item mark of the event that opens it, and does nothing with it
 - [ ] launch signal measured with the signed app, at a restart that happens anyway and at ordinary starts (see the Decision Log). Waits for such a restart; nobody is asked for one.
-- [ ] the start itself, the flag, the editor option and its docs; or this PRD closed as not feasible
+- [ ] the start itself, the flag, the editor option and its docs: written on `feature/139-connect-at-login`, not built or tested. Or this PRD closed as not feasible

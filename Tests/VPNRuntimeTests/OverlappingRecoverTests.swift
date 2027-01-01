@@ -5,7 +5,8 @@ import VPNCore
 import VPNRuntime
 
 /// While one Retry Cleanup waits for the helper, a second one or a Connect can
-/// ask for the same lease.
+/// ask for the same lease. The app itself does so at login, and stops when a
+/// deletion begins.
 @Suite("Overlapping lease recovers", .timeLimit(.minutes(1)))
 struct OverlappingRecoverTests {
     private static let login = CredentialSlotID(rawValue: "login-password")!
@@ -90,5 +91,24 @@ struct OverlappingRecoverTests {
         let attempt = try await connecting.value
         #expect(Self.recovers(h, id, operation) == 2)
         #expect(await h.coordinator.state(of: id) == .connecting(attempt))
+    }
+
+    @Test("once a deletion began, only the deletion asks for the leases that are left")
+    func deletionMeanwhile() async throws {
+        let (h, id, first) = try await Self.owing()
+        let second = OperationID()
+        try await h.profileStore.recordLeaseIntent(
+            profileID: id, operation: try #require(OperationReference(rawValue: second.rawValue))
+        )
+        let gate = AsyncGate()
+        h.helper.scriptRecover(.gated(gate, then: .removed))
+        let automatic = Task { try await h.coordinator.recoverOwedLeases(profileID: id) }
+        #expect(await eventually { gate.arrivedCount == 1 })
+        try await h.coordinator.deleteProfile(id: id)
+        gate.open()
+        try await automatic.value
+        // Which of the two the automatic call had asked for first is not fixed.
+        #expect(Self.recovers(h, id, first) + Self.recovers(h, id, second) == 3)
+        #expect(try await h.profileStore.leaseIntents().isEmpty)
     }
 }
