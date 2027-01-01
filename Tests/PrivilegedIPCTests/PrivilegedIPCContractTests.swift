@@ -364,6 +364,14 @@ func clientRequirementRefusesAddedOrWeakenedClauses() {
     }
 }
 
+@Test(arguments: ["io.github.vtmocanu.zeo-vpn-bar", "com.example.my-zeo"])
+func helperRequirementForTheTeamOfAnApp(identifier: String) throws {
+    let client = try PeerCodeSigningRequirements.validateExpandedClientRequirement(expandedClientRequirement(appIdentifier: identifier))
+    let helper = try PeerCodeSigningRequirements.authorizedHelper(forTeamOf: client).value
+    #expect(helper == PeerCodeSigningRequirements.authorizedHelperTemplate
+        .replacingOccurrences(of: PeerCodeSigningRequirements.developmentTeamBuildSetting, with: "ABCDE12345"))
+}
+
 @Test
 func helperRequirementKeepsItsFixedIdentifier() {
     #expect(throws: PeerCodeSigningRequirementError.unexpectedRequirement) {
