@@ -178,6 +178,8 @@ struct PageRelayTests {
         try #require(bytes.count <= MemoryLayout.size(ofValue: address.sun_path))
         withUnsafeMutableBytes(of: &address.sun_path) { target in bytes.withUnsafeBytes { target.copyMemory(from: $0) } }
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        var on: Int32 = 1
+        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         var limit = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         let code = withUnsafePointer(to: &address) {
@@ -277,7 +279,9 @@ struct PageRelayTests {
         (process.standardInput, process.standardOutput, process.standardError) = (input, FileHandle.nullDevice, FileHandle.nullDevice)
         try process.run()
         defer { process.terminate() }
-        input.fileHandleForWriting.write(Data("stranger\r\n\r\n".utf8))
+        // The relay may have turned it away already, and then it is gone.
+        #expect(fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0)
+        try? input.fileHandleForWriting.write(contentsOf: Data("stranger\r\n\r\n".utf8))
         #expect(await Self.isAdmitted(relay) == false)
         #expect(await relay.finish() == .failed)
         #expect(try place.names.isEmpty)
