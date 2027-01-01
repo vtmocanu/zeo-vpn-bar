@@ -54,10 +54,36 @@ struct RouteReportDisplay: Equatable, Sendable {
     /// A route for every address of a family comes as one prefix or as its two
     /// halves. The report names a limited number of routes, so one can be missing.
     private static func allAddresses(_ skipped: [EngineNetworkReport.Skipped]) -> [String] {
-        let wide = Set(skipped.filter { $0.reason == .requiresFullTunnel }.map(\.prefix.rawValue))
-        return [("IPv4", "0.0.0.0/0", ["0.0.0.0/1", "128.0.0.0/1"]), ("IPv6", "::/0", ["::/1", "8000::/1"])]
-            .filter { wide.contains($0.1) || wide.isSuperset(of: $0.2) }
-            .map { "This VPN reported a route for all \($0.0) addresses. Zeo did not use it." }
+        let wide = skipped.filter { $0.reason == .requiresFullTunnel }.map(\.prefix)
+        return [IPAddressLiteral.Family.ipv4, .ipv6].filter { AllTrafficOffer.coversEverything(wide, $0) }.map(reportedAll)
+    }
+
+    private static func name(_ family: IPAddressLiteral.Family) -> String { family == .ipv4 ? "IPv4" : "IPv6" }
+
+    private static func reportedAll(_ family: IPAddressLiteral.Family) -> String {
+        "This VPN reported a route for all \(name(family)) addresses. Zeo did not use it."
+    }
+
+    /// What the server offered. Nothing for a family without an offer or with
+    /// an unclear one. Without a list, routes of the user are the only ones:
+    /// who has none yet is told where to add them.
+    static func offers(_ metadata: EngineNetworkMetadata, hasAddedRoutes: Bool) -> [String] {
+        let offers = [(IPAddressLiteral.Family.ipv4, metadata.allTrafficIPv4), (.ipv6, metadata.allTrafficIPv6)]
+        let explicit = offers.filter { $0.1 == .explicit }.map { reportedAll($0.0) }
+        guard let traffic = allTraffic(ipv4: metadata.allTrafficIPv4 == .byProtocol, ipv6: metadata.allTrafficIPv6 == .byProtocol) else { return explicit }
+        return explicit + ["Zeo received no list of networks to include from this VPN. It would normally carry \(traffic), but Zeo does not do that yet."
+            + (hasAddedRoutes ? "" : " Add the networks you need under Routes and DNS in its settings.")]
+    }
+
+    /// "All your traffic" only for both families: the Mac can have IPv6 beside
+    /// a tunnel that has none.
+    static func allTraffic(ipv4: Bool, ipv6: Bool) -> String? {
+        switch (ipv4, ipv6) {
+        case (false, false): nil
+        case (true, false): "all your IPv4 traffic"
+        case (false, true): "all your IPv6 traffic"
+        case (true, true): "all your traffic"
+        }
     }
 
     static let partlyLocal = "Part of this VPN may go outside it (local network with the same addresses)"

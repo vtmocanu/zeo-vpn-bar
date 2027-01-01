@@ -21,13 +21,14 @@ private func tunnelRoute(_ text: String) -> RouteRequest {
 
 private func metadata(servers: [String], domains: [String] = ["a.test"], defaultDomain: String? = nil,
                       excludes: [String] = [], ipv6: Bool = false, overflow: EngineNetworkOverflow = [],
-                      unused: [String] = [], more: Bool = false) throws -> EngineNetworkMetadata {
+                      unused: [String] = [], more: Bool = false, offers: (AllTrafficOffer, AllTrafficOffer) = (.unclear, .unclear)) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")),
         ipv6: ipv6 ? IPv6Assignment(address: address("2001:db8:9::2"), prefixLength: 64) : nil, mtu: 1_400,
         dnsServers: servers.map(address), defaultDomain: defaultDomain.map(domain), splitDNSDomains: domains.map(domain),
         ipv4SplitInclude: [prefix("198.51.100.0/24")], ipv4SplitExclude: excludes.map(prefix), ipv6SplitInclude: [], ipv6SplitExclude: [],
-        gatewayAddress: gateway, overflow: overflow, unusedSearchDomains: unused.map(domain), moreUnusedSearchDomains: more)
+        gatewayAddress: gateway, overflow: overflow, unusedSearchDomains: unused.map(domain), moreUnusedSearchDomains: more,
+        allTrafficIPv4: offers.0, allTrafficIPv6: offers.1)
 }
 
 private let defaultV6 = KernelRoute(prefix: prefix("::/0"), gateway: .address(address("fe80::1"), scope: 4), interfaceIndex: 4,
@@ -185,6 +186,19 @@ struct RouteSliceDNSPlanTests {
                                                     tunnel: [tunnelRoute("2001:db8:5::/48")], kernel: [defaultV4, defaultV6]))
         #expect(plan.servers == [address("2001:db8:5::53"), address("2001:db8:6::53")])
         #expect(plan.serverRoutes == [tunnelRoute("2001:db8:6::53/128")])
+    }
+
+    /// M2a of PRD #5: what the server offers is only passed on.
+    @Test("an offer of all traffic changes no plan, and a reconnect with another one is no change")
+    func offers() throws {
+        let none = try metadata(servers: ["198.51.100.53"], ipv6: true, offers: (.none, .none))
+        for ipv4 in AllTrafficOffer.allCases {
+            for ipv6 in AllTrafficOffer.allCases {
+                let offered = try metadata(servers: ["198.51.100.53"], ipv6: true, offers: (ipv4, ipv6))
+                #expect(try RouteSliceDNSPlan.make(input(offered)) == RouteSliceDNSPlan.make(input(none)))
+                #expect(EngineSupervisor.sameRoutePolicy(none, offered) && EngineSupervisor.sameDNSPolicy(none, offered))
+            }
+        }
     }
 
     @Test("invalid tunnel facts, non-search overflow and out-of-range capacity are refused")

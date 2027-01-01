@@ -96,12 +96,14 @@ private func metadata() throws -> EngineNetworkMetadata {
         ipv6SplitExclude: [],
         gatewayAddress: gateway(),
         overflow: [],
-        unusedSearchDomains: [#require(DNSDomain(rawValue: "other.example.com"))]
+        unusedSearchDomains: [#require(DNSDomain(rawValue: "other.example.com"))],
+        allTrafficIPv4: .byProtocol,
+        allTrafficIPv6: .none
     )
 }
 
 private let metadataJSON = """
-{"defaultDomain":null,"dnsServers":["198.51.100.53"],"gatewayAddress":"203.0.113.1","ipv4":{"address":"198.51.100.2","netmask":"255.255.255.0"},\
+{"allTrafficIPv4":"byProtocol","allTrafficIPv6":"none","defaultDomain":null,"dnsServers":["198.51.100.53"],"gatewayAddress":"203.0.113.1","ipv4":{"address":"198.51.100.2","netmask":"255.255.255.0"},\
 "ipv4SplitExclude":[],"ipv4SplitInclude":["192.0.2.0/24"],"ipv6":null,"ipv6SplitExclude":[],"ipv6SplitInclude":[],"moreUnusedSearchDomains":false,"mtu":1400,\
 "overflow":[],"splitDNSDomains":["example.com"],"unusedSearchDomains":["other.example.com"]}
 """
@@ -158,7 +160,7 @@ private func decodeTunnelCommand(_ frame: String) throws -> TunnelRunnerCommand 
 }
 
 private func envelope(_ type: String, _ body: String) -> String {
-    "{\"body\":\(body),\"frameVersion\":3,\"type\":\"\(type)\"}"
+    "{\"body\":\(body),\"frameVersion\":4,\"type\":\"\(type)\"}"
 }
 
 @Suite("Runner protocol: frame codec golden bytes and round trips")
@@ -496,16 +498,17 @@ struct RunnerFrameCodecRejectionTests {
         #expect(tunnelCommandError("") == .frameLengthInvalid)
         #expect(tunnelCommandError(envelope("stop", "{\"x\":\"" + String(repeating: "a", count: 16_384) + "\"}")) == .frameLengthInvalid)
         #expect(tunnelCommandError("{") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":3}") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":3,\"type\":\"stop\",\"x\":1}") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":3,\"type\":7}") == .malformedFrame)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":4}") == .malformedFrame)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":4,\"type\":\"stop\",\"x\":1}") == .malformedFrame)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":4,\"type\":7}") == .malformedFrame)
         // Version 1 carried a Boolean metadata overflow, version 2 no unused
-        // names: refused, never read.
+        // names, version 3 no offers: refused, never read.
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":3,\"type\":\"stop\"}") == .unsupportedFrameVersion)
         #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2,\"type\":\"stop\"}") == .unsupportedFrameVersion)
         #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":1,\"type\":\"stop\"}") == .unsupportedFrameVersion)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":4,\"type\":\"stop\"}") == .unsupportedFrameVersion)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":\"3\",\"type\":\"stop\"}") == .unsupportedFrameVersion)
-        #expect(tunnelCommandError("{\"body\":[],\"frameVersion\":3,\"type\":\"stop\"}") == .invalidBody)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":5,\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":\"4\",\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":[],\"frameVersion\":4,\"type\":\"stop\"}") == .invalidBody)
         #expect(tunnelCommandError(envelope("stop", "{\"x\":1}")) == .invalidBody)
         #expect(tunnelCommandError(String(repeating: "[", count: 9) + String(repeating: "]", count: 9)) == .limitExceeded)
         // Positive control.

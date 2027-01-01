@@ -224,14 +224,15 @@ final class Voice {
         case .waiting, .answered: break
         case .network(let report, let protection):
             metadata = report.metadata
-            if report.wantsAllTraffic {
-                try note(.allTraffic)
+            if report.hasWideRoute {
+                try note(.wideRoute)
                 if report.hasOnlyOwnNetworks { try note(.noOtherRoute) }
             }
             if report.unreadableRoutes > 0 { try note(.unreadableRoute) }
             if report.otherOmissions > 0 { try note(.otherSettingsLeftOut) }
             if report.wantsBlocking { try note(.blockingLeftOut) }
             try describe(protection)
+        case .offer(let metadata): self.metadata = metadata
         case .protection(let protection): try describe(protection)
         case .connected:
             guard let metadata else { return }

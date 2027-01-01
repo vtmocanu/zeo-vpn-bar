@@ -11,7 +11,7 @@ import VPNCore
 /// 512 nodes) with `limitExceeded`. Each decoder, for its stream: a frame of 0
 /// bytes or above the cap is `frameLengthInvalid`; a parser limit is
 /// `limitExceeded`; any other strict-JSON error or a wrong envelope is
-/// `malformedFrame`; a `frameVersion` other than 3 is
+/// `malformedFrame`; a `frameVersion` other than 4 is
 /// `unsupportedFrameVersion`; a type not sent on this stream is
 /// `unknownFrameType`; a body with the wrong keys, types or values is
 /// `invalidBody`; and a secret that is not canonical SecretChunks within its
@@ -377,7 +377,7 @@ public enum RunnerFrameCodec {
         return try unwrap(body.take())
     }
 
-    /// One envelope `{"body":…,"frameVersion":3,"type":…}` within the stream cap.
+    /// One envelope `{"body":…,"frameVersion":4,"type":…}` within the stream cap.
     private static func frame(
         _ type: String,
         _ body: [(key: String, value: SecretJSON.Value)],
