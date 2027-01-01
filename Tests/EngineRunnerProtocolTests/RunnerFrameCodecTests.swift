@@ -543,15 +543,16 @@ struct RunnerFrameCodecRejectionTests {
         #expect(tunnelEventError(envelope("up", "{\"metadata\":\(metadataJSON)}")) == nil)
         // Overflow is a strictly sorted array of known kinds; the version 1
         // Boolean is refused rather than read as either value.
-        // The sample without its offer, which no lost route may stand beside.
-        let noOffer = metadataJSON.replacingOccurrences(of: "\"byProtocol\"", with: "\"unclear\"")
         for bad in ["false", "true", "[\"routePrefixes\",\"dnsServers\"]", "[\"dnsServers\",\"dnsServers\"]", "[\"other\"]", "[1]", "\"dnsServers\""] {
-            let mutated = noOffer.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":\(bad)")
+            let mutated = metadataJSON.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":\(bad)")
             #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(mutated)}")) == .invalidBody, "\(bad)")
         }
+        // The sample without its offer, which a lost route may not stand beside.
+        let noOffer = metadataJSON.replacingOccurrences(of: "\"byProtocol\"", with: "\"unclear\"")
         // Every kind round-trips by name, in token order.
         for (kind, token) in EngineNetworkOverflow.wireTokens {
-            let mutated = noOffer.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"\(token)\"]")
+            let sample = kind == .routePrefixes ? noOffer : metadataJSON
+            let mutated = sample.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"\(token)\"]")
             let frame = envelope("metadata", "{\"metadata\":\(mutated)}")
             var decoded: TunnelRunnerEvent?
             try over(frame) { decoded = try RunnerFrameCodec.decodeTunnelEvent($0) }
@@ -560,8 +561,21 @@ struct RunnerFrameCodecRejectionTests {
             let encoded = try RunnerFrameCodec.encode(TunnelRunnerEvent.metadata(metadata))
             #expect(encoded.withUnsafeBytes { String(decoding: $0, as: UTF8.self) } == frame)
         }
-        let offerBesideLoss = metadataJSON.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"routePrefixes\"]")
-        #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(offerBesideLoss)}")) == .invalidBody)
+        // Either kind of offer, for either family alone: fine by itself, refused
+        // beside a lost route. IPv6 gets an address, without which its offer
+        // would be refused anyway.
+        let bothFamilies = noOffer
+            .replacingOccurrences(of: "\"allTrafficIPv6\":\"none\"", with: "\"allTrafficIPv6\":\"unclear\"")
+            .replacingOccurrences(of: "\"ipv6\":null", with: "\"ipv6\":{\"address\":\"2001:db8::2\",\"prefixLength\":64}")
+        for family in ["allTrafficIPv4", "allTrafficIPv6"] {
+            for offer in ["byProtocol", "explicit"] {
+                let offered = bothFamilies.replacingOccurrences(of: "\"\(family)\":\"unclear\"", with: "\"\(family)\":\"\(offer)\"")
+                #expect(offered != bothFamilies, "\(family)")
+                #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(offered)}")) == nil, "\(family) \(offer)")
+                let lost = offered.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"routePrefixes\"]")
+                #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(lost)}")) == .invalidBody, "\(family) \(offer)")
+            }
+        }
         let all = noOffer.replacingOccurrences(
             of: "\"overflow\":[]", with: "\"overflow\":[\"dnsServers\",\"routePrefixes\",\"searchDomains\",\"splitDNSDomains\"]")
         var decodedAll: TunnelRunnerEvent?
