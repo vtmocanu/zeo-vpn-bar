@@ -34,6 +34,8 @@ expect_refusal "$lane" --route-slice-cases 64 invalid-arguments production-readi
 # PRD #53's bound sockets take the same policy.
 expect_refusal "$lane" --route-slice-cases 77 rootRequired network-bound-check --quiescence-policy-stdin
 expect_refusal "$lane" --route-slice-cases 64 invalid-arguments network-bound-check:a
+expect_refusal "$lane" --route-slice-cases 77 rootRequired network-website-check --quiescence-policy-stdin
+expect_refusal "$lane" --route-slice-cases 64 invalid-arguments network-website-check:a
 # PRD #4's own cases take none: left-out routes, a later local network,
 # another router and a silent gateway.
 for case in network-leave-out network-local-range network-router-change network-silent-vpn names-while-connected names-approved; do
@@ -102,6 +104,9 @@ runner="$root/DerivedData/Build/Products/Development/ZeoVPNBar.app/Contents/Help
     printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases network-bound-check)"
     [[ "$printed" == *'sudo "$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases network-bound-check --quiescence-policy-stdin'* ]] \
         || fail "The bound-socket printer did not stage its case: $printed"
+    printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases network-website-check)"
+    [[ "$printed" == *'sudo "$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases network-website-check --quiescence-policy-stdin'* ]] \
+        || fail "The website printer did not stage its case: $printed"
     for case in network-leave-out network-local-range network-router-change network-silent-vpn names-while-connected names-approved; do
         printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases "$case")"
         [[ "$printed" == *'"$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases '"$case" && "$printed" != *policy* ]] \
