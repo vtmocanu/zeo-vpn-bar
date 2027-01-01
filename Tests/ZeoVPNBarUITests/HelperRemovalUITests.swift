@@ -135,15 +135,16 @@ struct HelperRemovalUITests {
 
         // A missing registration record is also installable, but never proves
         // that the outstanding app-side lease intent may be discarded.
+        // A read of its own each time: one that still runs began before the change.
         rig.harness.status.set(HelperObservation(registration: .notFound, probe: nil))
-        await rig.model.refreshHelperStatus()
+        await rig.model.refreshHelperStatus(startingNewRead: true)
         #expect(rig.model.helperStatus == .notInstalled)
         #expect(rig.model.profilesWithLeaseRecords == [a.id])
         #expect(try await rig.model.profileStore.leaseIntents().map(\.profileID) == [a.id])
 
         // With the helper installed, the note makes no reinstall claim.
         rig.harness.status.set(FixedHelperStatusSource.ready)
-        await rig.model.refreshHelperStatus()
+        await rig.model.refreshHelperStatus(startingNewRead: true)
         #expect(rig.model.leaseRecordsNotice == "Helper lease records for this profile are outstanding.")
         let installed = try #require(rig.model.leaseCleanupLines(a.id, state: stranded))
         #expect(installed.headline == nil)

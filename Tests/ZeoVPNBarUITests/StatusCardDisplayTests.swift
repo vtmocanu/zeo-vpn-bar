@@ -92,7 +92,9 @@ struct StatusCardDisplayTests {
             #expect(card.title == ([.checkingSettings, .busy].contains(reason) ? "Disconnected" : "Can't connect yet"))
             for state in [ProfileRuntimeState.failed(.pinMismatch), .cleanupPending(T.lease)] {
                 let ended = try Self.card(state, .unavailable(reason))
-                #expect(ended.body.last == reason.text)
+                // The page has the button itself, so its text is shorter.
+                let isOwn = reason == .ownCleanupOpen && state == .cleanupPending(T.lease)
+                #expect(ended.body.last == (isOwn ? CleanupHold.onPage + " " + CleanupHold.thenConnect : reason.text))
                 #expect(ended.actions == [])
             }
         }
