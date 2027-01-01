@@ -769,14 +769,19 @@ enum StalledAt: CaseIterable, Sendable { case signIn, repair }
         #expect(ending.wasForced && !ending.saidGoodbye)
         #expect(ending.elapsed < wellBelowTheLibrary)
         #expect(ending.repairs == 0)
-        // Nothing came after that one request.
+        // No request came after that one.
         #expect(seen.repairs == 0 && seen.repaired == 0 && seen.logouts == 0)
         #expect(seen.leftWithCookie == 0)
         if seen.empty + seen.refusedTLS + seen.unfinished > 0 {
             print("Connections left after the stop, \(kind): empty \(seen.empty), TLS left \(seen.refusedTLS), no request \(seen.unfinished): "
                 + ending.trace.suffix(40).joined(separator: " "))
         }
-        #expect(seen.empty == 0)
+        // The library can have begun one more connection before it noticed the
+        // stop. It connects right after it has handed over the socket, and only
+        // then looks for the cancel, so the gateway may get a connection that
+        // carries nothing. The trace says so: without that there is none.
+        let begunAfterTheStop = ending.trace.contains("socket.capturedAfterCancel")
+        #expect(seen.empty <= (begunAfterTheStop ? 1 : 0))
         #expect(seen.refusedTLS == 0)
         #expect(seen.unfinished == 0)
         #expect(!ending.showsSecret)
