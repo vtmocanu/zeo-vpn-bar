@@ -1,5 +1,6 @@
 import Foundation
 import PrivilegedIPC
+import TestFolders
 import Testing
 @testable import ZeoVPNHelperCore
 
@@ -17,7 +18,7 @@ struct ReplacementBundleCheckTests {
         var page: URL { bundle.appendingPathComponent("Contents/Resources/page.txt") }
 
         init() throws {
-            folder = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-bundle-\(UUID().uuidString.lowercased())")
+            folder = TestFolders.run.appendingPathComponent("zeo-bundle-\(UUID().uuidString.lowercased())")
             for name in ["MacOS", "Resources"] {
                 try FileManager.default.createDirectory(at: bundle.appendingPathComponent("Contents/" + name), withIntermediateDirectories: true)
             }

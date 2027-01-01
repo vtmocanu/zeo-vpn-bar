@@ -1,4 +1,5 @@
 import Foundation
+import TestFolders
 import Testing
 @testable import ZeoVPNHelperCore
 
@@ -12,7 +13,7 @@ struct ReplacedExecutableTests {
         var path: String { directory.appendingPathComponent("helper").path }
 
         init() throws {
-            directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-replaced-\(UUID().uuidString.lowercased())")
+            directory = TestFolders.run.appendingPathComponent("zeo-replaced-\(UUID().uuidString.lowercased())")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             try write("old", to: "helper")
             running = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))

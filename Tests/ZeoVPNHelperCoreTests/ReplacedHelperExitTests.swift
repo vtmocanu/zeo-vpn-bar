@@ -1,4 +1,5 @@
 import Foundation
+import TestFolders
 import Testing
 @testable import ZeoVPNHelperCore
 
@@ -17,7 +18,7 @@ struct ReplacedHelperExitTests {
         private var running: FileHandle?
 
         init() throws {
-            directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-exit-\(UUID().uuidString.lowercased())")
+            directory = TestFolders.run.appendingPathComponent("zeo-exit-\(UUID().uuidString.lowercased())")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             let path = directory.appendingPathComponent("helper")
             try Data("old".utf8).write(to: path)
