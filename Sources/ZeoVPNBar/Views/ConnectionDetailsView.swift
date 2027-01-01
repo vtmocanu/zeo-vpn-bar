@@ -3,14 +3,14 @@ import VPNCore
 
 struct ConnectionDetailsView: View {
     let details: ConnectionDetailsDisplay
-    var addName: ((DNSDomain) -> Void)?
+    var addNames: (() -> Void)?
 
     var body: some View {
         // Nothing at all while there is nothing to show, so the page has no gap.
         if hasHost || hasCards || !details.receivedRows.isEmpty {
             VStack(alignment: .leading, spacing: 16) {
                 if hasHost { host.pageCard() }
-                if let cards = details.cards { RouteCardsView(cards: cards, addName: addName) }
+                if let cards = details.cards { RouteCardsView(cards: cards, addNames: addNames) }
                 if !details.receivedRows.isEmpty { received.pageCard() }
             }
         }

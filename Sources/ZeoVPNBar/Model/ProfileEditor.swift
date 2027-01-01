@@ -397,6 +397,8 @@ final class ProfileEditor {
 
     /// The tab that its view shows first.
     @ObservationIgnored var opensAt = ProfileEditorTab.general
+    /// On the Routes and DNS tab: at the names, not at the top.
+    @ObservationIgnored var opensAtNames = false
 
     /// Adds the typed name to the draft, or marks what is wrong with it.
     func addTypedDomain() {
@@ -412,6 +414,15 @@ final class ProfileEditor {
             draft.newName = ""
         }
         fieldErrors[.newName] = error
+    }
+
+    /// Names that the gateway's list offers, already checked there.
+    func addOffered(_ names: [DNSDomain]) {
+        guard !names.isEmpty, names.allSatisfy(NetworkPolicy.canAnswer),
+              draft.addedNames.union(names).count <= NetworkPolicy.maximumExtraDomains else { return }
+        draft.addedNames.formUnion(names)
+        // The typed one may be among them.
+        fieldErrors[.newName] = nil
     }
 
     func removeAddedName(_ name: DNSDomain) {

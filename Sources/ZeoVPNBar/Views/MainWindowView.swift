@@ -191,9 +191,9 @@ struct ProfilesView: View {
                 ProfileDetailView(
                     model: model, profile: profile, onEdit: { if let opened = model.editor(for: id) { editor = opened } },
                     onImport: { importOpenVPN(.init(replacing: id)) },
-                    onAddName: LeftOutRoutesDisplay.isAvailable ? { name in
+                    onAddNames: LeftOutRoutesDisplay.isAvailable ? {
                         // Never in place of an editor that is open.
-                        if editor == nil, let opened = model.editor(for: id, adding: name) { editor = opened }
+                        if editor == nil, let opened = model.editorForNames(of: id) { editor = opened }
                     } : nil)
                     .id(id)
             } else {

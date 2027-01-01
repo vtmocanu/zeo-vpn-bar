@@ -89,10 +89,14 @@ struct ProfileEditorView: View {
             // cancel a certificate import that waits for its passphrase.
             ZStack {
                 ForEach(editor.tabs, id: \.self) { item in
-                    ScrollView {
-                        content(of: item)
-                            .padding(.horizontal, 28)
-                            .padding(.vertical, 22)
+                    ScrollViewReader { scroll in
+                        ScrollView {
+                            content(of: item)
+                                .padding(.horizontal, 28)
+                                .padding(.vertical, 22)
+                        }
+                        // Many routes can stand above the names.
+                        .onAppear { if item == .routes, editor.opensAtNames { scroll.scrollTo(Self.names, anchor: .top) } }
                     }
                     .opacity(item == tab ? 1 : 0)
                     // Nothing changes under a running import or save.
@@ -190,6 +194,8 @@ struct ProfileEditorView: View {
 
     // MARK: Tabs
 
+    private static let names = "names"
+
     @ViewBuilder
     private func content(of item: ProfileEditorTab) -> some View {
         switch item {
@@ -198,7 +204,7 @@ struct ProfileEditorView: View {
         case .routes:
             VStack(alignment: .leading, spacing: 22) {
                 LeftOutRoutesSection(editor: editor)
-                AddedNamesSection(editor: editor)
+                AddedNamesSection(editor: editor).id(Self.names)
                 OwnServersSection(editor: editor)
             }
         case .checks: EditorChecksTab(editor: editor)

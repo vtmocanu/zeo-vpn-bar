@@ -2,14 +2,14 @@ import PrivilegedIPC
 import VPNCore
 
 /// The search names that the gateway sent and Zeo does not use (PRD #4). The
-/// user can take one over as a name of their own; nothing here uses it.
+/// editor offers them as names of the user's own; nothing here uses them.
 struct UnusedNamesDisplay: Equatable, Sendable {
     static let title = "Also sent by the gateway, not used"
     static let more = "The gateway sent more names than the app keeps."
 
     struct Row: Equatable, Sendable, Identifiable {
         let name: DNSDomain
-        /// Why there is nothing to add; nil beside the button.
+        /// Why there is nothing to add.
         let note: String?
         var canAdd: Bool { note == nil }
         var id: String { name.rawValue }
