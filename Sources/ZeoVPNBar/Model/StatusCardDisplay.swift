@@ -234,7 +234,7 @@ struct StatusCardDisplay: Equatable, Sendable {
         }
     }
 
-    /// Why Connect is not offered.
+    /// What to do about the open cleanup, above the page's own button.
     private static func cleanupSteps(_ control: ConnectControl) -> [String] {
         switch control {
         case .connect: [CleanupHold.onPage]
@@ -243,6 +243,7 @@ struct StatusCardDisplay: Equatable, Sendable {
         }
     }
 
+    /// Why Connect is not offered.
     private static func reason(_ control: ConnectControl) -> [String] {
         switch control {
         case .notInstalled(let backend):
