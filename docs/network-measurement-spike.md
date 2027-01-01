@@ -2927,8 +2927,12 @@ satisfy the two environments **DNS protected** needs.
 
 **Delivery.** A route-slice lane batch, `production-readiness`. It reuses
 the spike lane's capture, lookup client and grading. It drives the
-route-slice helper with the fixture activation the D3 lane cases use. It
-joins the pending combined user session.
+route-slice helper with the approval that the D3 lane case uses. Until
+2027-01-01 that was the fixture activation, which set no host route for the
+address beside the DNS server; the helper now sets one and checks the path to
+both addresses in each readiness poll and each 15-second check. Times from
+before and after that change are not comparable. It joins the pending combined
+user session.
 
 **As built.** These choices settle what the design left open.
 

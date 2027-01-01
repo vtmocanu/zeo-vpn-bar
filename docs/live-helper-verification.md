@@ -498,9 +498,9 @@ nothing about the cleanup. IPv4 only.
 27.2.1, together with the other route-slice cases of that time, with the lane
 built from `e00bf57f`. They passed again in two later sessions of the same day.
 
-The two cases (PRD #4 M3 D3c) are described here. The lane
+The two cases (PRD #4 M3 D3c) are described here as they ran then. The lane
 gateway pushes `192.0.2.53` for `a.fixture.test` with the `192.0.2.0/24`
-include, and the lane writes the fixture activation record into the journey's
+include, and the lane wrote the fixture activation record into the journey's
 own helper store, owned by the root lane process.
 
 - **`dns-readback-drift`.** Once the helper reports DNS configured, the lane
@@ -517,8 +517,18 @@ own helper store, owned by the root lane process.
   restart); right after it there is no key, guard, include row or rendered
   resolver, and the journal is engine-free v2.
 
-When DNS is not reported configured within 60 seconds, either case fails and
-writes `dns-step` `observed` records: what the status replies said, how many
+Both changed on 2027-01-01, and neither has run as root in its new form yet:
+
+- `dns-readback-drift` uses the user's approval in place of that record. An
+  approval does not say that the address beside the DNS server is unused, so
+  the helper sets a route for each of the two. The one for the server itself is
+  not new; the one for its neighbour is. The case expects both while DNS
+  is configured and after the failure, and neither after the disconnect.
+- `dns-crash-recovery` is gone. `dns-pilot-crash-recovery` kills the helper at
+  the same point and checks more, now also the exact key that the journal names.
+
+When DNS is not reported configured within 60 seconds, `dns-readback-drift`
+fails and writes `dns-step` `observed` records: what the status replies said, how many
 journal reads showed no publication (and how many were unreadable or did not
 match the attempt), then up to four read-only looks taken while the helper held
 the publication. A look's time counts from when the lane first read the

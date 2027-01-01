@@ -16,7 +16,7 @@ enum RouteSliceLaneControls {
         try journalControls()
         try RootDNSDriftWatch.selfTest()
         try RootDNSSnapshotSeries.selfTest()
-        try RootDNSActivation.selfTest()
+        try RootDNSYes.selfTest()
         try RouteSliceReadinessEntry.selfTest()
         try RouteSliceReadinessProber.selfTest()
         try RouteSliceQuiescence.selfTest()
@@ -95,10 +95,10 @@ struct RootRouteSliceJourney {
     /// The host addresses the owned utun must carry once up.
     var hostAddresses = [IPAddressLiteral(rawValue: "192.0.2.10")!]
     /// M3 D3c: the gateway pushes slot A's DNS, the helper gets the resolver
-    /// store and guard table, and the lane writes the activation record.
+    /// store and guard table, and the lane saves the user's yes to that DNS.
     var fixtureDNS = false
-    /// Beside `fixtureDNS`: a pilot approval authorizes the pushed DNS in
-    /// place of the activation record.
+    /// Beside `fixtureDNS`: the administrator's grant approves the pushed DNS
+    /// in place of the user's yes.
     var pilot: RootDNSPilot? = nil
     /// Measurement 18 only, beside `fixtureDNS`: the gateway answers slot A's
     /// DNS inside the tunnel and this log, the channel's only reader once the
@@ -498,7 +498,7 @@ struct RootRouteSliceCrash {
     /// M3 D3c: as `RootRouteSliceJourney.fixtureDNS`, for the driver's helper
     /// and the recovering coordinator; the relay's replies feed the hook.
     var fixtureDNS = false
-    /// As `RootRouteSliceJourney.pilot`.
+    /// As `RootRouteSliceJourney.pilot`; required beside `fixtureDNS`.
     var pilot: RootDNSPilot? = nil
     var observeReply: (@Sendable (Data) throws -> Void)? = nil
     /// The case's own fixed reason, in place of the route-presence one.
@@ -978,14 +978,10 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             try multi(RootRouteSliceMultiCases.protectionRepoint, resolvers: [RootRouteSliceMultiEvidence.resolver],
                       rootRouteSliceProtectionRepoint)
         }
-        // PRD #4 M3 D3c: scoped-DNS readback drift and crash recovery.
+        // PRD #4 M3 D3c: scoped-DNS readback drift.
         try run("dns-readback-drift") {
             try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
                 runner: runner, identity: identity, cancellation: cancellation, routes: rootRouteSliceDNSReadbackDrift())
-        }
-        try run("dns-crash-recovery") {
-            try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation,
-                routes: rootRouteSliceDNSCrashRecovery())
         }
         try cleanup()
         report("route-slice-cases", "pass", "s7-m2-and-m3-dns-cases-and-owned-resource-cleanup")

@@ -34,6 +34,26 @@ private let subject = DNSAuthorization.Subject(
     serverCheck: .pin(ServerPin(rawValue: pinText)!), servers: serverTexts.map { IPAddressLiteral(rawValue: $0)! },
     domains: [DNSDomain(rawValue: "a.test")!])
 
+/// The user's record in the app as the driver reads it: a yes to `servers`,
+/// or that it was taken back.
+private func approvalRead(servers: [String] = serverTexts) -> UserApprovalRead {
+    guard let pilot = DNSPilotSubject(profileID: subject.profileID, endpoint: subject.endpoint, serverCheck: subject.serverCheck,
+                                      servers: servers.map { IPAddressLiteral(rawValue: $0)! }, domains: subject.domains, profileDomains: []),
+          let gateways = ProfileGateways(endpoints: [subject.endpoint], checks: [subject.serverCheck]),
+          let yes = DNSApproval.Yes(pilot, gateways: gateways, approvedAt: wallNow) else { return .unreadable }
+    return decided(.approved([yes]))
+}
+private func decided(_ decision: DNSApproval.Decision) -> UserApprovalRead {
+    DNSApproval(uid: 501, profileID: subject.profileID, decidedAt: wallNow, decision: decision).map(UserApprovalRead.decided) ?? .unreadable
+}
+private let takenBack = decided(.takenBack)
+
+/// An administrator's grant for the same names, which ends.
+private func subjectGrant(expiresIn: Int64 = 600) throws -> DNSPilotGrant {
+    let entry = try #require(subject.pilotSubject)
+    return try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: wallNow - 1, expiresAt: wallNow + expiresIn, entries: [entry]))
+}
+
 @Suite("DNS authorization binding")
 struct DNSAuthorizationTests {
     @Test("binds only an active, matching activation")
@@ -213,17 +233,17 @@ struct DNSDriverTests {
         let routes = RouteTableDouble()
         let journal = Journal()
         let clock = Clock()
-        let activation: Locked<FixtureActivationRead>
-        /// The pilot grant as the driver reads it; the authorization is bound
-        /// from it when the rig was made with one.
+        /// The user's own decision in the app as the driver reads it; a yes,
+        /// unless the rig was made with a grant.
+        let decision: Locked<UserApprovalRead>
+        /// The pilot grant beside it; the authorization is bound from it when
+        /// the rig was made with one.
         let pilot: Locked<PilotGrantRead>
-        /// The user's own decision in the app, beside it.
-        let decision = Locked<UserApprovalRead>(.none)
         /// Section entries to refuse (as a timed-out acquisition), first come first refused.
         let sectionRefusals = Locked(0)
-        private let reads = Locked<(@Sendable () -> FixtureActivationRead)?>(nil)
-        /// When set, answers every activation read the driver makes.
-        var readActivation: (@Sendable () -> FixtureActivationRead)? {
+        private let reads = Locked<(@Sendable () -> UserApprovalRead)?>(nil)
+        /// When set, answers every read of that decision the driver makes.
+        var readDecision: (@Sendable () -> UserApprovalRead)? {
             get { reads.value }
             set { reads.set(newValue) }
         }
@@ -237,7 +257,6 @@ struct DNSDriverTests {
         let onSection = Locked<(@Sendable () -> Void)?>(nil)
         /// The wall clock the authorization reads; can move backward.
         let wall = Locked<Int64>(wallNow)
-        let attemptCurrent = Locked(true)
         /// How often the driver itself read the clock; not the reader, and not a test.
         let driverReads = Locked(0)
         /// Sessions the driver opened after a store loss, in order.
@@ -254,10 +273,10 @@ struct DNSDriverTests {
         /// `warmUp` runs the stand-in tool once before anything is published:
         /// the first run of a new script can take longer than two passes may
         /// be apart, because macOS checks it.
-        init(render: Bool = true, scriptBody: ((String) -> String)? = nil, withholdKill: Bool = false, warmUp: Bool = false, expiresIn: Int64 = 600,
+        init(render: Bool = true, scriptBody: ((String) -> String)? = nil, withholdKill: Bool = false, warmUp: Bool = false,
              requiredPaths: DNSDriver.RequiredPaths = .init(), grant: DNSPilotGrant? = nil) throws {
             pilot = Locked(grant.map(PilotGrantRead.active) ?? .notArmed)
-            activation = Locked(activationRead(expiresAt: wallNow + expiresIn))
+            decision = Locked(grant == nil ? approvalRead() : .none)
             directory = TestFolders.run.appendingPathComponent("zeo-driver-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             let dumpPath = directory.appendingPathComponent("dump").path
@@ -276,9 +295,9 @@ struct DNSDriverTests {
                     prefix: IPPrefix(rawValue: "198.51.100.0/24")!, gateway: .link(index: DNSDriverTests.tunnel),
                     interfaceIndex: DNSDriverTests.tunnel, flags: UInt32(RTF_UP))
             }
-            let clock = self.clock, journal = self.journal, activation = self.activation, reads = self.reads
+            let clock = self.clock, journal = self.journal, reads = self.reads
             let sections = self.sections, outsideWrites = self.outsideWrites, inside = Locked(false), onSection = self.onSection
-            let wall = self.wall, attemptCurrent = self.attemptCurrent, restartSessions = self.restartSessions
+            let wall = self.wall, restartSessions = self.restartSessions
             let onRestartSession = self.onRestartSession, store = self.store, refusals = self.sectionRefusals
             let table = self.table, pilot = self.pilot, decision = self.decision, driverReads = self.driverReads
             table.onWrite = { if !inside.value { outsideWrites.set(outsideWrites.value + 1) } }
@@ -289,9 +308,8 @@ struct DNSDriverTests {
                                               skippedServers: [], skippedDomains: [])
             guard lifecycle.prepare(plan: plan, guards: DNSDriverTests.guards) == .advanced(.guardsReady),
                   case .advanced(.published) = lifecycle.publish(),
-                  let authorization = grant == nil
-                    ? DNSAuthorization.bind(activation.value, subject: subject, now: wallNow, at: clock.now)
-                    : DNSAuthorization.bind(.init(grant: pilot.value), uid: 501, subject: subject, now: wallNow, at: clock.now)
+                  let authorization = DNSAuthorization.bind(.init(user: decision.value, grant: pilot.value), uid: 501, subject: subject,
+                                                            now: wallNow, at: clock.now)
             else { throw POSIXError(.EINVAL) }
             let seen = Locked((state: lifecycle.state, acceptedPolls: lifecycle.acceptedPolls))
             self.seen = seen
@@ -304,8 +322,8 @@ struct DNSDriverTests {
                 reader: withholdKill
                     ? ResolverRenderingReader(executable: scriptPath, now: { clock.now }, signal: { _, _ in 0 }, reapGrace: .milliseconds(50))
                     : ResolverRenderingReader(executable: scriptPath, now: { clock.now }),
-                dependencies: .init(now: { driverReads.update { $0 += 1 }; return clock.now }, wallNow: { wall.value }, readActivation: { reads.value?() ?? activation.value },
-                                    readApprovals: { .init(user: decision.value, grant: pilot.value) },
+                dependencies: .init(now: { driverReads.update { $0 += 1 }; return clock.now }, wallNow: { wall.value }, readActivation: { .absent },
+                                    readApprovals: { .init(user: reads.value?() ?? decision.value, grant: pilot.value) },
                                     routes: routes, guardTable: table, inSection: { work in
                                         // One step: a test's reset must not be overwritten.
                                         if refusals.update({ count in
@@ -323,7 +341,7 @@ struct DNSDriverTests {
                                         onRestartSession.value?(session)
                                         restartSessions.set(restartSessions.value + [session])
                                         return session
-                                    }, attemptCurrent: { attemptCurrent.value }))
+                                    }, attemptCurrent: { true }))
             // The setup's own prepare and publish ran before any driver.
             outsideWrites.set(0)
         }
@@ -412,9 +430,7 @@ struct DNSDriverTests {
     @Test("a pilot approval revoked or expired while the network section stays busy: cleanup pending at once, then withdrawn",
           arguments: [false, true])
     func pilotRevocationVisibleWhileBlocked(expired: Bool) throws {
-        let entry = try #require(subject.pilotSubject)
-        let grant = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: wallNow - 1, expiresAt: wallNow + 600, entries: [entry]))
-        let rig = try Rig(grant: grant)
+        let rig = try Rig(grant: try subjectGrant())
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsConfigured })
         let guards = rig.table.rows
@@ -431,17 +447,10 @@ struct DNSDriverTests {
 
     @Test("a yes in the app takes over from the grant at once and outlives it; taking it back withdraws without waiting for the next check")
     func approvalTakesOver() throws {
-        let entry = try #require(subject.pilotSubject)
-        let grant = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: wallNow - 1, expiresAt: wallNow + 600, entries: [entry]))
-        func decided(_ decision: DNSApproval.Decision) throws -> UserApprovalRead {
-            .decided(try #require(DNSApproval(uid: 501, profileID: subject.profileID, decidedAt: wallNow, decision: decision)))
-        }
-        let rig = try Rig(grant: grant)
+        let rig = try Rig(grant: try subjectGrant())
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsConfigured })
-        let gateways = try #require(ProfileGateways(endpoints: [entry.endpoint], checks: [entry.serverCheck]))
-        let yes = try #require(DNSApproval.Yes(entry, gateways: gateways, approvedAt: wallNow))
-        rig.decision.set(try decided(.approved([yes])))
+        rig.decision.set(approvalRead())
         rig.driver.control.approvalChanged()
         #expect(rig.await { rig.driver.authorization.expiresAt == nil })
         // Past the grant's end nothing goes, and the driver does not spin.
@@ -452,7 +461,7 @@ struct DNSDriverTests {
         let steps = try #require(rig.stepsOnceIdle())
         #expect(rig.driver.steps == steps && rig.driver.label == .dnsConfigured && rig.store.keys.count == 1)
         // No clock moves here: only the wake can bring this about.
-        rig.decision.set(try decided(.takenBack))
+        rig.decision.set(takenBack)
         rig.driver.control.approvalChanged()
         #expect(rig.await { rig.driver.label == .dnsFailed && rig.seen.value.state == .dnsFailed(.activationRevoked) })
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
@@ -460,8 +469,7 @@ struct DNSDriverTests {
 
     @Test("a taking back ends the driver's names for good, although the same names are approved again before it looks")
     func takenBackForGood() throws {
-        let entry = try #require(subject.pilotSubject)
-        let rig = try Rig(grant: try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: wallNow - 1, expiresAt: wallNow + 600, entries: [entry])))
+        let rig = try Rig()
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsConfigured })
         // What it can read never changes: the new yes was faster.
@@ -506,10 +514,10 @@ struct DNSDriverTests {
         #expect(rig.table.rows.isEmpty && rig.journal.record == nil && rig.cleaned.value == nil)
     }
 
-    @Test("a lost activation owner revokes the publication before readiness", arguments: [false, true])
+    @Test("an approval taken back, or replaced by one for other servers, revokes the publication before readiness", arguments: [false, true])
     func revoked(replaced: Bool) throws {
         let rig = try Rig(render: false)
-        rig.activation.set(replaced ? activationRead(run: runB) : .ownerGone)
+        rig.decision.set(replaced ? approvalRead(servers: ["198.51.100.53"]) : takenBack)
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsFailed })
         #expect(rig.seen.value.state == .dnsFailed(.activationRevoked) || rig.driver.label == .dnsFailed)
@@ -519,15 +527,15 @@ struct DNSDriverTests {
         #expect(rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
     }
 
-    @Test("authorization lost while a poll collects: that poll's evidence is never accepted")
+    @Test("an approval taken back while a poll collects: that poll's evidence is never accepted")
     func revokedDuringCollection() throws {
         let rig = try Rig()
-        // One read sees the owner gone: the first read after the evidence.
+        // One read finds it taken back: the first read after the evidence.
         let goneOnce = Locked(false)
         rig.driver.onEvidence = { goneOnce.set(true) }
-        rig.readActivation = {
-            if goneOnce.value { goneOnce.set(false); return .ownerGone }
-            return activationRead()
+        rig.readDecision = {
+            if goneOnce.value { goneOnce.set(false); return takenBack }
+            return approvalRead()
         }
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsFailed })
@@ -546,9 +554,9 @@ struct DNSDriverTests {
         let late = Locked(false)
         rig.driver.onEvidence = { late.set(true) }
         let clock = rig.clock
-        rig.readActivation = {
+        rig.readDecision = {
             if late.value { late.set(false); clock.advance(.seconds(11)) }
-            return activationRead()
+            return approvalRead()
         }
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsFailed })
@@ -580,7 +588,7 @@ struct DNSDriverTests {
         let driver = rig.driver
         let stopped = Locked(false)
         driver.onEvidence = { driver.control.requestStop(); stopped.set(true) }
-        rig.readActivation = { stopped.value ? .ownerGone : activationRead() }
+        rig.readDecision = { stopped.value ? takenBack : approvalRead() }
         rig.start()
         // Also when the evidence that asks for the stop never comes.
         defer { stop(rig) }
@@ -594,10 +602,10 @@ struct DNSDriverTests {
         #expect(clear && rig.table.rows.isEmpty && rig.outsideWrites.value == 0)
     }
 
-    @Test("an authorization already lost stops the poll before any evidence is collected")
+    @Test("an approval already taken back stops the poll before any evidence is collected")
     func revokedBeforeCollection() throws {
         let rig = try Rig(scriptBody: { dir in "echo run >> '\(dir)/runs'\nexec /bin/cat '\(dir)/dump'" })
-        rig.activation.set(.ownerGone)
+        rig.decision.set(takenBack)
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsFailed })
         #expect(!FileManager.default.fileExists(atPath: rig.directory.appendingPathComponent("runs").path))
@@ -693,8 +701,8 @@ struct DNSDriverTests {
     // MARK: Piece 3b: revalidation, expiry, readback, store loss, reconnect
 
     /// A started rig that reached configured.
-    private func configuredRig(render: Bool = true) throws -> Rig {
-        let rig = try Rig(render: render)
+    private func configuredRig(grant: DNSPilotGrant? = nil) throws -> Rig {
+        let rig = try Rig(grant: grant)
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsConfigured })
         return rig
@@ -705,10 +713,10 @@ struct DNSDriverTests {
         _ = rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now })
     }
 
-    @Test("the 15 s revalidation withdraws a configured entry whose owner is gone or replaced", arguments: [false, true])
+    @Test("the 15 s revalidation withdraws a configured entry whose approval is taken back or replaced", arguments: [false, true])
     func revalidationWithdraws(replaced: Bool) throws {
         let rig = try configuredRig()
-        rig.activation.set(replaced ? activationRead(run: runB) : .ownerGone)
+        rig.decision.set(replaced ? approvalRead(servers: ["198.51.100.53"]) : takenBack)
         usleep(300_000)
         #expect(rig.driver.label == .dnsConfigured)
         rig.clock.advance(.seconds(16))
@@ -719,8 +727,8 @@ struct DNSDriverTests {
 
     @Test("expiry is monotonic: a wall clock moved backward neither extends it nor delays the wakeup")
     func expiryIgnoresWallRollback() throws {
-        let rig = try configuredRig()
-        // The authorization would hold for an hour on the rolled-back wall clock.
+        let rig = try configuredRig(grant: try subjectGrant())
+        // The grant would hold for an hour on the rolled-back wall clock.
         rig.wall.set(wallNow - 3_600)
         rig.clock.advance(.seconds(601))
         #expect(rig.await(within: 3) { rig.seen.value.state == .dnsFailed(.activationRevoked) })
@@ -771,54 +779,60 @@ struct DNSDriverTests {
     @Test("configd restart before readiness: the poll that finds the session dead is an evidence miss, with no failure yet")
     func storeLostEvidenceMiss() throws {
         let rig = try Rig(render: false)
+        // Noted after that very step, on the driver's thread: a second later
+        // the restart is due, which names the failure.
+        let atLoss = Locked<(label: ResolverLifecycle.Label, diagnosis: EngineNetworkReport.DNSDiagnosis?)?>(nil)
+        rig.driver.onLabel = { [unowned driver = rig.driver] _ in
+            guard atLoss.value == nil, case .storeLost(.publication) = driver.lifecycle.state else { return }
+            atLoss.set((driver.snapshot.label, driver.snapshot.diagnosis))
+        }
         rig.start()
         #expect(rig.await { rig.seen.value.acceptedPolls >= 1 })
         rig.store.restartConfigd()
-        #expect(rig.await { if case .storeLost(.publication) = rig.seen.value.state { true } else { false } })
-        #expect(rig.await { rig.driver.snapshot.label == .dnsFailed })
-        let diagnosis = rig.driver.snapshot.diagnosis
+        #expect(rig.await { atLoss.value != nil })
+        #expect(atLoss.value?.label == .dnsFailed)
+        let diagnosis = atLoss.value?.diagnosis
         #expect(diagnosis?.evidenceMisses == 1 && diagnosis?.failure == nil && diagnosis?.added == true)
         stop(rig)
     }
 
-    @Test("configd restart while configured: store lost, then a fresh session proves the key gone; never a re-add")
+    @Test("configd restart while configured: store lost, then a fresh session proves the key gone and the guards go; never a re-add")
     func storeRestartNoReadd() throws {
         let rig = try configuredRig()
         rig.store.restartConfigd()
         rig.clock.advance(.seconds(16))
         #expect(rig.await { if case .storeLost(.publication) = rig.seen.value.state { true } else { false } })
         rig.clock.advance(.seconds(1))
-        #expect(rig.await { rig.seen.value.state == .republishReady })
+        #expect(rig.await { rig.seen.value.state == .dnsFailed(.storeLost) })
         #expect(rig.restartSessions.value.count == 1 && rig.restartSessions.value.allSatisfy { $0.adds == 0 })
-        #expect(rig.store.keys.isEmpty && rig.table.rows.count == 2 && rig.driver.label == .dnsFailed)
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && rig.journal.record == nil && rig.driver.label == .dnsFailed)
         stop(rig)
     }
 
-    @Test("authorization lost during store loss latches cleanup only: the restart releases the guards", arguments: [false, true])
-    func storeLossCleanupOnly(attemptGone: Bool) throws {
+    @Test("an approval taken back during store loss: the restart releases the guards, and the reason is the taking back")
+    func storeLossCleanupOnly() throws {
         let rig = try configuredRig()
         rig.store.restartConfigd()
         rig.clock.advance(.seconds(16))
         #expect(rig.await { if case .storeLost(.publication) = rig.seen.value.state { true } else { false } })
-        if attemptGone { rig.attemptCurrent.set(false) } else { rig.activation.set(.ownerGone) }
+        rig.decision.set(takenBack)
         rig.clock.advance(.seconds(1))
-        let reason: ResolverLifecycle.Failure = attemptGone ? .storeLost : .activationRevoked
-        #expect(rig.await { rig.seen.value.state == .dnsFailed(reason) })
+        #expect(rig.await { rig.seen.value.state == .dnsFailed(.activationRevoked) })
         #expect(rig.table.rows.isEmpty && rig.journal.record == nil && rig.store.keys.isEmpty)
         stop(rig)
     }
 
-    @Test("the restart re-reads authorization itself: a loss right after the 1 s check still latches cleanup only")
+    @Test("the restart reads the approval itself: a taking back right after the 1 s check is still the reason")
     func restartRechecksAuthorization() throws {
         let rig = try configuredRig()
         rig.store.restartConfigd()
         rig.clock.advance(.seconds(16))
         #expect(rig.await { if case .storeLost(.publication) = rig.seen.value.state { true } else { false } })
-        // From now on: the 1 s check's read sees the owner, every later read does not.
+        // From now on: the 1 s check's read finds the yes, every later read does not.
         let reads = Locked(0)
-        rig.readActivation = {
+        rig.readDecision = {
             reads.set(reads.value + 1)
-            return reads.value == 1 ? activationRead() : .ownerGone
+            return reads.value == 1 ? approvalRead() : takenBack
         }
         rig.clock.advance(.seconds(1))
         #expect(rig.await { rig.seen.value.state == .dnsFailed(.activationRevoked) })
@@ -829,11 +843,11 @@ struct DNSDriverTests {
     @Test("an unavailable store backs off 1, 2, 4, 8 then 15 s; a stop ends the wait at once")
     func restartBackoff() throws {
         let rig = try Rig()
+        let isLost = Locked(false), stepsDone = Locked(0), driver = rig.driver
         // A label is published after each step, when the next times are set.
-        let stepsWhileLost = Locked(0)
-        let driver = rig.driver
         driver.onLabel = { [unowned driver] _ in
-            if case .storeLost = driver.lifecycle.state { stepsWhileLost.update { $0 += 1 } }
+            stepsDone.update { $0 += 1 }
+            if case .storeLost = driver.lifecycle.state { isLost.set(true) }
         }
         rig.start()
         // Also when a check below ends the test: the driver's cleanup waits on
@@ -853,13 +867,16 @@ struct DNSDriverTests {
             attemptsAt.set(attemptsAt.value + [clock.now])
         }
         clock.advance(.seconds(16))
-        try #require(rig.await { stepsWhileLost.value == 1 })
+        try #require(rig.await { isLost.value })
         let lostAt = clock.now
-        // While the store is lost, the driver checks its authorization every
-        // second and looks in the same step whether a restart is due.
         for second in 1...45 {
             clock.advance(.seconds(1))
-            try #require(rig.await { stepsWhileLost.value == second + 1 }, "no step after \(second) s")
+            // A waiting driver reads the clock once for each slice of its wait.
+            // The first read from here finds a step that is due; the second is
+            // in that step or in the next wait. So then the step is counted,
+            // and the wait below is for its end.
+            let reads = rig.driverReads.value
+            try #require(rig.await { rig.driverReads.value - reads >= 2 && driver.steps == stepsDone.value }, "no end of the step at \(second) s")
         }
         let seconds = attemptsAt.value.map { lostAt.duration(to: $0) }
         #expect(seconds == [1, 3, 7, 15, 30, 45].map { .seconds($0) })
@@ -878,7 +895,7 @@ struct DNSDriverTests {
         stop(changed)
 
         let unchanged = try configuredRig()
-        unchanged.activation.set(.ownerGone)
+        unchanged.decision.set(takenBack)
         unchanged.driver.control.reconnectStarted()
         unchanged.driver.control.reconnected(dnsChanged: false)
         // No clock advance: the reconnect itself forced the revalidation.
@@ -899,7 +916,7 @@ struct DNSDriverTests {
 
     @Test("expiry reached while a poll waits for the section: its evidence is never graded")
     func expiryWhileWaitingForSection() throws {
-        let rig = try Rig(expiresIn: 5)
+        let rig = try Rig(grant: try subjectGrant(expiresIn: 5))
         let late = Locked(false), clock = rig.clock
         rig.driver.onEvidence = { late.set(true) }
         // Past the 5 s expiry, before the 10 s readiness deadline.
@@ -910,36 +927,31 @@ struct DNSDriverTests {
         stop(rig)
     }
 
-    @Test("authorization lost while the restart waits for the section latches cleanup only")
+    @Test("an approval taken back while the restart waits for the section is the reason")
     func restartLosesAuthorizationInSection() throws {
         let rig = try configuredRig()
         rig.store.restartConfigd()
         rig.clock.advance(.seconds(16))
         #expect(rig.await { if case .storeLost(.publication) = rig.seen.value.state { true } else { false } })
-        let activation = rig.activation
-        rig.onSection.set { activation.set(.ownerGone) }
+        let decision = rig.decision
+        rig.onSection.set { decision.set(takenBack) }
         rig.clock.advance(.seconds(1))
         #expect(rig.await { rig.seen.value.state == .dnsFailed(.activationRevoked) })
         #expect(rig.table.rows.isEmpty && rig.store.keys.isEmpty && rig.journal.record == nil)
         stop(rig)
     }
 
-    @Test("authorization lost while the restart closes the old session or looks up server routes latches cleanup only",
-          arguments: ["close", "lookup"])
-    func restartLosesAuthorizationWhileBlocking(during: String) throws {
+    @Test("an approval taken back while the restart closes the old session is the reason")
+    func restartLosesAuthorizationWhileBlocking() throws {
         let rig = try configuredRig()
         // The restart is due a second after the loss, and not before the hooks are set.
         rig.clock.stop()
         rig.store.restartConfigd()
         rig.clock.advance(.seconds(16))
         #expect(rig.await { if case .storeLost(.publication) = rig.seen.value.state { true } else { false } })
-        // The 1 s check reads before the restart: it still sees the owner.
-        let activation = rig.activation, armed = Locked(false)
-        if during == "close" {
-            rig.session.onClose = { if armed.value { activation.set(.ownerGone) } }
-        } else {
-            rig.routes.onGet = { _ in if armed.value { activation.set(.ownerGone) } }
-        }
+        // The 1 s check reads before the restart: it still finds the yes.
+        let decision = rig.decision, armed = Locked(false)
+        rig.session.onClose = { if armed.value { decision.set(takenBack) } }
         rig.onSection.set { armed.set(true) }
         rig.clock.start()
         rig.clock.advance(.seconds(1))
@@ -948,7 +960,7 @@ struct DNSDriverTests {
         stop(rig)
     }
 
-    @Test("a stop requested while the restart closes the old session latches cleanup only: never republish-ready")
+    @Test("a stop requested while the restart closes the old session: the key stays gone and nothing is added")
     func restartStoppedWhileClosing() throws {
         let rig = try configuredRig()
         // As above.
@@ -963,8 +975,7 @@ struct DNSDriverTests {
         rig.clock.advance(.seconds(1))
         #expect(control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
         #expect(isAskedToStop.value)
-        if case .republishReady = rig.seen.value.state { Issue.record("republish-ready after a stop") }
-        #expect(rig.store.keys.isEmpty)
+        #expect(rig.store.keys.isEmpty && rig.restartSessions.value.allSatisfy { $0.adds == 0 })
     }
 
     @Test("a reconnect between two passes starts readiness over: the pass before it never pairs with one after")
@@ -974,13 +985,13 @@ struct DNSDriverTests {
         for _ in 1...5 {
             let rig = try Rig(warmUp: true)
             defer { stop(rig) }
-            let driver = rig.driver, control = driver.control, activation = rig.activation
+            let driver = rig.driver, control = driver.control, decision = rig.decision
             let fired = Locked(false), readyAfter = Locked<Int?>(nil), firstPassed = Locked(false)
             let stepRead = Locked<ContinuousClock.Instant?>(nil), secondStarted = Locked<ContinuousClock.Instant?>(nil)
             // The driver reads the authorization right after a pass has started.
-            rig.readActivation = {
+            rig.readDecision = {
                 if stepRead.value == nil { stepRead.set(.now) }
-                return activation.value
+                return decision.value
             }
             // Runs after each of the driver's steps, on its thread.
             driver.onLabel = { label in
@@ -1035,7 +1046,7 @@ struct DNSDriverTests {
     @Test("a finished driver sleeps: no steps without a stop or a reconnect")
     func idleDoesNotSpin() throws {
         let rig = try Rig()
-        rig.activation.set(.ownerGone)
+        rig.decision.set(takenBack)
         rig.start()
         #expect(rig.await { rig.seen.value.state == .dnsFailed(.activationRevoked) })
         usleep(200_000)

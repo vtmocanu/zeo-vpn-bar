@@ -38,7 +38,6 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
     var snapshot: RootDriverSnapshot?
     var recovery: LeaseCoordinator?
     var recoveryRuntime: RootRuntimeEnvironment?
-    var dnsActivation: RootDNSActivation?
 
     func spawn(_ role: Int) throws -> (LaneChild, Int32) {
         let executable = role == 0 ? fixturePath : source
@@ -94,12 +93,6 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         }
     }
     func cleanUpOnce() throws {
-        // The record goes first: a helper still up then revokes its
-        // publication. A refused withdrawal is reported; the process, engine,
-        // route and interface cleanup below still runs, and the run's files
-        // (the unverified record among them) are kept for review.
-        var withdrawal: (any Error)?
-        do { try dnsActivation?.withdraw() } catch { withdrawal = error }
         if let driver, try driver.poll() == nil { _ = try driver.stop() }
         if let value = snapshot, !(try orphanGone(value)) {
             let deadline = ContinuousClock.now.advanced(by: .seconds(15))
@@ -120,7 +113,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         }
         if let value = snapshot, (try? orphanGone(value)) == true { resources.engineReaped(pid: value.p) }
         relay?.invalidate(); connection?.invalidate()
-        try resources.cleanUp(files: files, priorFailure: withdrawal, stopEngines: {}, enginesGone: {
+        try resources.cleanUp(files: files, stopEngines: {}, enginesGone: {
             knownEnginesGone() && !(recovery?.engineSupervisor.hasActiveEngines ?? false)
                 && (recoveryRuntime?.processes.isClean ?? true)
         }, sweep: { uid in
@@ -151,21 +144,11 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(RootDriverSetup(root: files.path, uid: invoking.uid, gid: invoking.gid,
             fixtureDNS: routes?.fixtureDNS == true ? true : nil))).write(to: helperFD)
         try waitForFixedProgress(descriptor: helperFD, code: "driver-ready", lifetime: .seconds(30))
-        // The driver's coordinator created the store; the record must be in
+        // The driver's coordinator created the store; the approval must be in
         // place before the agent connects.
         if routes?.fixtureDNS == true {
-            // Held before anything is published: cleanup withdraws whatever
-            // a failed activation left.
-            var armed = false
-            if let pilot = routes?.pilot {
-                try pilot.arm(storePath: files.storePath, host: ready.host, port: ready.port, pin: ready.pin, uid: invoking.uid)
-                armed = true
-            }
-            if !armed {
-                let activation = try RootDNSActivation.acquire(storePath: files.storePath)
-                dnsActivation = activation
-                try activation.activate(host: ready.host, port: ready.port, pin: ready.pin)
-            }
+            guard let pilot = routes?.pilot else { throw rootDNSFailure(.activation) }
+            try pilot.arm(storePath: files.storePath, host: ready.host, port: ready.port, pin: ready.pin, uid: invoking.uid)
         }
         let remote = RootDriverConnection(descriptor: helperFD)
         connection = remote

@@ -56,8 +56,7 @@ final class RouteSliceDriftFault: @unchecked Sendable {
 /// D3c's teardown checks still fail the run.
 func rootRouteSliceInvalidationDrift(method: NetworkSpikeMethod, identity: InvokingIdentity, policy: RouteSliceQuiescence.Policy)
     throws -> RouteSliceReadinessBatch.Case {
-    let evidence = try RootDNSEvidence()
-    let protected = try evidence.requireBaseline()
+    let baseline = try RootPilotBaseline(), evidence = baseline.evidence
     let observation = RouteSliceReadinessObservation()
     let fault = RouteSliceDriftFault()
     let owner = try RouteSliceReadinessProber.freshNonce()
@@ -80,11 +79,11 @@ func rootRouteSliceInvalidationDrift(method: NetworkSpikeMethod, identity: Invok
                 if boundary == nil { Thread.sleep(forTimeInterval: 0.01) }
             }
             guard boundary != nil else { observation.freeze(at: RelayExchange.now()); observation.refuse("not-configured"); return }
-            // D3c's exact-key checks, then the removal of only that key.
+            // D3c's checks (the exact key, the guard, a route of its own for
+            // the server and its partner), then the removal of only that key.
             let publication = try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid)
             try evidence.requireOnlyKey(publication)
-            guard try RootDNSEvidence.guardObservation(publication.guardRoute) == .matching else { throw rootDNSFailure(.guardMismatch) }
-            try RootDNSEvidence.requireTunnelRoute(interface)
+            _ = try RootPilotEvidence.requireHealthy(interface, publication)
             guard try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid) == publication else {
                 throw rootDNSFailure(.publication)
             }
@@ -107,11 +106,7 @@ func rootRouteSliceInvalidationDrift(method: NetworkSpikeMethod, identity: Invok
         },
         afterTeardown: { root in
             egressCase.end()
-            try evidence.requireAbsent(.residue)
-            try RootRouteSliceEvidence.requireEngineFree(root)
-            guard RootRouteSliceEvidence.protected(try RootRouteSliceEvidence.routes()) == protected else {
-                throw RouteSliceCaseFailure.foreignChanged
-            }
+            try baseline.requireRestored(root, .residue)
         })
     journey.fixtureDNS = true
     journey.receipts = observation.receipts
