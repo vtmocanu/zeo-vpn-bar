@@ -305,6 +305,8 @@ private final class Script {
     var eventDelivered = true
     /// Milliseconds the clock moves during the receive at each index.
     var delays: [Int: Int64] = [:]
+    /// The servers that see each data frame first, if there are any.
+    var pages: LiveTunnelPages?
     private var receives = 0
     init(_ chunks: [FixtureTunnelDNS.Received]) { self.chunks = chunks }
 
@@ -323,7 +325,7 @@ private final class Script {
         }, send: { bytes in
             self.sent.append(bytes)
             return self.sendResult
-        }, event: { self.events.append($0); return self.eventDelivered })
+        }, event: { self.events.append($0); return self.eventDelivered }, pages: pages)
     }
 }
 
@@ -396,6 +398,17 @@ struct FixtureTunnelDNSTests {
         let script = Script([.bytes(frame(.dpdRequest) + frame(.keepalive) + frame(.data, other.packet()) + frame(.disconnect))])
         #expect(script.run() == .disconnected)
         #expect(script.sent == [LiveCSTPHeader.encode(.dpdResponse)] && script.events.isEmpty)
+    }
+
+    @Test("beside pages, a question is still answered with its receipt, and so is DPD")
+    func besidePages() throws {
+        let script = Script([.bytes(frame(.data, Query().packet()) + frame(.dpdRequest)), .stopped])
+        script.pages = LiveTunnelPages(client: clientA, servers: [[198, 51, 100, 31]: .silent])
+        #expect(script.run() == .stopped)
+        #expect(script.events == [.answered(nonce: "n0123456789abcdef")] && script.sent.count == 2)
+        let reply = try #require(script.sent.first)
+        #expect(LiveCSTPHeader.parse(Array(reply.prefix(8)), maximumLength: 65_535)?.kind == .data)
+        #expect(script.sent.last == LiveCSTPHeader.encode(.dpdResponse))
     }
 
     @Test("past the answer cap nothing more is answered and exhaustion is reported once")

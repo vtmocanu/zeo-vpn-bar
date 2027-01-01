@@ -329,9 +329,15 @@ final class BoundCheckCapture {
     private var seen: [BoundCheckSeen: Int] = [:]
     /// Why the capture may have missed something, from a closed list.
     private(set) var gaps: Set<String> = []
+    /// Reads each packet in place of ``BoundCheckPacket``, with the interface, the
+    /// place and the time. False when it cannot.
+    typealias Take = (String, BoundCheckPlace, Int64, [UInt8], NetworkSpikeCaptureLink) -> Bool
+    private let name: String
+    private let take: Take?
 
     /// Before the first tunnel of the case is there.
-    init() throws {
+    init(name: String = "network-bound-check", take: Take? = nil) throws {
+        (self.name, self.take) = (name, take)
         known = try Self.interfaces()
         do { for interface in known { try open(interface.name, .elsewhere) } } catch { close(); throw error }
     }
@@ -346,7 +352,10 @@ final class BoundCheckCapture {
     /// Call right before the tunnel is taken down, with nothing left to read.
     func leaving(number: Int) throws {
         try sample()
-        for index in handles.indices where handles[index].place == .tunnel(number) { handles[index].isLeaving = true }
+        for index in handles.indices where handles[index].place == .tunnel(number) {
+            if lost(handles[index]) != false { gaps.insert("dropped-packets") }
+            handles[index].isLeaving = true
+        }
     }
 
     /// Call when the tunnel is known to be gone. Its capture ends here, so that
@@ -355,6 +364,7 @@ final class BoundCheckCapture {
         try sample()
         for index in handles.indices.reversed() where handles[index].place == .tunnel(number) {
             let handle = handles.remove(at: index)
+            if lost(handle) == true { gaps.insert("dropped-packets") }
             zeovpn_lane_capture_close(handle.pointer)
         }
         known = known.filter { $0.name != tunnels[number] }
@@ -381,11 +391,10 @@ final class BoundCheckCapture {
         try sample()
         if !seen.isEmpty { gaps.insert("late-packets") }
         for handle in handles where !handle.isLeaving {
-            var drops: UInt64 = 0
-            if zeovpn_lane_capture_drops(handle.pointer, &drops) != 0 || drops != handle.drops { gaps.insert("dropped-packets") }
+            if lost(handle) != false { gaps.insert("dropped-packets") }
         }
         guard gaps.isEmpty else {
-            for gap in gaps.sorted() { report("network-bound-check", "inconclusive", "capture-" + gap) }
+            for gap in gaps.sorted() { report(name, "inconclusive", "capture-" + gap) }
             throw RouteSliceMultiFailure.inconclusive
         }
     }
@@ -395,9 +404,16 @@ final class BoundCheckCapture {
         handles = []
     }
 
+    /// Whether packets were lost since it was opened. Nil when the system does not
+    /// say, as it may when the interface is gone.
+    private func lost(_ handle: Handle) -> Bool? {
+        var drops: UInt64 = 0
+        return zeovpn_lane_capture_drops(handle.pointer, &drops) == 0 ? drops != handle.drops : nil
+    }
+
     private func open(_ name: String, _ place: BoundCheckPlace) throws {
         guard let pointer = zeovpn_lane_capture_open_bound_check(name, if_nametoindex(name)) else {
-            report("network-bound-check", "inconclusive", "capture-not-opened")
+            report(self.name, "inconclusive", "capture-not-opened")
             throw RouteSliceMultiFailure.inconclusive
         }
         var drops: UInt64 = 0
@@ -420,11 +436,16 @@ final class BoundCheckCapture {
                 if result == 0 { isEmpty = true; break }
                 guard result == 1 else {
                     if !handle.isLeaving { gaps.insert("ended") }
+                    if lost(handle) == true { gaps.insert("dropped-packets") }
                     ended.append(position)
                     isEmpty = true
                     break
                 }
                 guard let link = NetworkSpikeCaptureLink(rawValue: link) else { gaps.insert("unreadable-frame"); continue }
+                if let take {
+                    if !take(handle.name, handle.place, stamp, Array(buffer.prefix(count)), link) { gaps.insert("unreadable-frame") }
+                    continue
+                }
                 switch BoundCheckPacket.read(Array(buffer.prefix(count)), link: link) {
                 case .packet(let packet): seen[.init(place: handle.place, packet: packet), default: 0] += 1
                 case .unrelated: break
@@ -469,6 +490,8 @@ final class BoundCheckCapture {
 final class BoundCheckLaneClient {
     private let child: LaneChild
     private let channel: Int32
+    /// Done again and again while an order is not answered yet.
+    var whileWaiting: (() throws -> Void)?
 
     init(resources: RootResources, invoking: InvokingIdentity, source: String) throws {
         Darwin.close(try LaneFiles.openExecutable(source, invokingUID: invoking.uid))
@@ -486,7 +509,12 @@ final class BoundCheckLaneClient {
     @discardableResult
     func order(_ order: BoundCheckOrder) throws -> BoundCheckReply {
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(order)).write(to: channel)
-        let reply = try LaneMessage.read(from: channel, deadline: .now.advanced(by: .seconds(15)))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        if let whileWaiting {
+            var ready = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
+            while poll(&ready, 1, 20) <= 0, ContinuousClock.now < deadline { try whileWaiting() }
+        }
+        let reply = try LaneMessage.read(from: channel, deadline: deadline)
         guard reply.kind == .setup else { throw LaneMessageError.unknownKind }
         return try JSONDecoder().decode(BoundCheckReply.self, from: reply.body)
     }
