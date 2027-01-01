@@ -269,6 +269,68 @@ func serveFreeze(_ gateway: OpaquePointer, headers: String) throws {
     }
 }
 
+/// Takes one connection's sign-in and its tunnel request, and nothing else: a
+/// connection that does not bring the next request ends the gateway. It throws
+/// what it saw, so that the lane's record has it.
+func signIn(_ gateway: OpaquePointer, connection: Int) throws {
+    let login = """
+    <config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
+    <auth id="main"><form method="post" action="/">
+    <input type="text" name="username" label="User"/>
+    <input type="password" name="password" label="Password"/>
+    </form></auth></config-auth>
+    """
+    let complete = """
+    <config-auth client="vpn" type="complete" aggregate-auth-version="2">
+    <session-token>fixture-cookie</session-token><auth id="success"/></config-auth>
+    """
+    func next(_ request: Int) throws {
+        let result = fake_gateway_read_request(gateway)
+        guard result != 0 else { return }
+        let step: GatewayEnding.Step = switch fake_gateway_stage(gateway) {
+        case 1: .nobodyCame
+        case 2, 3: .noTLS
+        default: .noRequest
+        }
+        throw GatewayEnding(connection: connection, request: request, step: step, code: result)
+    }
+    for (request, response) in [(1, login), (2, complete)] {
+        try next(request)
+        let result = response.withCString { fake_gateway_respond(gateway, $0) }
+        guard result == 0 else { throw GatewayEnding(connection: connection, request: request, step: .answer, code: result) }
+    }
+    try next(3)
+    guard fake_gateway_request_contains(gateway, "CONNECT /CSCOSSLC/tunnel") == 1,
+          fake_gateway_request_contains(gateway, "fixture-cookie") == 1 else {
+        throw GatewayEnding(connection: connection, request: 3, step: .otherRequest)
+    }
+}
+
+/// A connection that is opened and closed without a byte, before the client's,
+/// ends the sign-in with exactly this.
+func signInSelfTest() throws {
+    var error: Int32 = 0
+    guard let gateway = fake_gateway_new_rsa(&error) else { throw FixtureFailure.gateway }
+    defer { fake_gateway_free(gateway) }
+    let stray = socket(AF_INET, SOCK_STREAM, 0)
+    guard stray >= 0 else { throw FixtureFailure.gateway }
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_port = fake_gateway_port(gateway).bigEndian
+    address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+    let connected = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(stray, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+    close(stray)
+    guard connected == 0 else { throw FixtureFailure.gateway }
+    do { try signIn(gateway, connection: 4) } catch let ending as GatewayEnding {
+        guard ending.connection == 4, ending.request == 1, ending.step == .noTLS, ending.code != 0 else { throw FixtureFailure.protocolViolation }
+        return
+    }
+    throw FixtureFailure.protocolViolation
+}
+
 func serve(_ setup: GatewaySetup) throws {
     var error: Int32 = 0
     guard let gateway = fake_gateway_new_rsa(&error) else { throw FixtureFailure.gateway }
@@ -299,27 +361,7 @@ func serve(_ setup: GatewaySetup) throws {
         try stop()
         return
     }
-    let login = """
-    <config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
-    <auth id="main"><form method="post" action="/">
-    <input type="text" name="username" label="User"/>
-    <input type="password" name="password" label="Password"/>
-    </form></auth></config-auth>
-    """
-    let complete = """
-    <config-auth client="vpn" type="complete" aggregate-auth-version="2">
-    <session-token>fixture-cookie</session-token><auth id="success"/></config-auth>
-    """
-    func signIn() throws {
-        for response in [login, complete] {
-            guard fake_gateway_read_request(gateway) == 0,
-                  response.withCString({ fake_gateway_respond(gateway, $0) }) == 0 else { throw FixtureFailure.gateway }
-        }
-        guard fake_gateway_read_request(gateway) == 0,
-              fake_gateway_request_contains(gateway, "CONNECT /CSCOSSLC/tunnel") == 1,
-              fake_gateway_request_contains(gateway, "fixture-cookie") == 1 else { throw FixtureFailure.gateway }
-    }
-    try signIn()
+    try signIn(gateway, connection: 1)
     if setup.certificateMode == .helperCrash {
         guard fake_gateway_client_authenticated(gateway) == 1 else { throw FixtureFailure.gateway }
         try LaneMessage(kind: .progress, body: Data("cstp-connect-held".utf8)).write(to: 3)
@@ -340,10 +382,12 @@ func serve(_ setup: GatewaySetup) throws {
     """ + FixtureSplitInclude.headers(setup.splitIncludes ?? []) + (setup.fixtureDNS == true ? GatewaySetup.fixtureDNSHeaders : "")
     guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
     try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
-    for _ in 1..<(setup.connections ?? 1) {
-        let next = try LaneMessage.read(from: 3, deadline: .now.advanced(by: GatewaySetup.untilNext))
-        guard next.kind == .progress, next.body == Data(GatewaySetup.nextConnection.utf8) else { throw FixtureFailure.protocolViolation }
-        try signIn()
+    for connection in 2..<((setup.connections ?? 1) + 1) {
+        let word = try? LaneMessage.read(from: 3, deadline: .now.advanced(by: GatewaySetup.untilNext))
+        guard let word, word.kind == .progress, word.body == Data(GatewaySetup.nextConnection.utf8) else {
+            throw GatewayEnding(connection: connection, request: 0, step: .noWord)
+        }
+        try signIn(gateway, connection: connection)
         guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
         try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
     }
@@ -524,6 +568,7 @@ func selfTest() async throws {
     try await store.load()
     _ = try await store.importClientIdentity(from: encrypted,
         passphrase: SecretBytes(copying: Array("fixture-passphrase".utf8)))
+    try signInSelfTest()
     try DesktopRouteProbe.selfTest()
     try LiveGatewayMain.selfTest()
 }
@@ -572,7 +617,12 @@ do {
         try LaneMessage.configureSocket(3, timeoutSeconds: 120)
         let message = try LaneMessage.read(from: 3)
         guard message.kind == .setup else { throw FixtureFailure.protocolViolation }
-        try serve(GatewaySetup.decode(message.body))
+        do { try serve(GatewaySetup.decode(message.body)) } catch {
+            // The last word. The lane writes it into its record and stays red.
+            let ending = error as? GatewayEnding ?? GatewayEnding(connection: 0, request: 0, step: .elsewhere)
+            try? LaneMessage(kind: .progress, body: Data(ending.text.utf8)).write(to: 3)
+            throw error
+        }
     case .serveLive, .setupLive:
         break
     case .routeProbe:
