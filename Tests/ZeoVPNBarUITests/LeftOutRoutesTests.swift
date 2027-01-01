@@ -68,7 +68,7 @@ struct LeftOutRoutesTests {
         #expect(allOff(each) == "All of these routes are off." && allOff(routes("203.0.113.0/24")) == nil)
         #expect(allOff(all, added: routes("192.0.2.0/24")) == nil)
         // A route that is on in the list: inside a wider one that is off, or not reported now.
-        for (off, shown) in [(all, []), (each, routes("192.0.2.0/24"))] {
+        for (off, shown) in [(all, routes()), (each, routes("192.0.2.0/24"))] {
             #expect(allOff(off, shown: shown) == "Every reported route shown here is off or left out.")
         }
         // A reported range without a switch is not shown, so nothing is said about it.
