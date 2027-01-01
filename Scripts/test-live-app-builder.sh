@@ -22,23 +22,31 @@ printf '// fixture\n' >"$fixture/Configurations/Integration.xcconfig"
 mkdir "$fixture/ZeoVPNBar.xcodeproj"
 printf '// fixture project\n' >"$fixture/ZeoVPNBar.xcodeproj/project.pbxproj"
 printf '#!/bin/bash\nexit 0\n' >"$fixture/Scripts/build-openconnect.sh"
+printf '#!/bin/bash\nprintf built >"$ZEO_TEST_OPENVPN_RUNNER"\n' >"$fixture/Scripts/build-openvpn-runner.sh"
+cat >"$fixture/Scripts/check-openvpn-runner.sh" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$1" >"$ZEO_TEST_RUNNER_CHECK"
+[[ "${ZEO_TEST_BAD_RUNNER:-0}" == 0 ]] || { printf 'stub refused the runner\n' >&2; exit 1; }
+STUB
 cat >"$fixture/Scripts/verify-signed-artifacts.sh" <<'STUB'
 #!/bin/bash
 set -euo pipefail
-[[ "$1" == --live && -d "$2" && -f "$3" && "$#" -eq 6 ]]
-[[ "$6" == normal || "$6" == route-slice ]]
+[[ "$1" == --live && -d "$2" && -f "$3" && "$#" -eq 6 ]] || exit 1
+[[ "$6" == normal || "$6" == openvpn ]] || exit 1
 printf '%s\n' "$6" >"$ZEO_TEST_VERIFIER_MODE"
-[[ "$(cat "$(dirname "$0")/../snapshot-control")" == reviewed ]]
+[[ "$(cat "$(dirname "$0")/../snapshot-control")" == reviewed ]] || exit 1
 printf '%s\n' "$(cd "$(dirname "$0")" && pwd -P)" >"$ZEO_TEST_VERIFIER_PATH"
 STUB
 cat >"$temp_dir/tools/xcodebuild" <<'STUB'
 #!/bin/bash
 set -euo pipefail
-# The route-slice define is passed exactly when the run asks for it.
-if [[ "${ZEOVPN_ROUTE_SLICE:-0}" == 1 ]]; then
-    [[ " $* " == *' OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION -DZEOVPN_ROUTE_SLICE '* ]]
+# The defines, and the setting that puts the OpenVPN runner in, are passed
+# exactly when the run asks for them.
+flags='OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
+if [[ "${ZEOVPN_OPENVPN:-0}" == 1 ]]; then
+    [[ " $* " == *" $flags -DZEOVPN_OPENVPN ZEO_OPENVPN_ENGINE=YES "* ]] || exit 1
 else
-    [[ " $* " == *' OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION '* && " $* " != *ROUTE_SLICE* ]]
+    [[ " $* " == *" $flags "* && " $* " != *OPENVPN* ]] || exit 1
 fi
 for argument in "$@"; do
     case "$argument" in
@@ -82,7 +90,7 @@ STUB
 chmod +x "$fixture/Scripts/"*.sh "$temp_dir/tools/xcodebuild" "$temp_dir/tools/codesign" "$temp_dir/tools/cp"
 git init -q "$fixture"
 git -C "$fixture" config core.fsmonitor false
-git -C "$fixture" add -- .gitignore snapshot-control format-control Configurations/Integration.xcconfig ZeoVPNBar.xcodeproj/project.pbxproj Scripts/build-live-app.sh Scripts/build-openconnect.sh Scripts/check-live-app-snapshot.sh Scripts/app-integration-provisioning.sh Scripts/verify-signed-artifacts.sh
+git -C "$fixture" add -- .gitignore snapshot-control format-control Configurations/Integration.xcconfig ZeoVPNBar.xcodeproj/project.pbxproj Scripts/build-live-app.sh Scripts/build-openconnect.sh Scripts/build-openvpn-runner.sh Scripts/check-openvpn-runner.sh Scripts/check-live-app-snapshot.sh Scripts/app-integration-provisioning.sh Scripts/verify-signed-artifacts.sh
 git -C "$fixture" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fixture@example.invalid \
     commit -qm 'Reviewed builder fixture'
 ZEOVPN_LIVE_SHA="$(git -C "$fixture" rev-parse HEAD)"
@@ -91,10 +99,14 @@ export ZEOVPN_LIVE_RUN=frozen
 export PATH="$temp_dir/tools:$temp_dir/profile-tools:$PATH"
 export ZEO_TEST_VERIFIER_PATH="$temp_dir/verifier-path"
 export ZEO_TEST_VERIFIER_MODE="$temp_dir/verifier-mode"
+export ZEO_TEST_OPENVPN_RUNNER="$temp_dir/openvpn-runner"
+export ZEO_TEST_RUNNER_CHECK="$temp_dir/runner-check"
 # The uncommitted source and local signing data must have different treatment.
 printf 'dirty\n' >"$fixture/snapshot-control"
 printf '// LOCAL_SIGNING_SENTINEL\nDEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$fixture/Configurations/LocalSigning.xcconfig"
 builder="$fixture/Scripts/build-live-app.sh"
+# The bash of macOS goes on after a false [[ ]], also with set -e.
+wrong() { printf 'builder control failed at line %s\n' "$1" >&2; exit 1; }
 output="$fixture/.build/live-app/$ZEOVPN_LIVE_SHA/frozen"
 if ! "$builder" >"$temp_dir/output.log" 2>&1; then
     cat "$temp_dir/output.log" >&2
@@ -114,13 +126,16 @@ assert_fresh_verifier() {
     esac
 }
 assert_fresh_verifier
+[[ "$(cat "$ZEO_TEST_VERIFIER_MODE")" == normal ]] || wrong "$LINENO"
+# The next run has to leave its own records.
+rm "$ZEO_TEST_VERIFIER_PATH" "$ZEO_TEST_VERIFIER_MODE"
 "$builder" --verify >>"$temp_dir/output.log" 2>&1
 assert_fresh_verifier
-[[ "$(cat "$output/source/snapshot-control")" == reviewed ]]
+[[ "$(cat "$output/source/snapshot-control")" == reviewed ]] || wrong "$LINENO"
 cmp -s "$fixture/Configurations/LocalSigning.xcconfig" "$output/source/Configurations/LocalSigning.xcconfig"
-[[ "$(cat "$output/source-sha")" == "$ZEOVPN_LIVE_SHA" ]]
-[[ "$(wc -l <"$output/artifact-seal.txt" | tr -d ' ')" == 11 ]]
-[[ "$(cat "$output/build-mode")" == normal && "$(cat "$ZEO_TEST_VERIFIER_MODE")" == normal ]]
+[[ "$(cat "$output/source-sha")" == "$ZEOVPN_LIVE_SHA" ]] || wrong "$LINENO"
+[[ "$(wc -l <"$output/artifact-seal.txt" | tr -d ' ')" == 11 ]] || wrong "$LINENO"
+[[ "$(cat "$output/build-mode")" == normal && "$(cat "$ZEO_TEST_VERIFIER_MODE")" == normal ]] || wrong "$LINENO"
 grep -Fx 'mode normal' "$output/artifact-seal.txt" >/dev/null
 grep -E '^build-log [0-9a-f]{64}$' "$output/artifact-seal.txt" >/dev/null
 grep -F 'in normal mode' "$temp_dir/output.log" >/dev/null
@@ -148,11 +163,16 @@ expect_failure() {
 }
 # The build mode: recorded, sealed with the compiler log, and never taken from
 # the environment on reverification.
-expect_failure 'ZEOVPN_ROUTE_SLICE must be 0 or 1' env ZEOVPN_LIVE_RUN=bad-mode ZEOVPN_ROUTE_SLICE=yes "$builder"
-expect_failure 'requested route-slice mode, but this run was built in normal mode' env ZEOVPN_ROUTE_SLICE=1 "$builder" --verify
-env ZEOVPN_ROUTE_SLICE=0 "$builder" --verify >>"$temp_dir/output.log" 2>&1
-printf 'route-slice\n' >"$output/build-mode"
-expect_failure 'differs from its receipt' "$builder" --verify
+for value in yes proof; do
+    expect_failure 'ZEOVPN_OPENVPN must be 0 or 1' env ZEOVPN_LIVE_RUN=bad-mode ZEOVPN_OPENVPN="$value" "$builder"
+done
+[[ ! -e "$fixture/.build/live-app/$ZEOVPN_LIVE_SHA/bad-mode" ]] || wrong "$LINENO"
+expect_failure 'requested openvpn mode, but this run was built in normal mode' env ZEOVPN_OPENVPN=1 "$builder" --verify
+env ZEOVPN_OPENVPN=0 "$builder" --verify >>"$temp_dir/output.log" 2>&1
+printf 'openvpn\n' >"$output/build-mode"
+expect_failure 'differs from its receipt' env ZEOVPN_OPENVPN=1 "$builder" --verify
+# That record had the program looked at. Nothing built it.
+rm "$ZEO_TEST_RUNNER_CHECK"
 printf 'slice\n' >"$output/build-mode"
 expect_failure 'build mode record is invalid' "$builder" --verify
 rm "$output/build-mode"
@@ -167,17 +187,39 @@ printf 'changed compiler log\n' >>"$output/build.log"
 expect_failure 'differs from its receipt' "$builder" --verify
 cp "$temp_dir/build-log.original" "$output/build.log"
 "$builder" --verify >>"$temp_dir/output.log" 2>&1
-slice_output="$fixture/.build/live-app/$ZEOVPN_LIVE_SHA/slice"
-env ZEOVPN_LIVE_RUN=slice ZEOVPN_ROUTE_SLICE=1 "$builder" >"$temp_dir/slice.log" 2>&1
-[[ "$(cat "$slice_output/build-mode")" == route-slice && "$(cat "$ZEO_TEST_VERIFIER_MODE")" == route-slice ]]
-grep -Fx 'mode route-slice' "$slice_output/artifact-seal.txt" >/dev/null
-grep -F 'in route-slice mode' "$temp_dir/slice.log" >/dev/null
-env ZEOVPN_LIVE_RUN=slice "$builder" --verify >>"$temp_dir/output.log" 2>&1
-[[ "$(cat "$ZEO_TEST_VERIFIER_MODE")" == route-slice ]]
-expect_failure 'requested normal mode, but this run was built in route-slice mode' env ZEOVPN_LIVE_RUN=slice ZEOVPN_ROUTE_SLICE=0 "$builder" --verify
-printf 'normal\n' >"$slice_output/build-mode"
-expect_failure 'differs from its receipt' env ZEOVPN_LIVE_RUN=slice "$builder" --verify
-printf 'route-slice\n' >"$slice_output/build-mode"
+
+# No run so far has built the OpenVPN runner; this one does, and seals it.
+[[ ! -e "$ZEO_TEST_OPENVPN_RUNNER" && ! -e "$ZEO_TEST_RUNNER_CHECK" ]] || wrong "$LINENO"
+[[ "$(grep -c openvpn "$output/artifact-seal.txt" || true)" == 0 ]] || wrong "$LINENO"
+for request in 1:openvpn; do
+    value="${request%%:*}"; name="${request#*:}"
+    env ZEOVPN_LIVE_RUN="$name" ZEOVPN_OPENVPN="$value" "$builder" >"$temp_dir/$name.log" 2>&1
+    [[ "$(cat "$ZEO_TEST_OPENVPN_RUNNER")" == built ]] || wrong "$LINENO"
+    rm "$ZEO_TEST_OPENVPN_RUNNER"
+    openvpn_output="$fixture/.build/live-app/$ZEOVPN_LIVE_SHA/$name"
+    [[ "$(cat "$openvpn_output/build-mode")" == "$name" && "$(cat "$ZEO_TEST_VERIFIER_MODE")" == "$name" ]] || wrong "$LINENO"
+    grep -Fx "mode $name" "$openvpn_output/artifact-seal.txt" >/dev/null
+    [[ "$(grep -cE '^openvpn-runner (arm64|x86_64) [0-9a-f]{40}$' "$openvpn_output/artifact-seal.txt")" == 2 ]] || wrong "$LINENO"
+    grep -F "in $name mode" "$temp_dir/$name.log" >/dev/null
+    printf 'none\n' >"$ZEO_TEST_VERIFIER_MODE"
+    # The program in the finished app is looked at, in the build and again here.
+    checked='/DerivedData/Build/Products/Integration/ZeoVPNBar.app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner'
+    [[ "$(cat "$ZEO_TEST_RUNNER_CHECK")" == *"/$name$checked" ]] || wrong "$LINENO"
+    rm "$ZEO_TEST_RUNNER_CHECK"
+    env ZEOVPN_LIVE_RUN="$name" ZEOVPN_OPENVPN="$value" "$builder" --verify >>"$temp_dir/output.log" 2>&1
+    [[ "$(cat "$ZEO_TEST_VERIFIER_MODE")" == "$name" && "$(cat "$ZEO_TEST_RUNNER_CHECK")" == *"/$name$checked" ]] || wrong "$LINENO"
+    expect_failure 'stub refused the runner' \
+        env ZEOVPN_LIVE_RUN="$name" ZEOVPN_OPENVPN="$value" ZEO_TEST_BAD_RUNNER=1 "$builder" --verify
+    rm "$ZEO_TEST_RUNNER_CHECK"
+    expect_failure "requested normal mode, but this run was built in $name mode" \
+        env ZEOVPN_LIVE_RUN="$name" ZEOVPN_OPENVPN=0 "$builder" --verify
+    expect_failure "requested normal mode, but this run was built in $name mode" \
+        env ZEOVPN_LIVE_RUN="$name" "$builder" --verify
+    # Another valid mode in the record: the receipt has the one it was built in.
+    printf 'normal\n' >"$openvpn_output/build-mode"
+    expect_failure 'differs from its receipt' env ZEOVPN_LIVE_RUN="$name" "$builder" --verify
+    printf '%s\n' "$name" >"$openvpn_output/build-mode"
+done
 
 # Frozen verification remains independent of the mutable issuance cache.
 mv "$profile_cache" "$temp_dir/cache.saved"
@@ -259,5 +301,5 @@ mv "$fixture/Configurations/LocalSigning.xcconfig" "$temp_dir/local-signing"
 expect_failure 'a local signing configuration is required' env ZEOVPN_LIVE_RUN=no-signing "$builder"
 ln -s "$temp_dir/local-signing" "$fixture/Configurations/LocalSigning.xcconfig"
 expect_failure 'a local signing configuration is required' env ZEOVPN_LIVE_RUN=symlink-signing "$builder"
-[[ "$(cat "$output/source/snapshot-control")" == reviewed ]]
+[[ "$(cat "$output/source/snapshot-control")" == reviewed ]] || wrong "$LINENO"
 printf '%s\n' 'Live builder reviewed-source, private signing, and frozen-run controls passed.'

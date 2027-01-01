@@ -22,11 +22,12 @@ temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-live-verify.XXXXXX")"
 temporary="$(cd "$temporary" && pwd -P)"
 trap 'rm -rf "$temporary"' EXIT
 
-# The run's mode, recorded at build time: exactly "normal" or "route-slice".
+# The run's mode, recorded at build time: exactly one of these.
 read_mode() {
     [[ -f "$mode_record" && ! -L "$mode_record" ]] || fail 'build mode record is missing or not a regular file'
     mode="$(cat "$mode_record")"
-    [[ "$mode" == normal || "$mode" == route-slice ]] || fail 'build mode record is invalid'
+    [[ "$mode" == normal || "$mode" == openvpn ]] \
+        || fail 'build mode record is invalid'
 }
 
 verify_run() {
@@ -38,16 +39,21 @@ verify_run() {
     git -C "$root" archive "$sha" | tar -x -C "$temporary/reviewed" || return 1
     "$snapshot" --tree "$root" "$sha" "$temporary/reviewed" || return 1
     "$temporary/reviewed/Scripts/verify-signed-artifacts.sh" --live "$app" "$log" "$output/app.provisionprofile" "$source/Configurations/LocalSigning.xcconfig" "$mode" || return 1
+    # The signed file in the app, not the one that the build script looked at.
+    if [[ "$mode" != normal ]]; then
+        "$temporary/reviewed/Scripts/check-openvpn-runner.sh" "$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner" || return 1
+    fi
     "$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" "$output/app.provisionprofile" "$mode" "$log" >"$temporary/seal.txt" || return 1
     cmp -s "$output/artifact-seal.txt" "$temporary/seal.txt" || fail 'built artifact or signing copy differs from its receipt'
 }
 
-# PRD #4 route-only slice: ZEOVPN_ROUTE_SLICE=1 compiles the slice into this
-# signed run only. Unset or 0 is a normal run; anything else is refused.
-case "${ZEOVPN_ROUTE_SLICE:-0}" in
+# PRD #125: ZEOVPN_OPENVPN=1 builds the OpenVPN engine into this signed run only,
+# for a test, not for an installation. Unset or 0 is a normal run; anything else
+# is refused.
+case "${ZEOVPN_OPENVPN:-0}" in
     0) requested=normal ;;
-    1) requested=route-slice ;;
-    *) fail 'ZEOVPN_ROUTE_SLICE must be 0 or 1' ;;
+    1) requested=openvpn ;;
+    *) fail 'ZEOVPN_OPENVPN must be 0 or 1' ;;
 esac
 
 if [[ "${1:-}" == '--verify' ]]; then
@@ -55,8 +61,8 @@ if [[ "${1:-}" == '--verify' ]]; then
     [[ -f "$output/source-sha" && "$(cat "$output/source-sha")" == "$sha" ]] \
         || fail 'build source SHA record is missing or different'
     read_mode
-    # An explicit request must match the recorded mode; the record decides.
-    [[ -z "${ZEOVPN_ROUTE_SLICE:-}" || "$requested" == "$mode" ]] \
+    # Unset asks for a normal run here, too, so no test build passes unnoticed.
+    [[ "$requested" == "$mode" ]] \
         || fail "requested $requested mode, but this run was built in $mode mode"
     printf 'Verifying live app at %s (run %s) in %s mode.\n' "$sha" "$run" "$mode"
     verify_run
@@ -87,10 +93,16 @@ git -C "$root" archive "$sha" | tar -x -C "$source"
 printf '%s\n' "$sha" >"$output/source-sha"
 printf '%s\n' "$mode" >"$mode_record"
 swift_flags='$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
-[[ "$mode" == normal ]] || swift_flags+=' -DZEOVPN_ROUTE_SLICE'
+openvpn=()
+case "$mode" in
+    openvpn) swift_flags+=' -DZEOVPN_OPENVPN'; openvpn=(ZEO_OPENVPN_ENGINE=YES) ;;
+esac
 
 if ! "$source/Scripts/build-openconnect.sh" >"$output/dependencies.log" 2>&1; then
     fail 'dependency preparation failed; inspect the private dependencies.log in this run'
+fi
+if [[ "${#openvpn[@]}" -gt 0 ]] && ! "$source/Scripts/build-openvpn-runner.sh" >>"$output/dependencies.log" 2>&1; then
+    fail 'the OpenVPN runner was not built; inspect the private dependencies.log in this run'
 fi
 printf 'Building frozen live app at %s (run %s) in %s mode. Build output stays in the private build.log.\n' "$sha" "$run" "$mode"
 if ! xcodebuild \
@@ -100,7 +112,7 @@ if ! xcodebuild \
     -destination 'generic/platform=macOS' \
     -derivedDataPath "$output/DerivedData" \
     ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
-    "OTHER_SWIFT_FLAGS=$swift_flags" \
+    "OTHER_SWIFT_FLAGS=$swift_flags" ${openvpn[@]+"${openvpn[@]}"} \
     build >"$log" 2>&1; then
     fail 'signed build failed; inspect the private build.log in this run'
 fi

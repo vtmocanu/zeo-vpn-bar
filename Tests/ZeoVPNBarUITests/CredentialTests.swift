@@ -216,17 +216,30 @@ struct CredentialTests {
         #expect(!h.model.remembersByDefault(a.id, certificate))
     }
 
-    @Test("a key that did not open offers to replace its passphrase, not the password")
+    @Test("a certificate that did not open keeps every saved credential and offers to replace only its passphrase")
     func replaceOnlyThePassphrase() async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [a])
         try await h.saveCredential(UIFixtures.loginSentinel, profileID: a.id, slot: Self.login)
         try await h.saveCredential(UIFixtures.certificateSentinel, profileID: a.id, slot: FakeEngineAdapter.certificatePassphrase)
-        await h.model.refreshCredentialStates(a.id)
+        await h.model.connect(a.id)
+        await Self.submit(h, a.id, FakeEngineAdapter.privateKeyPassphrase, UIFixtures.passphraseSentinel, remember: false)
+        let attemptID = try #require(h.state(a.id)?.attemptID)
+        #expect(await eventually { h.engine.session(attemptID) != nil })
+        h.engine.send(.failed(.certificatePassphrase), to: attemptID)
+        #expect(await h.awaitState(a.id) { $0 == .failed(.certificatePassphrase) })
+        #expect(await eventually { h.model.replaceableSlots(a.id) == [FakeEngineAdapter.certificatePassphrase] })
+        #expect(h.backend.itemCount == 2)
+
+        await h.model.replaceSavedCredential(a.id)
+
+        #expect(await h.awaitState(a.id) { $0.promptedSlots.contains(FakeEngineAdapter.certificatePassphrase) })
+        #expect(!h.model.promptedSlots(a.id).contains { $0.id == Self.login })
+        #expect(h.backend.itemCount == 2)
+
+        // OpenVPN's cause for its own key does the same.
         h.model.runtimeStates[a.id] = .failed(.keyPassphrase)
         #expect(h.model.replaceableSlots(a.id) == [FakeEngineAdapter.certificatePassphrase])
-        h.model.runtimeStates[a.id] = .failed(.authenticationRejected)
-        #expect(h.model.replaceableSlots(a.id) == [Self.login, FakeEngineAdapter.certificatePassphrase])
     }
 
     @Test("a withdrawn Connect does not change the Remember selection of a newer replacement")

@@ -40,7 +40,9 @@ struct LiveHelperStatusSource: HelperStatusSource {
         do {
             try await client.negotiate()
             let health = try await client.health()
-            return .healthy(mode: health.mode, activeLeaseCount: health.activeLeaseCount)
+            return await client.canStartEngines
+                ? .healthy(mode: health.mode, activeLeaseCount: health.activeLeaseCount)
+                : .outdated(mode: health.mode, activeLeaseCount: health.activeLeaseCount)
         } catch let error as PrivilegedHelperClientError {
             switch error {
             case .helperUnavailableOrUntrusted: return .unreachableOrUntrusted

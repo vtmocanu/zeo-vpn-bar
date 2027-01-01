@@ -356,11 +356,7 @@ enum NamesApprovalText {
     }
 
     private static func reason(_ hold: EngineNetworkReport.DNSHold) -> String {
-        #if ZEOVPN_ROUTE_SLICE
         " The reason: " + RouteReportDisplay.reason(hold) + "."
-        #else
-        ""
-        #endif
     }
 
     static func approved(_ proposal: NamesProposal, work: Bool, start: NamesStart? = nil, changed: Bool = false) -> String {

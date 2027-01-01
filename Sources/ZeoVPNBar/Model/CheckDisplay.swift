@@ -84,13 +84,19 @@ struct CheckDisplay: Equatable, Sendable {
 }
 
 extension CheckSkip {
-    var text: String {
+    /// `vpnName` is nil for a VPN that is not listed any more.
+    func text(_ vpnName: (ProfileID) -> String? = { _ in nil }) -> String {
         switch self {
         case .notConnected: return "Skipped: this VPN is not connected"
         case .notReady: return "Skipped: this VPN's tunnel is not ready"
-        case .noRoutesInThisBuild: return "Skipped: this version of the app sends no traffic through a VPN"
         case .noRoute: return "Skipped: this VPN has no route to the address"
         case .localNetwork: return "Skipped: an address of this check is in a local network that this VPN leaves out, so other programs may not reach it through the VPN"
+        case .routedElsewhere(let other):
+            guard let name = other.flatMap(vpnName) else {
+                return "Skipped: other programs do not reach an address of this check through this VPN. This VPN may have no route for it, or your local network, another VPN or another program has the way there"
+            }
+            return "Skipped: other programs reach an address of this check through “\(name)”, not through this VPN"
+        case .routeUnknown: return "Skipped: macOS did not say which way other programs would take to an address of this check"
         case .ipv6: return "Skipped: IPv6 addresses cannot be checked through a VPN yet"
         }
     }
@@ -234,18 +240,21 @@ struct CheckRowDisplay: Equatable, Sendable {
 
     @MainActor
     init(_ check: CheckDefinition, in model: ChecksModel, now: Date) {
-        self.init(check, last: model.lastRuns[check.id], isRunning: model.isRunning(check), skip: model.skip(of: check), now: now)
+        self.init(check, last: model.lastRuns[check.id], isRunning: model.isRunning(check), skip: model.skip(of: check), vpnName: { model.vpnName($0) }, now: now)
     }
 
     @MainActor
-    init(_ check: CheckDefinition, last: ChecksModel.LastRun?, isRunning: Bool, skip: CheckSkip? = nil, now: Date) {
+    init(
+        _ check: CheckDefinition, last: ChecksModel.LastRun?, isRunning: Bool, skip: CheckSkip? = nil,
+        vpnName: (ProfileID) -> String? = { _ in nil }, now: Date
+    ) {
         let display = CheckDisplay(check)
         (title, expectation) = (display.title, display.expectation)
         let shown = last.map { CheckResultDisplay(check, observation: $0.result.observation, elapsed: $0.result.elapsed) }
         mark = isRunning ? nil : shown?.mark
         detail = isRunning ? nil : shown?.detail
         isSkipped = !isRunning && skip != nil
-        result = isRunning ? "Running…" : skip?.text ?? shown.map(Self.verdict) ?? "Not run yet"
+        result = isRunning ? "Running…" : skip?.text(vpnName) ?? shown.map(Self.verdict) ?? "Not run yet"
         timing = CheckForm.title(check.schedule) + (last.map { " · Last run " + Self.age(now.timeIntervalSince($0.result.ended)) } ?? "")
     }
 

@@ -168,7 +168,6 @@ struct ProtectionCleanupSubsetTests {
     }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 private let defaultRoute = RouteRequest(prefix: prefix("0.0.0.0/0"), gateway: .address(address("192.0.2.1")), interfaceIndex: 4, scoped: false)
 private let protection = RouteRequest(prefix: prefix("203.0.113.1/32"), gateway: .address(address("192.0.2.1")), interfaceIndex: 4, scoped: false)
 private let gatewayNet = RouteRequest(prefix: prefix("203.0.113.0/24"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
@@ -824,7 +823,54 @@ struct NetworkReleaseExecutorTests {
         #expect(outcome == .init(clean: false, takeovers: []))
         #expect(rig.journaled(a).compactMap(\.request) == [hostProtection("198.51.100.10")])
         #expect(rig.journaled(b).compactMap(\.request) == [hostProtection("203.0.113.53")])
-        #expect(rig.routes.rows.contains(RouteTableDouble.row(for: hostProtection("198.51.100.10"))))
+        let left = RouteTableDouble.row(for: hostProtection("198.51.100.10"))
+        #expect(rig.routes.rows.contains(left))
+        // A retry while B stays: nothing as long as the row stands, clean once it has gone.
+        let kept = rig.journaled(b)
+        #expect(!rig.release(a, attempt: rig.attemptID(a)).clean && rig.routes.rows.contains(left))
+        rig.routes.drop(left)
+        #expect(rig.release(a, attempt: rig.attemptID(a)).clean && rig.journaled(a).isEmpty)
+        #expect(rig.journaled(b) == kept && rig.network.snapshot.leases.map(\.leaseID) == [b.id])
+    }
+
+    @Test("a key whose removal is still open goes to nobody, though it is empty: a VPN that stays does not take it over")
+    func openRemovalIsNoFreeKey() throws {
+        let rig = try ReleaseRig()
+        let a = try rig.lease(1, profileA), b = try rig.lease(2, profileB)
+        let host = "203.0.113.53/32", other = "198.51.100.0/25"
+        try rig.connect(a, .init(v4: [host, other]))
+        try rig.connect(b, .init(v4: [host, other, "203.0.113.128/25"]))
+        let open = Route(destination: host, gatewayKind: .address, gateway: "192.0.2.1", gatewayIndex: nil, gatewayScope: 0, interfaceIndex: 4,
+                         scoped: false, phase: .removing)
+        #expect(rig.fixture.coordinator.updateProtectionRoutes(leaseID: b.id, attemptID: rig.attemptID(b), routes: [open]))
+        // The write that would prune it fails.
+        rig.fixture.sandbox.fileSystem.inject(.rename, times: 1)
+        let outcome = try rig.release(a)
+        #expect(outcome.takeovers == [.added(b.id, [link(other, b)], replanned: false)])
+        #expect(!adds(rig.routes).contains(link(host, b)) && rig.journaled(b) == [open])
+        let facts = NetworkOwnership.ReleaseFacts(ledger: rig.fixture.coordinator, routes: rig.routes, snapshot: rig.fixture.harness.snapshot)
+        #expect(NetworkOwnership.pruneRemoved(holder: rig.pending(b), facts: facts).isEmpty && rig.journaled(b).isEmpty)
+    }
+
+    @Test("a delete without an answer, and then a row like ours from somebody else: it is never deleted; its record goes once the key is empty")
+    func identicalRowAfterTimeout() throws {
+        let (rig, a, _) = try sharedResolver()
+        let request = hostProtection("198.51.100.10"), row = RouteTableDouble.row(for: request), routes = rig.routes
+        let holder = rig.pending(a), key = rig.journaled(a)[0].key, keptRecord = rig.journaled(a)[1]
+        let facts = NetworkOwnership.ReleaseFacts(ledger: rig.fixture.coordinator, routes: routes, snapshot: rig.fixture.harness.snapshot)
+        routes.failures[.delete(request)] = .timedOut
+        #expect(NetworkOwnership.removeProtections([key], holder: holder, facts: facts).map(\.phase) == [.removing])
+        // The delete took effect late, and another writer put the same row there.
+        routes.drop(row)
+        #expect(!routes.rows.contains(row))
+        routes.place(row)
+        routes.failures[.delete(request)] = nil
+        let mark = routes.operations.count
+        #expect(NetworkOwnership.removeProtections([key], holder: holder, facts: facts).map(\.phase) == [.removing])
+        #expect(NetworkOwnership.pruneRemoved(holder: holder, facts: facts).map(\.phase) == [.removing, .applied])
+        #expect(deletes(routes, from: mark).isEmpty && routes.rows.contains(row))
+        routes.drop(row)
+        #expect(NetworkOwnership.pruneRemoved(holder: holder, facts: facts) == [keptRecord] && rig.journaled(a) == [keptRecord])
     }
 
     /// A owns the prefix B and C also want; both skip it as A's.
@@ -1668,4 +1714,3 @@ struct ChangingRecoveryTests {
         #expect(coordinator.currentHealth().mode == .quiescing)
     }
 }
-#endif

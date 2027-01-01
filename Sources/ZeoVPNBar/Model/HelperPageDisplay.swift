@@ -1,7 +1,7 @@
 import HelperClient
 
 /// What the Helper page says about one helper status. The buttons are the
-/// status's own actions; the page adds none and hides none.
+/// status's own actions, except while a ``CleanupHold`` explains the pause.
 struct HelperPageDisplay: Equatable, Sendable {
     /// What the page is about, above the card.
     static let introduction = "A small background service with administrator rights. It is the only part of Zeo VPN Bar that creates tunnels and changes network settings. It keeps a lease for each connection it is responsible for."
@@ -27,10 +27,16 @@ struct HelperPageDisplay: Equatable, Sendable {
     /// `blockingRemoval` names the profiles with an attempt, `leaseRecords`
     /// those a removal left records for; whether records could be read is the
     /// status's to say. Both are used only in the states they belong to.
-    /// `message` is the last helper action's error.
-    init(status: HelperStatus, blockingRemoval: [String] = [], leaseRecords: [String] = [], message: String? = nil) {
-        actions = status.actions
+    /// `message` is the last helper action's error. `hold` counts only while
+    /// the helper is paused.
+    init(
+        status: HelperStatus, blockingRemoval: [String] = [], leaseRecords: [String] = [], message: String? = nil,
+        hold: CleanupHold? = nil
+    ) {
+        let hold = status == .paused ? hold : nil
+        actions = hold == nil ? status.actions : CleanupHold.actions
         switch status {
+        case .paused where hold != nil: leading = nil
         case .notInstalled, .approvalRequired, .paused, .removalIncomplete, .removalNeedsAttention: leading = status.actions.first
         default: leading = nil
         }
@@ -54,6 +60,10 @@ struct HelperPageDisplay: Equatable, Sendable {
             // The status is read again on activation, not while the app is in
             // the background.
             body = "In System Settings, open General, then Login Items & Extensions, and turn on Zeo VPN Bar. This page updates when you return to the app."
+        case .paused where hold != nil:
+            tone = .needsUser
+            (title, sidebar) = ("Waiting for a cleanup", "Waiting")
+            body = CleanupHold.text(hold?.names ?? [])
         case .paused:
             (title, sidebar) = ("Paused", "Paused")
             body = "It accepts no new connections until you resume it."
@@ -61,9 +71,10 @@ struct HelperPageDisplay: Equatable, Sendable {
             (title, sidebar) = ("Not responding", "Not responding")
             // Has the ways to restart it, and what a restart can interrupt.
             body = status.summary
-        case .incompatible:
+        case .incompatible, .outdated:
             (title, sidebar) = ("Incompatible", "Incompatible")
-            body = "The installed helper cannot be used by this version of the app."
+            // Has the ways to start the right one, and what they can interrupt.
+            body = status.summary
         case .unreachableOrUntrusted:
             (title, sidebar) = ("Unreachable or untrusted", "Unreachable or untrusted")
             body = "Zeo VPN Bar could not reach the installed helper, or could not confirm that it is its own, so it cannot use it now."
@@ -111,7 +122,7 @@ struct HelperPageDisplay: Equatable, Sendable {
         // The error may be about something else than the state that blocks
         // connecting now, so it never replaces the state.
         profileNotice = status.allowsPrivilegedActions
-            ? nil : "Connecting is not possible now. " + status.title + "." + (message.map { " Last helper action: " + $0 } ?? "")
+            ? nil : "Connecting is not possible now. " + (hold == nil ? status.title : "Helper: waiting for a cleanup") + "." + (message.map { " Last helper action: " + $0 } ?? "")
         self.tone = tone
         self.note = note
     }

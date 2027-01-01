@@ -4,15 +4,17 @@ import VPNRuntime
 
 private let eligible: [RuntimeFailureCause] = [
     .gatewayUnreachable, .serverNotAnswering, .serverLost, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect,
+    .networkSettingsChanged,
 ]
 
 private let ineligible: [RuntimeFailureCause] = [
     .authenticationRejected, .helperDenied(.leaseIntentNotRecorded), .helperDenied(.helper(.unavailable)),
     .timedOut(.connecting), .timedOut(.disconnecting), .processExited(status: nil), .processExited(status: 1),
     .cleanupFailed, .credentialStoreFailure(status: -1), .pinMismatch, .samlRequired, .unsupportedForm,
-    .runnerUntrusted, .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed,
+    .runnerUntrusted, .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed,
     .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
     .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression,
+    .handshakeFailed, .serverEnded,
     .exclusionUnreadable(range: "a.example.com"),
 ]
 
@@ -35,13 +37,18 @@ func anEstablishedConnectionThatEndsWithAnEligibleCauseIsRetried(cause: RuntimeF
     #expect(decide(report(cause)) == .retry(number: 1, delay: .seconds(2)))
 }
 
-#if ZEOVPN_ROUTE_SLICE
 @Test(arguments: [RuntimeFailureCause.networkApplyFailed, .routeSliceBusy])
 func aRouteFailureOrAnIncompatibleConnectionStops(cause: RuntimeFailureCause) {
     #expect(decide(report(cause)) == .stop(.causeNotEligible(cause)))
     #expect(decide(report(cause, connectedFor: nil), triesUsed: 1) == .stop(.causeNotEligible(cause)))
 }
-#endif
+
+/// The server may have ended it on purpose, and both may need a person.
+@Test(arguments: [RuntimeFailureCause.serverEnded, .handshakeFailed])
+func anEndByTheServerIsNotFollowedByAnAutomaticTry(cause: RuntimeFailureCause) {
+    #expect(!ReconnectPolicy.isEligible(cause))
+    #expect(decide(report(cause)) == .stop(.causeNotEligible(cause)))
+}
 
 @Test(arguments: ineligible)
 func everyOtherCauseStops(cause: RuntimeFailureCause) {
@@ -144,8 +151,8 @@ func twoSignInAttemptsInARollingHourAreTheLimit() {
     #expect(ledger.limit(at: start) == .signInAttempts)
 }
 
-@Test(arguments: [RuntimeFailureCause.gatewayUnreachable, .serverNotAnswering, .gatewayRouteUnusable])
-func anUnreachableEndIsRefundedOnlyBeforeAuthenticated(cause: RuntimeFailureCause) {
+@Test(arguments: [RuntimeFailureCause.gatewayUnreachable, .serverNotAnswering, .gatewayRouteUnusable, .certificatePassphrase])
+func anEndBeforeThePasswordIsRefundedOnlyBeforeAuthenticated(cause: RuntimeFailureCause) {
     func limitAfterTwo(_ end: (inout ReconnectTryLedger, AttemptID) -> Void) -> ReconnectPolicy.HourlyLimit? {
         var ledger = ReconnectTryLedger()
         for _ in 0..<2 {

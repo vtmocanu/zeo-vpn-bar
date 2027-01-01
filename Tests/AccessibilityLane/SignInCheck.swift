@@ -397,15 +397,20 @@ final class SignInCheck {
             try fill()
             host.startLog()
             try c.key(36)
+            // Said once the app has handled the key. Where Return does send, the
+            // same words must say so; otherwise a 0 would prove nothing.
+            let began = try need(3, "return-not-handled") { host.said("return-began").first }
             if way == .question {
                 // Return never answers a server.
-                Thread.sleep(forTimeInterval: 0.5)
-                guard host.said("engine-started").isEmpty else { throw LiveStop.failed("return-sent-the-answers") }
+                guard began == 0, host.said("engine-started").isEmpty else { throw LiveStop.failed("return-sent-the-answers") }
                 guard let button = try window().flatMap({ try c.find(kAXButtonRole, "Submit", in: $0) }) else { throw LiveStop.blocked("submit-missing") }
                 try c.press(button, "submit-not-pressable")
+            } else {
+                guard began == 1 else { throw LiveStop.failed("return-began-nothing") }
             }
             _ = try c.clock.wait(5, "return-sent-nothing") { host.said("engine-started").isEmpty ? nil : true }
-            Thread.sleep(forTimeInterval: 0.5)
+            // An answer that was sent twice has reached the engine by then.
+            _ = try c.clock.wait(5, "attempt-did-not-end") { host.said("attempt-ended").isEmpty ? nil : true }
             guard host.said("engine-started").count == 1, host.said("engine-first-length") == [Self.letters.first],
                   host.said("engine-second-length") == [Self.letters.second] else {
                 throw LiveStop.failed("wrong-answer-sent")
@@ -443,6 +448,8 @@ final class SignInCheck {
                 try back.run()
                 let expected = wanted ?? Self.methods[0]
                 _ = try c.clock.wait(3, "choice-not-shown") { c.string(list, kAXValueAttribute) == expected ? true : nil }
+                // A fixed wait: the system does not say that nothing more will
+                // follow from a menu that closed.
                 Thread.sleep(forTimeInterval: 0.3)
                 guard host.said("signal").isEmpty, host.value("typed") == Self.letters.first + Self.letters.second, try isOnScreen() else {
                     throw LiveStop.failed("list-emptied-the-prompt")

@@ -19,7 +19,6 @@ struct SameAddressesDisplay: Equatable, Sendable {
     let pair: Pair?
 }
 
-#if ZEOVPN_ROUTE_SLICE
 extension SameAddressesDisplay {
     /// Nil without an overlap.
     init?(_ overlaps: [RouteOverlap], names: [ProfileID: String]) {
@@ -156,10 +155,3 @@ extension AppModel {
         await changeLocalPreferences { try await $0.setDismissedOverlap(pair.digest, pair.first, pair.second) }
     }
 }
-#else
-extension AppModel {
-    func readRouteOverlaps() {}
-    var sameAddresses: SameAddressesDisplay? { nil }
-    func hideSameAddresses(_ pair: SameAddressesDisplay.Pair) async -> UIMessage? { nil }
-}
-#endif

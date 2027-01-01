@@ -9,7 +9,8 @@ What was tried, on 30 December 2026: steps 1 to 4 in a fresh copy of the source,
 - **A free Apple account means building again every 7 days.** Apple's permission for the app (its provisioning profile) then ends, and macOS no longer starts the app. See [Every 7 days, and to update](#every-7-days-and-to-update).
 - **The app is for the Mac that built it.** Do not pass it on to others.
 - **One Zeo per Mac.** The helper's name, the profile folder and the folder for the `zeovpn` tool are the same in every build. Do not run two copies.
-- **A normal build does not apply the VPN's routes or DNS.** It brings the tunnel up and shows what the gateway sent. A route build (step 4) also installs the routes that pass its checks. For DNS it needs your approval: connect the VPN and choose Review… on its page. Zeo asks again when the names, the DNS servers, the VPN server or its key change. See [Approve a VPN's names](approve-names.md). Until then names are looked up with the DNS that your Mac already uses, which may not know the VPN's internal names. Routes and DNS servers of your own are in the editor of a route build; see [Usage](usage.md#profiles).
+- **The app applies the VPN's routes that pass its checks. It uses the VPN's names only after you have approved them:** connect the VPN and choose Review… on its page. Zeo asks again when the names, the DNS servers, the VPN server or its key change. See [Approve a VPN's names](approve-names.md). Until then names are looked up with the DNS that your Mac already uses, which may not know the VPN's internal names. Routes and DNS servers of your own are in the editor; see [Usage](usage.md#profiles).
+- **Not fully tested yet:** the code that installs a VPN's routes and uses its names is now in every build. The tests of this version that need administrator rights have not run yet.
 - **The helper runs as root.** Read what you build, and build only commits from this repository's `main` branch.
 
 ## What you need
@@ -81,10 +82,10 @@ If the task still finds no valid profile, stop here: the next step cannot work w
 ```bash
 export ZEOVPN_LIVE_SHA="$(git rev-parse HEAD)"
 export ZEOVPN_LIVE_RUN="run-$(date +%Y%m%d-%H%M)"
-task app:build-live
+ZEOVPN_OPENVPN=0 task app:build-live
 ```
 
-The first build takes longer, because it also builds OpenConnect. For a route build, put `ZEOVPN_ROUTE_SLICE=1` before `task`. The task checks the signatures, the identifiers and the profile, and stops if one does not fit. The finished app is here:
+`ZEOVPN_OPENVPN=0` makes sure that you get the normal app, also if your shell has another value set. The first build takes longer, because it also builds OpenConnect. The task checks the signatures, the identifiers and the profile, and stops if one does not fit. The finished app is here:
 
 ```bash
 open ".build/live-app/$ZEOVPN_LIVE_SHA/$ZEOVPN_LIVE_RUN/DerivedData/Build/Products/Integration"
@@ -125,7 +126,17 @@ task app:renew-profile UPDATE=1
 
 Build again as in step 4 and install as in step 5. Your VPN profiles stay. Saved passwords stay too, as long as the team, the identifier and the prefix that Apple puts before the identifier in the profile stay the same. That is the normal case.
 
-Do not go back to an older version after you used a newer one: the helper's records may then be too new for it.
+### Going back to an older version
+
+This follows from the code and has not been tried. Do steps 1 to 4 while the **newer** version is still installed:
+
+1. In every VPN, remove what the older version cannot read: added routes, names and DNS servers, and a switch for the VPN's own routes or names that is off (switch it on again). If the older version cannot leave out single routes either, switch all of them on too. See [Usage](usage.md#profiles). Otherwise the older version lists that VPN under ["Needs a newer version"](troubleshooting.md#a-vpn-is-listed-under-needs-a-newer-version) or, if it is from before that list, can read none of your VPNs.
+2. Know what happens to your checks: if one of them needs the newer version, an older one may run none of them. It keeps the file, so they are back after an update.
+3. If you approved a VPN's names, read [what an older version makes of that](approve-names.md#take-it-back).
+4. Disconnect every VPN and [remove the helper](#remove-the-helper). If the app says that a cleanup is not finished, finish it first: while records of a connection are left, an older helper can refuse all of its records.
+5. Build the older version as in step 4 above, and install it as in step 5.
+
+If the older version was built without split routing, the settings for routes and names that it can read are kept and have no effect there.
 
 ## When you change the identifier or the team
 

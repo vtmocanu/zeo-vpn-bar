@@ -142,6 +142,104 @@ enum LaneRoutes {
         return before.isSubset(of: after) && after.subtracting(before).allSatisfy { kernelIPv6Attach($0, testInterface: testInterface, expectedIndex: expectedIndex) }
     }
 
+    /// A tunnel whose gateway pushed no routes: its own host address and the
+    /// kernel's IPv6 attachment, and nothing else on that interface.
+    static func onlyHostRows(_ rows: Set<String>, on interface: String, expectedIndex: UInt32) -> Bool {
+        let own = rows.filter { row in
+            let fields = row.split(separator: " ")
+            return fields.count >= 4 && fields[3] == interface
+        }
+        return hostOnly(own.filter { !kernelIPv6Attach($0, testInterface: interface, expectedIndex: expectedIndex) })
+    }
+
+    static func requireOnlyHostRows(on interface: String) throws {
+        let index = if_nametoindex(interface), rows = try capture(interface: interface)
+        guard index != 0, onlyHostRows(rows, on: interface, expectedIndex: index) else {
+            let own = rows.filter { $0.split(separator: " ").dropFirst(3).first.map(String.init) == interface }
+            reportDelta(site: "journey-tunnel-rows", before: [], after: own, testInterface: interface)
+            throw InterfaceCaseFailure.routeChanged
+        }
+    }
+
+    static func requireUnchanged(site: String, before: Set<String>) throws {
+        let after = try capture(interface: nil)
+        guard withoutNeighbours(after) == withoutNeighbours(before) else {
+            reportDelta(site: site, before: before, after: after, testInterface: nil)
+            throw InterfaceCaseFailure.routeChanged
+        }
+    }
+
+    /// Whether a row that was not there before can be one of this lane's: on a
+    /// tunnel unit the helper or a case may take, or on a test interface; with
+    /// a documentation address; or a static host route, the kind the helper
+    /// writes to keep a server outside a tunnel. Another program's row can
+    /// look the same: then it counts as ours.
+    static func mayBeOurs(_ row: String) -> Bool {
+        let fields = row.split(separator: " ").map(String.init)
+        guard fields.count >= 4 else { return true }
+        // The interface, and the one an address is scoped to: a tunnel's own
+        // link-local address has its row on the loopback interface.
+        let scopes = fields[0...1].compactMap { $0.split(separator: "%").dropFirst().first?.split(separator: "/").first.map(String.init) }
+        for name in [fields[3]] + scopes {
+            if name.hasPrefix("feth") { return true }
+            if name.hasPrefix("utun"), Int(name.dropFirst(4)).map({ $0 >= 256 }) ?? true { return true }
+        }
+        for address in fields[0...1] {
+            if ["192.0.2", "198.51.100", "203.0.113", "2001:db8"].contains(where: { network in
+                address == network || [".", "/", ":"].contains { address.hasPrefix(network + $0) }
+            }) { return true }
+        }
+        return !fields[2].hasPrefix("HOST-CACHE") && fields[2].contains("H") && fields[2].contains("S")
+    }
+
+    static func ours(before: Set<String>, after: Set<String>) -> Set<String> {
+        withoutNeighbours(after).subtracting(withoutNeighbours(before)).filter(mayBeOurs)
+    }
+
+    /// Nothing of this lane is left in the table. A change by another program
+    /// is no error here: it is reported, and the case that saw it failed.
+    static func requireNoneOfOurs(site: String, before: Set<String>) throws {
+        try requireNoneOfOurs(before: before, after: capture(interface: nil)) {
+            reportDelta(site: site, before: before, after: $0, testInterface: nil)
+        }
+    }
+
+    static func requireNoneOfOurs(before: Set<String>, after: Set<String>, reportChange: (Set<String>) -> Void) throws {
+        guard withoutNeighbours(after) != withoutNeighbours(before) else { return }
+        reportChange(after)
+        guard ours(before: before, after: after).isEmpty else { throw InterfaceCaseFailure.remained }
+    }
+
+    static func oursControls() throws {
+        let theirs: Set<String> = [
+            "default 198.19.10.1 UGScg en0", "198.19.10/28 link#4 UCS en0", "198.19.10.1 link#4 UHLWIir en0", "198.19.128/17 198.19.128.1 UGSc utun9",
+            "192.0.20.1 link#4 UHLWI en0", "ff02::1%utun9 link#8 UHLI lo0", "198.19.10.2 aa:bb:cc:dd:ee:ff HOST-CACHE-NEIGHBOUR en0", "198.19.10.3 link#4 HOST-CACHES en0",
+        ]
+        let own: Set<String> = [
+            "198.19.10.9 198.19.10.1 UGHS en0", "192.0.2.10 192.0.2.10 UH lo0", "203.0.113/26 link#30 UCS en5", "198.51.100.77 link#42 UHIS utun3",
+            "2001:db8::/64 link#9 UC en0", "ff02::%utun256/32 link#9 UmCI utun256", "198.19.99/24 link#31 UCS feth4096",
+            "198.19.98/24 192.0.2.1 UGSc en0", "ff02::1%utun256 link#9 UHLI lo0", "short row",
+        ]
+        let before: Set<String> = ["198.19.10.8 198.19.10.1 UGHS en0"]
+        guard theirs.allSatisfy({ !mayBeOurs($0) }), own.allSatisfy(mayBeOurs),
+              ours(before: before, after: theirs.union(own)) == own, ours(before: before, after: before.union(theirs)).isEmpty,
+              // A row of somebody else that is gone is named, but nothing is left.
+              ours(before: before, after: []).isEmpty,
+              deltaRecord(site: "control", before: before, after: theirs, testInterface: nil).addedRows == "none-of-this-lane",
+              deltaRecord(site: "control", before: before, after: own, testInterface: nil).addedRows == "may-be-of-this-lane"
+        else { throw InterfaceCaseFailure.routeDump }
+    }
+
+    static func onlyHostRowsControls() throws {
+        let name = "utun256", host = "192.0.2.10 192.0.2.10 UH utun256"
+        func holds(_ dump: String) -> Bool { onlyHostRows(rows(dump, interface: name), on: name, expectedIndex: 9) }
+        guard holds(host), holds(host + "\n203.0.113.0/26 link#8 UCS utun300\ndefault 198.51.100.1 UGScg en0"),
+              holds(host + "\n" + ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 14)) + "%utun256/64 link#9 UCI utun256"),
+              !holds(""), !holds("default 198.51.100.1 UGScg en0"), !holds("192.0.2.10 192.0.2.10 UH utun300"),
+              !holds(host + "\n203.0.113.0/26 link#9 UCS utun256"), !holds(host + "\n192.0.2 link#9 US1c utun256"),
+              !holds(host + "\ndefault link#9 UCSIg utun256") else { throw InterfaceCaseFailure.routeDump }
+    }
+
     static func neighbourControls() throws {
         let name = "utun256"
         let baseline = rows("default 192.0.2.1 UGScg en0\n198.51.100.7 link#4 UHLWI en0\n2001:db8::7%en0 link#4 UHLWI en0", interface: name)
@@ -283,6 +381,8 @@ enum LaneRoutes {
         let site: String
         let added: [ClassCount]
         let removed: [ClassCount]
+        /// Whether one of the added rows can be this lane's (`mayBeOurs`).
+        let addedRows: String
     }
 
     /// Fixed categories only: no address, MAC, interface name or expiry.
@@ -321,7 +421,8 @@ enum LaneRoutes {
             for row in rows { tally[classify(row, testInterface: testInterface), default: 0] += 1 }
             return tally.keys.sorted().map { ClassCount(row: $0, count: tally[$0]!) }
         }
-        return DeltaRecord(site: site, added: counts(after.subtracting(before)), removed: counts(before.subtracting(after)))
+        return DeltaRecord(site: site, added: counts(after.subtracting(before)), removed: counts(before.subtracting(after)),
+                           addedRows: ours(before: before, after: after).isEmpty ? "none-of-this-lane" : "may-be-of-this-lane")
     }
 
     /// Reports a sanitized summary of the differing rows before a route check fails.
@@ -428,10 +529,12 @@ func rootInterfaceCases(owner: RootResources?) throws {
     guard let (unit, interface) = selected else { throw InterfaceCaseFailure.noUnit }
     owner?.record(interface)
     // Every look counts for the history: a later one that passes does not
-    // undo an earlier one that failed.
+    // undo an earlier one that failed. A change by another program fails the
+    // case, but nothing of ours is left then.
     func verifyGone() throws {
         func verify() throws { try verifyInterfaceGone(interface.name.rawValue, beforeCreation: beforeCreation) }
         if let owner { try owner.history.attempt(verify) } else { try verify() }
+        try LaneRoutes.requireUnchanged(site: "interface-close-whole-table", before: beforeCreation)
     }
     do { try checkInterface(interface, unit: unit, provider: provider, verifyGone: verifyGone) }
     catch {
@@ -439,6 +542,7 @@ func rootInterfaceCases(owner: RootResources?) throws {
         interface.removeHostAddresses(); interface.close()
         // Now, not at the end of the lane: this Mac's own routes change.
         do { try verifyGone() }
+        catch InterfaceCaseFailure.routeChanged {}
         catch { report("interface-cleanup", "fail", "owned-resource-cleanup-incomplete") }
         throw failure
     }
@@ -448,11 +552,7 @@ private func verifyInterfaceGone(_ name: String, beforeCreation: Set<String>) th
     let deadline = ContinuousClock.now.advanced(by: .seconds(5))
     while if_nametoindex(name) != 0 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
     guard if_nametoindex(name) == 0 else { throw InterfaceCaseFailure.remained }
-    let afterClose = try LaneRoutes.capture(interface: nil)
-    guard LaneRoutes.withoutNeighbours(afterClose) == LaneRoutes.withoutNeighbours(beforeCreation) else {
-        LaneRoutes.reportDelta(site: "interface-close-whole-table", before: beforeCreation, after: afterClose, testInterface: nil)
-        throw InterfaceCaseFailure.routeChanged
-    }
+    try LaneRoutes.requireNoneOfOurs(site: "interface-close-own-rows", before: beforeCreation)
 }
 
 private func checkInterface(

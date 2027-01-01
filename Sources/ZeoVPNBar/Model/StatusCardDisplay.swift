@@ -183,7 +183,7 @@ struct StatusCardDisplay: Equatable, Sendable {
                 return Content(
                     tone: .needsUser, title: "Cleanup still owed",
                     body: ["The helper has not confirmed that it released this profile's network resources."]
-                        + (control == .connect ? ["You can still connect."] : reason(control)),
+                        + (control == .connect ? [CleanupHold.own] : reason(control)),
                     actions: ordinary(control)
                 )
             case .profileDeletion:
@@ -195,7 +195,7 @@ struct StatusCardDisplay: Equatable, Sendable {
         case .failed(let cause):
             let copy = FailureCopy(cause, offersReplacement: offersReplacement, offersKeyReview: offersKeyReview)
             var actions: [Action] = []
-            if offersReplacement, cause == .authenticationRejected || cause == .keyPassphrase { actions.append(.replaceSavedCredential) }
+            if offersReplacement, [.authenticationRejected, .keyPassphrase, .certificatePassphrase].contains(cause) { actions.append(.replaceSavedCredential) }
             if offersKeyReview, cause == .pinMismatch { actions.append(.reviewServerKey) }
             if control == .connect { actions.append(.tryAgain) }
             return Content(

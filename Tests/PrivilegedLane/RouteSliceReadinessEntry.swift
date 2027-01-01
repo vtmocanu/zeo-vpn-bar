@@ -1,12 +1,9 @@
 #if DEBUG
 import PrivilegedLaneProtocol
 
-// Present in both lane builds: the route-slice cases' signature names it;
-// only the route-slice build accepts a selection.
 /// Measurement 18's opt-in batches: `production-readiness:<api>[,<api>...]`
 /// and measurement 18c's `invalidation-drift:<api>[,<api>...]`.
 enum RouteSliceReadinessEntry {
-    static let enabled = true
     static let methods: [NetworkSpikeMethod] = [.getaddrinfo, .dscacheutil, .multiResolver]
 
     enum Kind: String, Equatable { case readiness = "production-readiness", drift = "invalidation-drift" }
@@ -31,8 +28,7 @@ enum RouteSliceReadinessEntry {
     }
 
     static func selfTest() throws {
-        guard enabled,
-              parse("production-readiness:getaddrinfo") == Selection(kind: .readiness, methods: [.getaddrinfo]),
+        guard parse("production-readiness:getaddrinfo") == Selection(kind: .readiness, methods: [.getaddrinfo]),
               parse("production-readiness:multiResolver,dscacheutil") == Selection(kind: .readiness, methods: [.multiResolver, .dscacheutil]),
               parse("invalidation-drift:dscacheutil,getaddrinfo") == Selection(kind: .drift, methods: [.dscacheutil, .getaddrinfo]),
               parse("production-readiness:") == nil, parse("production-readiness:getaddrinfo,") == nil,

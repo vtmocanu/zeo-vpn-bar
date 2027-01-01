@@ -6,6 +6,37 @@ import PrivilegedLaneSupport
 
 enum RootRunFailure: String, Error { case interrupted }
 
+/// The clean-up after the ordinary cases, passed or not: complete only when
+/// the look at the whole table finds no route of ours either.
+func cleanUpRootCases(history: RootCleanupHistory, cleanUp: () throws -> Void, requireNoRoutes: () throws -> Void) throws {
+    try history.attempt {
+        try cleanUp()
+        try requireNoRoutes()
+    }
+}
+
+func rootCasesCleanUpControls() throws {
+    let before: Set<String> = ["default 198.19.10.1 UGScg en0"]
+    let foreign = "198.19.128/17 198.19.128.1 UGSc utun9", helperRoute = "198.19.10.9 198.19.10.1 UGHS en0"
+    for (row, isOurs) in [(foreign, false), (helperRoute, true)] {
+        let history = RootCleanupHistory()
+        var changes = 0, passed = false
+        // As after cases that all passed: the pass is reported only behind it.
+        do {
+            try cleanUpRootCases(history: history, cleanUp: {}) {
+                try LaneRoutes.requireNoneOfOurs(before: before, after: before.union([row])) { _ in changes += 1 }
+            }
+            passed = true
+        } catch InterfaceCaseFailure.remained {}
+        // Gone at a second look: that does not make up for the first one.
+        try cleanUpRootCases(history: history, cleanUp: {}) {
+            try LaneRoutes.requireNoneOfOurs(before: before, after: before) { _ in changes += 1 }
+        }
+        let record = history.cleanRecord(caseFailed: true, interrupted: false, failure: InterfaceCaseFailure.routeChanged)
+        guard changes == 1, passed == !isOurs, (record == nil) == isOurs else { throw GuardFailure.executableUnsafe }
+    }
+}
+
 func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation) async throws {
     guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
     let invocation = try RootLaneLock()
@@ -16,6 +47,7 @@ func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCan
     let source = String(decoding: executable.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     let fixture = URL(fileURLWithPath: source).deletingLastPathComponent().appendingPathComponent("ZeoVPNPrivilegedGatewayFixture").path
     let identity = try installDevelopmentRunnerIdentity(at: runner)
+    let routesBefore = try LaneRoutes.capture(interface: nil)
     let files = try RootLaneFiles(identity: invoking)
     let resources = try RootResources()
     var sweepEnvironment = EngineEnvironment.unavailable
@@ -35,8 +67,11 @@ func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCan
         try checkInterruption()
     }
     func cleanup() throws {
-        try resources.history.attempt {
+        try cleanUpRootCases(history: resources.history) {
             try resources.cleanUp(files: files, stopEngines: {}, enginesGone: { true }, sweep: { uid in sweeper.sweep(uid: uid, gid: uid) })
+        } requireNoRoutes: {
+            // Another program's change is named by its own line.
+            try LaneRoutes.requireNoneOfOurs(site: "root-cases-whole-table", before: routesBefore)
         }
     }
     do {
@@ -77,6 +112,7 @@ func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCan
             try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation)
         }
         try cleanup()
+        try run("scoped-route-table-after-the-cases") { try resources.verifyRoutesRestored() }
         report("root-cases", "pass", "prepared-local-cases-and-owned-resource-cleanup")
     } catch {
         let failure = error

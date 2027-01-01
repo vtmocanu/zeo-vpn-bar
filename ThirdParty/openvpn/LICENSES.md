@@ -1,6 +1,6 @@
 # Third-party components of the OpenVPN runner
 
-The OpenVPN engine (PRD #125) is not finished. No released app contains the runner or any component below. This file, [licenses/](licenses) and [notices/](notices) are what must ship with the runner when it does; until then `Scripts/verify-app-bundle.sh` fails if the app is built with the library or its OpenSSL.
+The OpenVPN engine (PRD #125) is not finished. No released app contains the runner or any component below. A test build that has the runner also has this folder, in `Contents/Resources/ThirdPartyLicenses/openvpn`. `Scripts/verify-app-bundle.sh` fails if a build with the runner lacks a part of it, and if any other build has the library or its OpenSSL.
 
 `Scripts/build-openvpn.sh` builds the components from the pinned sources in [stack.pins](stack.pins). It compares every licence text and notice with the pinned archive and fails on a difference. It also fails if a file of the OpenVPN library that goes into the program, has terms not named here, or if a file of OpenSSL for this system has a further licence text in the usual words that is not in `notices/`. A new release still needs a look by a person.
 
@@ -16,8 +16,19 @@ The OpenVPN engine (PRD #125) is not finished. No released app contains the runn
 | Asio (headers only) | 1.24.0 | BSL-1.0 | `licenses/asio/asio/COPYING`, `licenses/asio/asio/LICENSE_1_0.txt` |
 | LZ4 (library only) | 1.12.0 | BSD-2-Clause | `licenses/lz4/lib/LICENSE` |
 
-OpenVPN 3 Core: Copyright (C) 2012- OpenVPN Inc. The source code of the exact version is at the address in [stack.pins](stack.pins), and it is used without changes.
+## Where to get the source code
+
+OpenVPN 3 Core: Copyright (C) 2012- OpenVPN Inc. Its files are under the Mozilla Public License 2.0. Zeo uses release 3.11.9 without changes. The source code of exactly this version is free at:
+
+- <https://github.com/OpenVPN/openvpn3/archive/refs/tags/release/3.11.9.tar.gz> (SHA-256 `18cff8ea50407d0c48aa4826d118ac6bd9a5a932bf21aff8874ecf769b395bbe`)
+- or commit `268396ca6762d0fbc29f3a5fa619765c3a664fa1` of <https://github.com/OpenVPN/openvpn3>
+
+[stack.pins](stack.pins) has the addresses and SHA-256 values of the other components.
+
+## Name
 
 "OpenVPN" is a trademark of OpenVPN Inc. Zeo is not affiliated with OpenVPN Inc. and uses the name only for the protocol and the file type.
+
+## Only for tests
 
 The runner's tests use a server built from OpenVPN 2.5 (GPL-2.0) and LZO (GPL-2.0-or-later). `Packages/OpenVPNRunner/TestServer/build.sh` downloads and builds it on the machine that runs the tests. It is never shipped, and none of its code is in this repository.

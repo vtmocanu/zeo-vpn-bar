@@ -237,14 +237,14 @@ extension AppModel {
     // MARK: Replacement
 
     /// The saved slots a replacement would prompt for, after a rejection. When
-    /// a key did not open, no server has judged the password.
+    /// a key or the client certificate did not open, no server has judged the password.
     func replaceableSlots(_ profileID: ProfileID) -> Set<CredentialSlotID> {
         let kinds: [CredentialSlotKind]
         switch runtimeStates[profileID] {
         // An OpenVPN server judges the sign-in only after the key was opened.
         case .failed(.authenticationRejected)?:
             kinds = profiles.first { $0.id == profileID }?.backend == .openVPN ? [.password] : CredentialSlotKind.allCases
-        case .failed(.keyPassphrase)?: kinds = [.passphrase]
+        case .failed(.keyPassphrase)?, .failed(.certificatePassphrase)?: kinds = [.passphrase]
         default: return []
         }
         let saved = (credentialSlots[profileID] ?? []).filter {

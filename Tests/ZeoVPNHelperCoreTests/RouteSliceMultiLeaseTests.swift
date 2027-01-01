@@ -11,7 +11,6 @@ import VPNCore
 // the kernel does. The physical default is 192.0.2.1 on interface 4.
 // Documentation addresses only.
 
-#if ZEOVPN_ROUTE_SLICE
 private func address(_ text: String) -> IPAddressLiteral { IPAddressLiteral(rawValue: text)! }
 private func prefix(_ text: String) -> IPPrefix { IPPrefix(rawValue: text)! }
 private typealias Route = LeaseJournalSnapshot.ProtectionRoute
@@ -1260,6 +1259,485 @@ struct LocalNetworkArrivalTests {
     }
 }
 
+@Suite("Route slice M5: the protections follow the Mac to another router", .timeLimit(.minutes(1)))
+struct RouterChangeTests {
+    private let covering = "198.51.100.0/24"
+    private let other = RouteRequest(prefix: prefix("0.0.0.0/0"), gateway: .address(address("192.0.2.254")), interfaceIndex: 5, scoped: false)
+    private var moved: RouteRequest { hostProtection(resolver, via: "192.0.2.254", index: 5) }
+
+    private func rig(_ resolvers: [String] = [resolver]) throws -> MultiLeaseRig {
+        let rig = try MultiLeaseRig(resolvers: resolvers, repointsEnabled: true, routeCheckInterval: .milliseconds(40))
+        // Lookups answer as the kernel does.
+        rig.routes.longestPrefixWith = { [] }
+        return rig
+    }
+
+    /// The main network is another one, in one step as the kernel shows it.
+    private func changeRouter(_ rig: MultiLeaseRig) {
+        rig.routes.replace(RouteTableDouble.row(for: defaultRoute), with: RouteTableDouble.row(for: other))
+    }
+
+    private func set(_ rig: MultiLeaseRig, resolvers: [String]) {
+        let snapshot = rig.fixture.harness.snapshot
+        snapshot.lock.withLock { snapshot.resolvers = resolvers.map(address) }
+    }
+
+    /// Lookups of `host` select a way outside every tunnel, whatever stands.
+    private func outside(_ rig: MultiLeaseRig, _ host: String) {
+        rig.routes.selections[.init(prefix: prefix(host + "/32"), scope: nil)] = RouteTableDouble.row(for: other)
+    }
+
+    private func has(_ rig: MultiLeaseRig, _ request: RouteRequest) -> Bool { rig.routes.rows.contains(RouteTableDouble.row(for: request)) }
+
+    private func writes(_ rig: MultiLeaseRig, after mark: Int) -> [RouteTableDouble.Operation] {
+        rig.routes.operations.dropFirst(mark).filter {
+            switch $0 { case .add, .change, .delete: true; case .get, .routes: false }
+        }
+    }
+
+    /// Waits until `count` more dumps ran, so looks certainly happened.
+    private func looks(_ rig: MultiLeaseRig, _ count: Int = 16) async -> Bool {
+        let before = rig.routes.operations.filter { $0 == .routes }.count
+        return await eventually { rig.routes.operations.filter { $0 == .routes }.count >= before + count }
+    }
+
+    /// Everybody leaves; only the default given stands.
+    private func end(_ rig: MultiLeaseRig, _ members: [Member], default route: RouteRequest) async {
+        for member in members { await rig.disconnect(member) }
+        #expect(await eventually { rig.routes.rows == [RouteTableDouble.row(for: route)] })
+        #expect(await eventually { members.allSatisfy { (try? rig.fixture.journalEngine($0.lease)) == .some(nil) } })
+        #expect(rig.health == .active)
+    }
+
+    @Test("two VPNs share a protection: one change in place, never an empty key, and both stay up")
+    func newRouter() async throws {
+        let rig = try self.rig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: [covering])
+        try await rig.connect(b, v4: ["198.51.100.0/25"])
+        let mark = rig.routes.operations.count
+        changeRouter(rig)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(moved)] })
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark) == [.change(moved)] && has(rig, moved))
+        #expect(rig.network.snapshot.view.protections == [.init(holder: a.lease.leaseID, record: record(moved),
+                                                                 references: [a.lease.leaseID, b.lease.leaseID])])
+        #expect(rig.status(a)?.engineState == .up && rig.status(b)?.engineState == .up)
+        await end(rig, [a, b], default: other)
+    }
+
+    @Test("both networks up at once: the other one alone changes nothing, only the Mac's choice does")
+    func bothNetworks() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        var scoped = RouteTableDouble.row(for: other)
+        scoped = KernelRoute(prefix: scoped.prefix, gateway: scoped.gateway, interfaceIndex: 5, flags: scoped.flags | UInt32(RTF_IFSCOPE))
+        let mark = rig.routes.operations.count
+        rig.routes.place(scoped)
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark).isEmpty && has(rig, hostProtection(resolver)))
+        rig.routes.drop(scoped)
+        changeRouter(rig)
+        #expect(await eventually { has(rig, moved) })
+        #expect(writes(rig, after: mark) == [.change(moved)] && rig.status(a)?.engineState == .up)
+        await end(rig, [a], default: other)
+    }
+
+    /// Nothing of the VPN gets out meanwhile either.
+    @Test("the old network goes first and takes the route along: nothing is written until there is a way, then it is added once")
+    func oldNetworkGone() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        // A virtual machine's network has a way of its own for good, scoped to it.
+        rig.routes.place(KernelRoute(prefix: prefix("0.0.0.0/0"), gateway: .link(index: 7), interfaceIndex: 7, flags: UInt32(RTF_UP | RTF_IFSCOPE)))
+        let mark = rig.routes.operations.count
+        rig.routes.purge(interfaceIndex: 4)
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark).isEmpty && rig.status(a)?.engineState == .up)
+        #expect(try rig.journaled(a) == [record(hostProtection(resolver))])
+        rig.routes.place(RouteTableDouble.row(for: other))
+        #expect(await eventually { (try? rig.journaled(a)) == [record(moved)] })
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark) == [.add(moved)] && has(rig, moved) && rig.status(a)?.engineState == .up)
+        rig.routes.purge(interfaceIndex: 7)
+        await end(rig, [a], default: other)
+    }
+
+    @Test("a VPN's own server is followed too, also while its transport reconnects")
+    func whileReconnecting() async throws {
+        let rig = try self.rig([]), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: ["203.0.113.0/25"])
+        let old = hostProtection("203.0.113.1"), new = hostProtection("203.0.113.1", via: "192.0.2.254", index: 5)
+        #expect(try rig.journaled(a) == [record(old)])
+        try #require(rig.runners[a.lease.leaseID]).push(.reconnecting)
+        #expect(await eventually { rig.status(a)?.engineState == .reconnecting })
+        changeRouter(rig)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(new)] })
+        #expect(has(rig, new) && rig.status(a)?.engineState == .reconnecting && rig.deletes.isEmpty)
+        await end(rig, [a], default: other)
+    }
+
+    @Test("the address is inside the new local network: a standing route is kept; one that went comes back on that network", arguments: [false, true])
+    func insideLocalNetwork(gone: Bool) async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        let mark = rig.routes.operations.count
+        if gone { rig.routes.purge(interfaceIndex: 4) }
+        let lan = KernelRoute(prefix: prefix("198.51.100.48/28"), gateway: .link(index: 5), interfaceIndex: 5, flags: UInt32(RTF_UP))
+        rig.routes.place(lan)
+        let onLink = RouteRequest(prefix: prefix(resolver + "/32"), gateway: .link(index: 5), interfaceIndex: 5, scoped: false)
+        if gone { #expect(await eventually { has(rig, onLink) }) }
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark) == (gone ? [.add(onLink)] : []) && has(rig, gone ? onLink : hostProtection(resolver)))
+        #expect(rig.status(a)?.engineState == .up)
+        rig.routes.drop(lan)
+        await rig.disconnect(a)
+        #expect(await eventually { !rig.routes.rows.contains { $0.prefix == prefix(resolver + "/32") } })
+    }
+
+    @Test("another program's route at the key is left alone, and the VPN stays up")
+    func foreignRoute() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        let foreign = KernelRoute(prefix: prefix(resolver + "/32"), gateway: .address(address("192.0.2.9"), scope: 0), interfaceIndex: 4,
+                                  flags: UInt32(RTF_UP | RTF_HOST | RTF_GATEWAY | RTF_STATIC))
+        let mark = rig.routes.operations.count
+        rig.routes.replace(RouteTableDouble.row(for: hostProtection(resolver)), with: foreign)
+        changeRouter(rig)
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark).isEmpty && rig.routes.rows.contains(foreign) && rig.status(a)?.engineState == .up)
+        rig.routes.drop(foreign)
+        #expect(await eventually { has(rig, moved) })
+        await end(rig, [a], default: other)
+    }
+
+    @Test("a write the kernel refuses leaves the journal as it was, and the next look makes it", arguments: [false, true])
+    func refusedWrite(gone: Bool) async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        // The kernel keeps answering with a way outside the tunnel, so the VPN stays.
+        if gone { outside(rig, resolver) }
+        try await rig.connect(a, v4: [covering])
+        let old = record(hostProtection(resolver))
+        let write: RouteTableDouble.Operation = gone ? .add(moved) : .change(moved)
+        rig.routes.fail(write, with: .timedOut)
+        if gone {
+            rig.routes.purge(interfaceIndex: 4)
+            rig.routes.place(RouteTableDouble.row(for: other))
+        } else { changeRouter(rig) }
+        #expect(await eventually { rig.routes.operations.filter { $0 == write }.count >= 3 })
+        #expect(await eventually { (try? rig.journaled(a)) == [old] })
+        #expect(rig.network.snapshot.view.protections.map(\.record) == [old])
+        #expect(rig.status(a)?.engineState == .up && rig.health == .active)
+        rig.routes.fail(write, with: nil)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(moved)] })
+        #expect(has(rig, moved))
+        await end(rig, [a], default: other)
+    }
+
+    @Test("the old route goes while its change is under way: nothing of ours was written, so the next look adds it and the VPN stays",
+          arguments: [false, true])
+    func goesDuringChange(journaled: Bool) async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        let table = rig.routes, old = RouteTableDouble.row(for: hostProtection(resolver)), mark = table.operations.count
+        if journaled {
+            // Right after the journal write, before the change is sent.
+            nonisolated(unsafe) let fixture = rig.fixture
+            table.onRoutes = { [weak table] in
+                guard (try? fixture.journalEngine(a.lease))?.network?.protectionRoutes.contains(where: { $0.phase == .changing }) == true else { return }
+                table?.drop(old)
+            }
+        } else {
+            table.onChange = { [weak table] _ in table?.drop(old) }
+        }
+        changeRouter(rig)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(moved)] })
+        table.onRoutes = nil
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark) == (journaled ? [.add(moved)] : [.change(moved), .add(moved)]))
+        #expect(has(rig, moved) && rig.status(a)?.engineState == .up)
+        await end(rig, [a], default: other)
+    }
+
+    @Test("a local network takes the VPN's only range: its server needs no protection meanwhile, and has it again before the range comes back")
+    func rangeWithheld() async throws {
+        let rig = try self.rig([]), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: ["203.0.113.0/25"])
+        let snapshot = rig.fixture.harness.snapshot, tunnel = try rig.link("203.0.113.0/25", a)
+        let own = hostProtection("203.0.113.1"), new = hostProtection("203.0.113.1", via: "192.0.2.254", index: 5)
+        snapshot.lock.withLock { snapshot.lans = [prefix("203.0.113.0/24")] }
+        // A resolver somewhere else: the Mac's list is not empty.
+        set(rig, resolvers: ["192.0.2.53"])
+        #expect(await eventually { !has(rig, tunnel) && !has(rig, own) })
+        #expect(await eventually { (try? rig.journaled(a)) == [] })
+        changeRouter(rig)
+        #expect(await looks(rig))
+        let mark = rig.routes.operations.count
+        snapshot.lock.withLock { snapshot.lans = [] }
+        #expect(await eventually { has(rig, tunnel) })
+        #expect(writes(rig, after: mark) == [.add(new), .add(tunnel)])
+        #expect(rig.status(a)?.engineState == .up)
+        await end(rig, [a], default: other)
+    }
+
+    @Test("the address stays in a tunnel although the Mac has a way: the VPNs that cover it end, and only those", arguments: [false, true])
+    func staysInTunnel(ambiguous: Bool) async throws {
+        let rig = try self.rig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: [covering])
+        try await rig.connect(b, v4: ["203.0.113.128/25"])
+        rig.routes.fail(.add(moved), with: .timedOut)
+        rig.routes.purge(interfaceIndex: 4)
+        rig.routes.place(RouteTableDouble.row(for: other))
+        if ambiguous {
+            rig.routes.place(RouteTableDouble.row(for: RouteRequest(
+                prefix: prefix("0.0.0.0/0"), gateway: .address(address("192.0.2.253")), interfaceIndex: 6, scoped: false)))
+        }
+        #expect(await eventually { rig.status(a)?.engineState == .exited })
+        #expect(rig.status(a)?.network?.failure == .routesUnverified)
+        #expect(await eventually { (try? rig.fixture.journalEngine(a.lease)) == .some(nil) })
+        #expect(await looks(rig))
+        #expect(rig.status(b)?.engineState == .up && rig.health == .active)
+        #expect(!rig.routes.rows.contains { $0.prefix == prefix(resolver + "/32") || $0.prefix == prefix(covering) })
+    }
+
+    @Test("the kernel gives no answer for a covered address, again and again: not taken for safe, the VPN ends")
+    func noAnswer() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        rig.routes.longestPrefixWith = nil
+        try await rig.connect(a, v4: [covering])
+        #expect(await eventually { rig.status(a)?.engineState == .exited })
+        #expect(rig.status(a)?.network?.failure == .routesUnverified)
+        #expect(await eventually { rig.routes.rows == [RouteTableDouble.row(for: defaultRoute)] })
+    }
+
+    @Test("an IPv6 protection is not re-pointed by the look: the standing route stays, nothing is written, the VPN stays up")
+    func ipv6Stays() async throws {
+        let resolver = "2001:db8:5::53"
+        let rig = try self.rig([resolver]), a = try rig.member(1, profileA)
+        func way(_ router: String, _ index: UInt32) -> KernelRoute {
+            RouteTableDouble.row(for: RouteRequest(prefix: prefix("::/0"), gateway: .address(address(router)), interfaceIndex: index, scoped: false))
+        }
+        rig.routes.place(way("2001:db8:fffe::1", 4))
+        try await rig.connect(a, v4: [], v6: ["2001:db8:5::/64"])
+        let held = try rig.journaled(a)
+        #expect(held.map(\.destination) == [resolver + "/128"])
+        let standing = RouteRequest(prefix: prefix(resolver + "/128"), gateway: .address(address("2001:db8:fffe::1")), interfaceIndex: 4, scoped: false)
+        #expect(has(rig, standing))
+        let mark = rig.routes.operations.count
+        rig.routes.drop(way("2001:db8:fffe::1", 4))
+        rig.routes.place(way("2001:db8:fffe::2", 5))
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark).isEmpty && has(rig, standing))
+        #expect(try rig.journaled(a) == held && rig.status(a)?.engineState == .up)
+    }
+
+    /// The other tests set their own interval or none that comes.
+    @Test("the helper looks every 5 seconds")
+    func interval() {
+        let harness = EngineHarness()
+        let environment = EngineEnvironment(
+            staging: harness.staging, interfaces: harness.interfaces, addresses: harness.addresses, directory: harness.directory,
+            processes: harness.processes, channels: harness.channels, scheduler: TestScheduler())
+        #expect(environment.routeCheckInterval == .seconds(5))
+    }
+
+    @Test("the Mac asks a VPN's own DNS server: the helper's host route into the tunnel is meant, another one in its place is not")
+    func ownDNSServer() async throws {
+        let rig = try self.rig([]), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        let own = try rig.link(resolver + "/32", a), row = RouteTableDouble.row(for: own)
+        // As a start of names leaves it.
+        rig.routes.place(row)
+        _ = rig.network.withSection { table in table.view.tunnelRoutes.append(.init(owner: a.lease.leaseID, route: own, dnsServer: true)) }
+        set(rig, resolvers: [resolver])
+        #expect(await looks(rig))
+        #expect(rig.status(a)?.engineState == .up && rig.routes.rows.contains(row))
+        // The same address and interface, another next hop.
+        rig.routes.replace(row, with: KernelRoute(prefix: row.prefix, gateway: .address(address("192.0.2.9"), scope: 0),
+                                                  interfaceIndex: row.interfaceIndex, flags: row.flags | UInt32(RTF_GATEWAY)))
+        #expect(await eventually { rig.status(a)?.engineState == .exited })
+        #expect(rig.status(a)?.network?.failure == .routesUnverified)
+    }
+
+    @Test("another program's equal route comes just before ours: it is never taken as ours, and never deleted")
+    func equalForeignRoute() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA), theirs = RouteTableDouble.row(for: moved)
+        try await rig.connect(a, v4: [covering])
+        let table = rig.routes, target = moved
+        table.onAdd = { [weak table] request in if request == target, let table, !table.rows.contains(theirs) { table.place(theirs) } }
+        rig.routes.purge(interfaceIndex: 4)
+        rig.routes.place(RouteTableDouble.row(for: other))
+        #expect(await eventually { rig.adds.contains(target) })
+        #expect(await looks(rig))
+        #expect(rig.status(a)?.engineState == .up && !rig.network.snapshot.view.protections.contains { $0.record == record(target) })
+        await rig.disconnect(a)
+        #expect(await looksEnded(rig, a))
+        #expect(!rig.deletes.contains(target) && rig.routes.rows.contains(theirs))
+    }
+
+    /// The engine's teardown ran: its split route is gone.
+    private func looksEnded(_ rig: MultiLeaseRig, _ member: Member) async -> Bool {
+        await eventually { rig.status(member)?.engineState == .exited && !rig.routes.rows.contains { $0.prefix == prefix(covering) } }
+    }
+
+    @Test("an add that fails although the route is there proves no owner: it is not taken as ours and not deleted, and the VPN ends")
+    func addWithoutOwner() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        rig.routes.writtenThenTimedOut = [moved]
+        rig.routes.purge(interfaceIndex: 4)
+        rig.routes.place(RouteTableDouble.row(for: other))
+        #expect(await eventually { rig.status(a)?.engineState == .exited })
+        #expect(rig.status(a)?.network?.failure == .routesUnverified)
+        #expect(!rig.network.snapshot.view.protections.contains { $0.record == record(moved) })
+        // Teardown keeps it, with the record that says it is not known.
+        #expect(await looksEnded(rig, a))
+        #expect(!rig.deletes.contains(moved) && has(rig, moved))
+        #expect(try rig.journaled(a) == [record(moved).settled(.intent)])
+    }
+
+    @Test("the new DNS server's route is refused: the old one's stays until the new one stands")
+    func refusedReplacement() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        // The kernel answers with a way outside the tunnel, so the VPN stays.
+        outside(rig, "198.51.100.54")
+        try await rig.connect(a, v4: [covering])
+        let new = hostProtection("198.51.100.54"), mark = rig.routes.operations.count
+        rig.routes.fail(.add(new), with: .timedOut)
+        set(rig, resolvers: ["198.51.100.54"])
+        #expect(await eventually { rig.routes.operations.filter { $0 == .add(new) }.count >= 3 })
+        #expect(!writes(rig, after: mark).contains(.delete(hostProtection(resolver))) && has(rig, hostProtection(resolver)))
+        rig.routes.fail(.add(new), with: nil)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(new)] })
+        #expect(!has(rig, hostProtection(resolver)) && rig.status(a)?.engineState == .up)
+        await end(rig, [a], default: defaultRoute)
+    }
+
+    @Test("a change whose result is not known ends the VPNs that need the route, and only those")
+    func unknownResult() async throws {
+        let rig = try self.rig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB), c = try rig.member(3, profileC)
+        try await rig.connect(a, v4: [covering])
+        try await rig.connect(b, v4: ["198.51.100.0/25"])
+        try await rig.connect(c, v4: ["203.0.113.128/25"])
+        let foreign = KernelRoute(prefix: prefix(resolver + "/32"), gateway: .address(address("192.0.2.9"), scope: 0), interfaceIndex: 4,
+                                  flags: UInt32(RTF_UP | RTF_HOST | RTF_GATEWAY | RTF_STATIC))
+        // Somebody else's route takes the place before the change is read back.
+        let table = rig.routes, new = RouteTableDouble.row(for: moved)
+        table.onRoutes = { [weak table] in table?.replace(new, with: foreign) }
+        changeRouter(rig)
+        for member in [a, b] {
+            #expect(await eventually { rig.status(member)?.engineState == .exited })
+            #expect(rig.status(member)?.network?.failure == .routesUnverified)
+        }
+        #expect(rig.status(c)?.engineState == .up && rig.routes.rows.contains(foreign))
+    }
+
+    @Test("the Mac asks other DNS servers: the new one is protected before the old one is let go; an empty list lets nothing go")
+    func otherResolvers() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        let mark = rig.routes.operations.count
+        set(rig, resolvers: [])
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark).isEmpty && has(rig, hostProtection(resolver)))
+        let new = hostProtection("198.51.100.54")
+        set(rig, resolvers: ["198.51.100.54"])
+        #expect(await eventually { (try? rig.journaled(a)) == [record(new)] })
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark) == [.add(new), .delete(hostProtection(resolver))])
+        #expect(rig.network.snapshot.view.protections.map(\.record) == [record(new)] && rig.status(a)?.engineState == .up)
+        await end(rig, [a], default: defaultRoute)
+    }
+
+    @Test("an old protection whose delete gets no answer: one try, no start meanwhile, the others follow the router; a row like it is not touched")
+    func unansweredRemoval() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        let old = hostProtection(resolver), new = hostProtection("198.51.100.54")
+        rig.routes.fail(.delete(old), with: .timedOut)
+        set(rig, resolvers: ["198.51.100.54"])
+        #expect(await eventually { rig.health == .quiescing })
+        rig.routes.fail(.delete(old), with: nil)
+        #expect(try rig.journaled(a) == [record(old).settled(.removing), record(new)])
+        let b = try rig.member(2, profileB)
+        #expect(failureCode(rig.fixture.supervisor.start(try startRequest(b.lease, profile: b.profile, attempt: b.attempt, gateway: b.gateway),
+                                                          connection: rig.fixture.connection, routeSlice: true)) == .quiescing)
+        changeRouter(rig)
+        let followed = record(hostProtection("198.51.100.54", via: "192.0.2.254", index: 5))
+        #expect(await eventually { (try? rig.journaled(a)) == [record(old).settled(.removing), followed] })
+        #expect(await looks(rig))
+        #expect(rig.deletes.filter { $0 == old }.count == 1 && has(rig, old) && rig.status(a)?.engineState == .up)
+        // Its key is empty: the record goes without another delete.
+        rig.routes.drop(RouteTableDouble.row(for: old))
+        #expect(await eventually { (try? rig.journaled(a)) == [followed] })
+        #expect(rig.deletes.filter { $0 == old }.count == 1)
+        await end(rig, [a], default: other)
+    }
+
+    @Test("a removal whose last journal writes fail: a later look prunes the record without another delete, and the others follow the router")
+    func unwrittenRemoval() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        let old = hostProtection(resolver), new = hostProtection("198.51.100.54")
+        // Written: `intent` and `applied` of the new one, `removing` of the
+        // old one. Not written: that it is gone, twice.
+        rig.fixture.sandbox.fileSystem.inject(.rename, skip: 3, times: 2)
+        set(rig, resolvers: ["198.51.100.54"])
+        #expect(await eventually { rig.health == .quiescing && (try? rig.journaled(a)) == [record(new)] })
+        #expect(rig.deletes.filter { $0 == old }.count == 1 && !has(rig, old))
+        changeRouter(rig)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(hostProtection("198.51.100.54", via: "192.0.2.254", index: 5))] })
+        #expect(rig.status(a)?.engineState == .up)
+        await end(rig, [a], default: other)
+    }
+
+    @Test("an old protection that goes by itself during its removal is settled at once: the others follow the router and a new VPN starts")
+    func removalOvertaken() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: [covering])
+        let table = rig.routes, old = hostProtection(resolver), new = hostProtection("198.51.100.54")
+        // After the new one: its check, the look before `removing`, and the one after.
+        table.onRoutes = { [weak table] in
+            guard let table else { return }
+            let log = table.operations
+            guard let added = log.lastIndex(of: .add(new)), log[added...].filter({ $0 == .routes }).count == 3 else { return }
+            table.drop(RouteTableDouble.row(for: old))
+        }
+        set(rig, resolvers: ["198.51.100.54"])
+        #expect(await eventually { (try? rig.journaled(a)) == [record(new)] })
+        #expect(await looks(rig))
+        #expect(!rig.deletes.contains(old) && rig.health == .active)
+        changeRouter(rig)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(hostProtection("198.51.100.54", via: "192.0.2.254", index: 5))] })
+        try await rig.connect(b, v4: ["203.0.113.128/25"])
+        #expect(rig.status(a)?.engineState == .up && rig.status(b)?.engineState == .up)
+        await end(rig, [b, a], default: other)
+    }
+
+    @Test("a VPN leaves and the delete of a protection that another one holds gets no answer: that one still follows the router")
+    func unansweredRemovalAtRelease() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA), b = try rig.member(2, profileB, gateway: "203.0.113.200")
+        try await rig.connect(a, v4: [covering])
+        try await rig.connect(b, v4: ["203.0.113.0/26"])
+        let kept = hostProtection("203.0.113.1"), left = record(kept).settled(.removing)
+        #expect(try rig.journaled(a) == [record(hostProtection(resolver)), record(kept)])
+        rig.routes.fail(.delete(kept), with: .timedOut)
+        await rig.disconnect(b)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(hostProtection(resolver)), left] })
+        rig.routes.fail(.delete(kept), with: nil)
+        changeRouter(rig)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(moved), left] })
+        #expect(rig.status(a)?.engineState == .up && rig.health == .quiescing)
+        rig.routes.drop(RouteTableDouble.row(for: kept))
+        #expect(await eventually { (try? rig.journaled(a)) == [record(moved)] })
+        await rig.disconnect(a)
+        #expect(await eventually { (try? rig.fixture.journalEngine(a.lease)) == .some(nil) })
+        #expect(rig.routes.rows == [RouteTableDouble.row(for: other)] && rig.deletes.filter { $0 == kept }.count == 1)
+    }
+}
+
 @Suite("Route slice: a connected attempt's split routes are read back", .timeLimit(.minutes(1)))
 struct RouteStandingTests {
     private let interval = Duration.milliseconds(40)
@@ -1581,4 +2059,122 @@ struct LeftOutRouteEngineTests {
         #expect(rig.status(a)?.network?.failure == .leftOutRouted)
     }
 }
-#endif
+
+extension MultiLeaseRig {
+    /// As `connect`, for an OpenVPN profile: the server's name is the same for
+    /// every member, its address is the member's.
+    @discardableResult
+    fileprivate func connectOpenVPN(_ member: Member, _ transport: OpenVPN.Transport, v4: [String]) async throws -> FakeRunner {
+        let index = fixture.harness.processes.launches.count
+        let digest = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32)))
+        let request = try EngineStartOpenVPNRequest(
+            profileID: member.profile, leaseID: member.lease.leaseID, capability: LeaseCapability(copying: member.lease.capabilityBytes),
+            attemptID: member.attempt, server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: transport,
+            gatewayAddress: member.gateway, trustDigest: digest, excludedRoutes: [])
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        defer { close(ends[0]) }
+        let channel = try #require(RunnerChannelEnd(taking: FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)))
+        guard case .success = fixture.supervisor.startOpenVPN(
+            request, channel: channel, connection: fixture.connection, before: .now + .seconds(60)) else { throw LeaseTestError.unexpectedBody }
+        let runner = try #require(await fixture.launchedRunner(index))
+        runners[member.lease.leaseID] = runner
+        #expect(await eventually { runner.receivedOpenVPNStart != nil })
+        let start = try #require(runner.receivedOpenVPNStart)
+        #expect(start.transport == transport && start.gatewayAddress == member.gateway && start.attemptID == member.attempt)
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata(member, v4: v4)))
+        #expect(await eventually { [.up, .exited].contains(status(member)?.engineState) })
+        return runner
+    }
+}
+
+/// OpenVPN connects to one address for a whole attempt, and its own reconnect
+/// goes to the same one.
+extension RouterChangeTests {
+    @Test("OpenVPN: the routes to its server and to a covered resolver follow the Mac, in place", arguments: [OpenVPN.Transport.udp, .tcp])
+    func openVPNNewRouter(transport: OpenVPN.Transport) async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        let server = hostProtection("203.0.113.1", via: "192.0.2.254", index: 5)
+        try await rig.connectOpenVPN(a, transport, v4: [covering, "203.0.113.0/25"])
+        #expect(has(rig, hostProtection("203.0.113.1")) && has(rig, hostProtection(resolver)))
+        let mark = rig.routes.operations.count
+        changeRouter(rig)
+        #expect(await eventually {
+            let held = (try? rig.journaled(a)) ?? []
+            return held.count == 2 && held.contains(record(server)) && held.contains(record(moved))
+        })
+        #expect(await looks(rig))
+        let written = writes(rig, after: mark)
+        #expect(written.count == 2 && Set(written) == [.change(server), .change(moved)])
+        #expect(has(rig, server) && has(rig, moved) && rig.status(a)?.engineState == .up)
+        await end(rig, [a], default: other)
+    }
+
+    @Test("OpenVPN reconnects by itself meanwhile: its server has its route on the new network, and the same connection comes up again",
+          arguments: [OpenVPN.Transport.udp, .tcp], [false, true])
+    func openVPNWhileReconnecting(transport: OpenVPN.Transport, oldNetworkFirst: Bool) async throws {
+        let rig = try self.rig([]), a = try rig.member(1, profileA), ranges = ["203.0.113.0/25"]
+        let runner = try await rig.connectOpenVPN(a, transport, v4: ranges)
+        let old = hostProtection("203.0.113.1"), new = hostProtection("203.0.113.1", via: "192.0.2.254", index: 5)
+        let tunnel = try rig.link("203.0.113.0/25", a)
+        #expect(try rig.journaled(a) == [record(old)])
+        runner.push(.reconnecting)
+        #expect(await eventually { rig.status(a)?.engineState == .reconnecting })
+        let mark = rig.routes.operations.count
+        if oldNetworkFirst {
+            rig.routes.purge(interfaceIndex: 4)
+            #expect(await looks(rig))
+            #expect(writes(rig, after: mark).isEmpty && rig.status(a)?.engineState == .reconnecting)
+            rig.routes.place(RouteTableDouble.row(for: other))
+        } else { changeRouter(rig) }
+        #expect(await eventually { (try? rig.journaled(a)) == [record(new)] })
+        #expect(has(rig, new) && has(rig, tunnel) && rig.status(a)?.engineState == .reconnecting)
+        runner.push(.metadata(try rig.metadata(a, v4: ranges)))
+        #expect(await eventually { rig.status(a)?.engineState == .up })
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark) == [oldNetworkFirst ? .add(new) : .change(new)])
+        #expect(rig.status(a)?.engineState == .up && has(rig, tunnel))
+        await end(rig, [a], default: other)
+    }
+
+    @Test("two OpenVPN connections to two addresses of one server: each address keeps a route of its own",
+          arguments: [OpenVPN.Transport.udp, .tcp])
+    func openVPNTwoAddresses(transport: OpenVPN.Transport) async throws {
+        let rig = try self.rig([]), a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connectOpenVPN(a, transport, v4: ["203.0.113.0/25"])
+        try await rig.connectOpenVPN(b, transport, v4: ["198.51.100.0/25"])
+        let first = hostProtection("203.0.113.1", via: "192.0.2.254", index: 5), second = hostProtection("203.0.113.2", via: "192.0.2.254", index: 5)
+        // The first one's range has both addresses.
+        #expect(has(rig, hostProtection("203.0.113.1")) && has(rig, hostProtection("203.0.113.2")))
+        let mark = rig.routes.operations.count
+        changeRouter(rig)
+        #expect(await eventually { has(rig, first) && has(rig, second) })
+        #expect(await looks(rig))
+        let written = writes(rig, after: mark)
+        #expect(written.count == 2 && Set(written) == [.change(first), .change(second)])
+        #expect(rig.status(a)?.engineState == .up && rig.status(b)?.engineState == .up)
+        await end(rig, [a, b], default: other)
+    }
+
+    @Test("the next attempt takes another address of the server, on the new network: only that one has a route",
+          arguments: [OpenVPN.Transport.udp, .tcp])
+    func openVPNNextAddress(transport: OpenVPN.Transport) async throws {
+        let rig = try self.rig([]), a = try rig.member(1, profileA)
+        let runner = try await rig.connectOpenVPN(a, transport, v4: ["203.0.113.0/25"])
+        runner.push(.reconnecting)
+        #expect(await eventually { rig.status(a)?.engineState == .reconnecting })
+        changeRouter(rig)
+        #expect(await eventually { has(rig, hostProtection("203.0.113.1", via: "192.0.2.254", index: 5)) })
+        await rig.disconnect(a)
+        #expect(await eventually { rig.routes.rows == [RouteTableDouble.row(for: other)] })
+        #expect(await eventually { (try? rig.fixture.journalEngine(a.lease)) == .some(nil) })
+
+        let next = Member(n: 3, lease: a.lease, profile: a.profile, attempt: attempt(3), gateway: address("203.0.113.3"), host: a.host)
+        try await rig.connectOpenVPN(next, transport, v4: ["203.0.113.0/25"])
+        #expect(rig.status(next)?.engineState == .up)
+        #expect(try rig.journaled(next) == [record(hostProtection("203.0.113.3", via: "192.0.2.254", index: 5))])
+        #expect(!rig.routes.rows.contains { $0.prefix == prefix("203.0.113.1/32") })
+        await end(rig, [next], default: other)
+    }
+}

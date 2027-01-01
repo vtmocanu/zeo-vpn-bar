@@ -43,7 +43,7 @@ struct LiveSlotReport: Codable {
             serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
             cookie: SecretBytes(copying: Array("sentinel-cookie-7f3a".utf8)), clientIdentity: nil)
         let frame = try WireEnvelopeCodec.encodeEngineStartRequest(
-            requestID: RequestID(rawValue: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")!, protocolVersion: 2, request: start)
+            requestID: RequestID(rawValue: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")!, protocolVersion: PrivilegedIPCWireContract.routeSliceProtocolVersion, request: start)
         let measurements = LiveMeasurements()
         frame.withUnsafeBytes { measurements.observeRequest(Data($0)) }
         let measured = measurements.report(slot: "A", id: profile, connected: true, failure: nil)

@@ -69,14 +69,10 @@ extension AppModel {
     nonisolated static let noRoute = "With its present settings this VPN gets no route at its next connection, so nothing would go through it. Add one under Routes and DNS in its settings."
 
     /// From the saved profile, so it speaks of the next connection: a running
-    /// one keeps what it was connected with. Nil in a build that applies no routes
-    /// or does not have the profile's engine.
+    /// one keeps what it was connected with. Nil in a build that does
+    /// not have the profile's engine.
     func noRouteWarning(for profile: VPNProfile) -> String? {
-        #if ZEOVPN_ROUTE_SLICE
         (profile.backend == .openConnect || importsOpenVPN) && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? Self.noRoute : nil
-        #else
-        nil
-        #endif
     }
 
     /// The profiles the popup leaves out now: switched off there, and idle. A

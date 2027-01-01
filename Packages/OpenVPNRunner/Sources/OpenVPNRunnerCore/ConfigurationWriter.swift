@@ -41,7 +41,7 @@ enum ConfigurationWriter {
 
     static func publicLines(_ start: borrowing OpenVPNStart) throws -> [String] {
         guard start.address.family == .ipv4, start.port != 0 else { throw OpenVPNConfigurationError.serverAddress }
-        guard start.allowsCBC || !start.cipher.isCBC else { throw OpenVPNConfigurationError.cipherNotAllowed }
+        guard start.allowsCBC || start.cipher?.isCBC != true else { throw OpenVPNConfigurationError.cipherNotAllowed }
         // The library sends a code only once if it had a password to forget.
         // For the answer to a question, the C part gives it one.
         let sizes = (
@@ -52,10 +52,13 @@ enum ConfigurationWriter {
         var lines = [
             "client", "dev tun", "nobind",
             "remote \(start.address.rawValue) \(start.port) \(start.transport.rawValue)",
-            "cipher \(start.cipher.rawValue)",
             "auth \(start.digest.rawValue)",
             "tls-version-min \(start.requiresTLS13 ? "1.3" : "1.2")",
         ]
+        // Without this line the library expects BF-CBC from a server that names
+        // no cipher. That is refused before the tunnel is up. With a guess the
+        // connection would look fine, and no packet would get through.
+        if let cipher = start.cipher { lines.append("cipher \(cipher.rawValue)") }
         lines += try trustLines(start.trust)
         if start.username != nil { lines.append("auth-user-pass") }
         // The library keeps a code until the server gives a token, and would

@@ -3,9 +3,7 @@ import Foundation
 import PrivilegedIPC
 import PrivilegedIPCCodec
 import VPNCore
-#if ZEOVPN_ROUTE_SLICE
 import FixtureDNSRecord
-#endif
 
 /// The helper's lease and lifecycle coordinator.
 ///
@@ -90,14 +88,10 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
     /// Engines whose teardown or protection cleanup is unproven, by lease
     /// and attempt. Memory only; the journal records stay authoritative.
     private var cleanupPending: Set<String> = []
-    /// Route-slice builds refuse new engines and reactivation while any
-    /// engine's cleanup is pending ("trusted cleanup pending").
+    /// New engines and reactivation are refused while any engine's
+    /// cleanup is pending ("trusted cleanup pending").
     private var trustedCleanupPending: Bool {
-        #if ZEOVPN_ROUTE_SLICE
         !cleanupPending.isEmpty
-        #else
-        false
-        #endif
     }
     private static func pendingKey(_ leaseID: LeaseID, _ attemptID: AttemptID) -> String { leaseID.rawValue + "|" + attemptID.rawValue }
     /// Created before the journal is loaded; it never holds its own lock
@@ -190,11 +184,9 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
                 engine: $0.engine
             )
         }
-        #if ZEOVPN_ROUTE_SLICE
         // Every engine left by the previous helper is pending until its
         // record is cleared, before anything is served.
         cleanupPending = Set(leases.compactMap { lease in lease.engine.map { Self.pendingKey(lease.leaseID, $0.attemptID) } })
-        #endif
         // The previous helper's engines: tear them down and sweep the
         // reserved range before anything is served.
         engineSupervisor.recoverAtStartup(journaled: leases.compactMap { lease in
@@ -205,9 +197,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         for leaseID in leases.filter({ $0.phase == .removing }).map(\.leaseID) {
             _ = remove(leaseID: leaseID, in: store)
         }
-        #if ZEOVPN_ROUTE_SLICE
         engineSupervisor.checkUnrecordedResolverKeys()
-        #endif
     }
 
     private func degrade(_ store: LeaseStore) {
@@ -597,7 +587,6 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         return tombstones.removeFirst()
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     /// M3 D2c-1: the fixture DNS activation as it stands now. Read fresh on
     /// every call; a degraded or unverified store is refused even when the
     /// file itself is valid.
@@ -670,7 +659,6 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         guard isOperational, let store else { return }
         store.removePilotProposal(uid: uid, profileID: profileID)
     }
-    #endif
 
     // MARK: Helpers
 
@@ -950,7 +938,6 @@ extension LeaseCoordinator: EngineLeaseLedger {
         return ResolverJournalMapping.read(engine.network)
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     func dnsGuardPrefixes(excludingLease leaseID: LeaseID) -> [IPPrefix] {
         lock.lock()
         defer { lock.unlock() }
@@ -974,7 +961,6 @@ extension LeaseCoordinator: EngineLeaseLedger {
         }
         return held
     }
-    #endif
 
     func allProtectionRoutes() -> [LeaseJournalSnapshot.ProtectionRoute] {
         lock.lock()

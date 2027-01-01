@@ -105,7 +105,12 @@ extension ProfileStore {
             throw ClientIdentityError.passphraseTooLong
         }
         let contents = try ClientIdentityFileReader.read(at: source)
-        return try identityValidator.unpack(contents, passphrase: passphrase)
+        var text: SecretBytes?
+        try await withTaskExecutorPreference(OwnThread.shared) {
+            text = try await Self.unpackHere(contents, passphrase: passphrase, with: identityValidator)
+        }
+        guard let text = text.take() else { throw ClientIdentityError.checkDidNotFinish }
+        return text
     }
 
     /// The stored details of every certificate a profile references. One
@@ -165,14 +170,33 @@ extension ProfileStore {
         return .saved(details)
     }
 
-    /// Runs validation on the generic executor rather than the actor.
+    /// Runs validation on a thread of its own, neither on the actor nor on a
+    /// thread that other tasks need.
     @concurrent
     private static func validate(
         _ contents: borrowing SecretBytes,
         passphrase: borrowing SecretBytes,
         with validator: any ClientIdentityValidating
     ) async throws -> ClientIdentityDetails? {
+        try await withTaskExecutorPreference(OwnThread.shared) {
+            try await validateHere(contents, passphrase: passphrase, with: validator)
+        }
+    }
+
+    /// The two calls that wait. `@concurrent` makes each start on the thread
+    /// that its caller prefers.
+    @concurrent
+    private static func validateHere(
+        _ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes, with validator: any ClientIdentityValidating
+    ) async throws -> ClientIdentityDetails? {
         try validator.validate(contents, passphrase: passphrase)
+    }
+
+    @concurrent
+    private static func unpackHere(
+        _ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes, with validator: any ClientIdentityValidating
+    ) async throws -> SecretBytes {
+        try validator.unpack(contents, passphrase: passphrase)
     }
 
     /// Reads an imported identity for a connection attempt, with the same
@@ -182,6 +206,22 @@ extension ProfileStore {
     public func readClientIdentity(_ identity: ClientIdentityID) throws -> SecretBytes {
         try requireLoaded()
         return try ClientIdentityFileReader.read(inDirectory: paths.identitiesDirectory, name: identity.rawValue)
+    }
+
+    /// Whether `passphrase` certainly does not open `contents`, asked before a
+    /// sign-in. False when it opens them, and also when the check ends in any
+    /// other way: then the sign-in decides, as without this check. Cancelling
+    /// ends the check.
+    @concurrent
+    public nonisolated func isWrongPassphrase(
+        _ passphrase: borrowing SecretBytes, for contents: borrowing SecretBytes
+    ) async -> Bool {
+        do {
+            _ = try await Self.validate(contents, passphrase: passphrase, with: identityValidator)
+            return false
+        } catch {
+            return error as? ClientIdentityError == .wrongPassphrase
+        }
     }
 
     /// Removes an imported identity's file: the `removeClientIdentity`

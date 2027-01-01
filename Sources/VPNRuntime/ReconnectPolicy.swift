@@ -62,30 +62,30 @@ public enum ReconnectPolicy {
     /// default case, so a new cause must be classified here before it builds.
     public static func isEligible(_ cause: RuntimeFailureCause) -> Bool {
         switch cause {
-        case .gatewayUnreachable, .serverNotAnswering, .serverLost, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect:
+        case .gatewayUnreachable, .serverNotAnswering, .serverLost, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect,
+             .networkSettingsChanged:
             return true
         case .userCancelled, .authenticationRejected, .helperDenied, .timedOut, .processExited, .cleanupFailed,
              .credentialStoreFailure, .pinMismatch, .samlRequired, .unsupportedForm, .runnerUntrusted,
-             .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed, .engineCrashed,
+             .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed, .engineCrashed,
              .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
              .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher,
-             .serverTooOld, .serverCompression, .exclusionUnreadable:
+             .serverTooOld, .serverCompression, .handshakeFailed, .serverEnded, .exclusionUnreadable:
             return false
-        #if ZEOVPN_ROUTE_SLICE
         // Lost or refused routes, or another connection in the way: trying
         // again by itself could repeat it or fight over the routes.
         case .networkApplyFailed, .routeSliceBusy:
             return false
-        #endif
         }
     }
 
     /// Whether a try that ended this way before `authenticated` never sent the
     /// password. During sign-in these causes are returned only when no
-    /// candidate reached a certificate decision, which comes first. A server
-    /// that was lost may have got it, so that try counts as a sign-in.
+    /// candidate reached a certificate decision, which comes first. The client
+    /// certificate is opened before any sign-in, too. A server that was lost may
+    /// have got the password, so that try counts as a sign-in.
     static func endedBeforePassword(_ cause: RuntimeFailureCause?) -> Bool {
-        cause == .gatewayUnreachable || cause == .serverNotAnswering || cause == .gatewayRouteUnusable
+        cause == .gatewayUnreachable || cause == .serverNotAnswering || cause == .gatewayRouteUnusable || cause == .certificatePassphrase
     }
 }
 

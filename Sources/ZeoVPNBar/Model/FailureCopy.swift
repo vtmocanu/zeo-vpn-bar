@@ -10,7 +10,7 @@ struct FailureCopy: Equatable, Sendable {
     let nextStep: String?
 
     /// `offersReplacement` is true while the page offers to replace a saved
-    /// credential that the server rejected.
+    /// credential that was rejected or did not open the client certificate.
     init(_ cause: RuntimeFailureCause, offersReplacement: Bool = false, offersKeyReview: Bool = false) {
         switch cause {
         case .userCancelled:
@@ -77,6 +77,12 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The helper could not reserve a local user ID for the VPN engine.", "Disconnect a profile you do not need, then try again.")
         case .identityFileFailed:
             self.init("The client certificate could not be used.", "Choose Edit to check or import it again.")
+        case .certificatePassphrase:
+            self.init(
+                "The passphrase does not open this profile's client certificate.",
+                (offersReplacement ? "Replace the saved passphrase." : "Check the certificate passphrase, then try again.")
+                    + " If it is right, the file may be damaged: import the certificate again."
+            )
         case .launchFailed:
             self.init("The VPN engine could not be started.", Self.tryAgain)
         case .engineCrashed:
@@ -89,6 +95,8 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The network settings for this connection could not be used.", "If this keeps happening, ask your VPN administrator.")
         case .ipChangedOnReconnect:
             self.init("The tunnel's address changed when the engine reconnected.", Self.tryAgain)
+        case .networkSettingsChanged:
+            self.init("The VPN's address or other network settings changed when it reconnected.", Self.tryAgain)
         case .sessionRejected:
             self.init("The gateway rejected the VPN session.", "Try again to start a new sign-in.")
         case .invalidAuthResult:
@@ -130,6 +138,16 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The server is too old for a safe connection.", "Ask your VPN administrator to update the server.")
         case .serverCompression:
             self.init("The server demands compression that this profile does not allow.", "Ask your VPN administrator for a new file.")
+        case .handshakeFailed:
+            self.init(
+                "The server answered, but no connection came about.",
+                "Try again. If it happens again, ask your VPN administrator."
+            )
+        case .serverEnded:
+            self.init(
+                "The server ended the connection, or it was unused for too long.",
+                "Try again. If it happens again, ask your VPN administrator."
+            )
         case .exclusionUnreadable(let range):
             let name = GatewayDisplayText(range ?? "", maximumCharacters: 96).value
             // Nothing but signs that cannot be shown is no name either.
@@ -139,7 +157,6 @@ struct FailureCopy: Equatable, Sendable {
                     + " The connection was ended, because this traffic could have gone into the VPN.",
                 "Ask your VPN administrator to give this range as an address, not as a name."
             )
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed:
             // Also when a route went missing or could not be checked later.
             self.init("The VPN stopped because its network setup failed, changed, or could no longer be verified.", Self.tryAgain)
@@ -148,7 +165,6 @@ struct FailureCopy: Equatable, Sendable {
                 "The helper refused the start while an incompatible connection or its own recovery was active.",
                 "Disconnect incompatible connections or let helper recovery finish, then try again."
             )
-        #endif
         }
     }
 

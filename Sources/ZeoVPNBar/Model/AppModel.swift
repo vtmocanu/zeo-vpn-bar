@@ -137,7 +137,6 @@ final class AppModel {
     @ObservationIgnored var usableTunnels: [ProfileID: UsableTunnel] = [:]
     /// The number of breaks that came with the last event of each profile.
     @ObservationIgnored var tunnelBreaks: [ProfileID: UInt64] = [:]
-    #if ZEOVPN_ROUTE_SLICE
     /// Finds a tunnel's interface; tests replace it.
     @ObservationIgnored var tunnelPath: @MainActor (TunnelInterfaceName) -> TunnelPath? = { TunnelPath(interfaceName: $0.rawValue) }
     /// The connected VPNs that have routes for the same addresses, also those
@@ -146,7 +145,6 @@ final class AppModel {
     @ObservationIgnored var overlapReading: OverlapReading?
     /// The wait before a new reading counts; tests replace it.
     @ObservationIgnored var overlapSettle: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }
-    #endif
     /// Open `logs --follow` connections, keyed by registration identity.
     @ObservationIgnored var controlFollows: [ObjectIdentifier: ControlFollowRegistration] = [:]
     /// `zeovpn connect` and `disconnect` calls waiting for a final state.
@@ -160,6 +158,9 @@ final class AppModel {
     @ObservationIgnored var readinessGeneration: UInt64 = 0
     /// The newest generation whose query ended, and who waits for the next.
     @ObservationIgnored var settledReadinessGeneration: UInt64 = 0
+    /// Approvals of a changed server key, from the press until the profile was
+    /// written or refused.
+    @ObservationIgnored var serverKeyApprovals = 0
     @ObservationIgnored var readinessWaiters: [CheckedContinuation<Void, Never>] = []
     /// Covers a connect call before its runtime state reaches the mirror.
     var connectionStarts: [ProfileID: Int] = [:]
@@ -328,6 +329,12 @@ final class AppModel {
     /// with its value on arrival to tell a helper paused by a removal during
     /// its wait from one paused by an earlier removal.
     @ObservationIgnored var helperRemovalsStarted: UInt64 = 0
+    /// A removal was started and the helper has not been seen ready since: a
+    /// paused helper is then explained by that removal.
+    var helperRemovalUnresolved = false
+    /// The status reads that follow while a cleanup holds the helper; see
+    /// ``CleanupHold``.
+    @ObservationIgnored var helperCleanupCheck: Task<Void, Never>?
     /// The current run of unreachable reads of an enabled registration, if
     /// any; see ``HelperUnresponsiveness``.
     @ObservationIgnored var helperUnresponsive: HelperUnresponsiveEpisode?
@@ -355,7 +362,10 @@ final class AppModel {
     /// The one way to change the removal phase: a status read that started
     /// under the old phase is then discarded instead of published.
     func setHelperRemovalPhase(_ phase: HelperRemovalPhase?) {
-        if phase == .removing { helperRemovalsStarted &+= 1 }
+        if phase == .removing {
+            helperRemovalsStarted &+= 1
+            helperRemovalUnresolved = true
+        }
         helperRemovalPhase = phase
         advanceHelperPhase()
     }
@@ -403,6 +413,7 @@ final class AppModel {
             }
         )
         endEvents = { continuation.finish() }
+        checks?.vpnName = { [weak self] id in self?.profiles.first { $0.id == id }.map { DisplayText.sanitize($0.displayName) } }
         drain = Task { [weak self] in
             for await event in events {
                 guard let self else { return }
@@ -474,10 +485,8 @@ final class AppModel {
         _ = await helperRegistration?.value
         await helperRefresh?.task.value
         // After the final states, which can have set these.
-        var waits = [certificateTimer, helperWaitLoop, helperUnresponsiveCheck].compactMap(\.self)
-        #if ZEOVPN_ROUTE_SLICE
+        var waits = [certificateTimer, helperWaitLoop, helperUnresponsiveCheck, helperCleanupCheck].compactMap(\.self)
         if let wait = overlapReading?.wait { waits.append(wait) }
-        #endif
         for wait in waits { wait.cancel() }
         advanceHelperPhase()
         for wait in waits { await wait.value }

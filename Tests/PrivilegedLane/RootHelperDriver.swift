@@ -27,7 +27,7 @@ func runRootHelperDriver() throws {
     _ = try installDevelopmentRunnerIdentity(at: installed.runner)
     let resources = try RootResources()
     let runtime = RootRuntimeEnvironment(runner: installed.runner, root: setup.root, resources: resources,
-                                         routeSlice: setup.routeSlice == true, fixtureDNS: setup.fixtureDNS == true)
+                                         fixtureDNS: setup.fixtureDNS == true)
     try RootPreflight.check()
     let coordinator = LeaseCoordinator(root: setup.root + "/store", expectedOwnerUID: 0,
         random: SystemCapabilityRandomSource(), fileSystem: POSIXLeaseFileSystem(), engineEnvironment: runtime.environment)

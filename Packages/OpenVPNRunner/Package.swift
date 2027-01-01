@@ -3,8 +3,9 @@
 import PackageDescription
 
 // The OpenVPN runner (PRD #125), kept in a package of its own until the engine
-// is switched on: nothing in the root package or the Xcode project refers to
-// it, so a normal build neither needs the OpenVPN stack nor contains any of it.
+// is switched on: neither the root package nor the Xcode project builds it, so a
+// normal build neither needs the OpenVPN stack nor contains any of it. For a
+// test build with the engine, Scripts/build-openvpn-runner.sh builds it first.
 // Build the stack first with Scripts/build-openvpn.sh.
 let stack = "\(Context.packageDirectory)/../../.deps/openvpn/active"
 

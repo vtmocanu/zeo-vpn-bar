@@ -16,7 +16,7 @@ struct SetupDisplayTests {
     nonisolated static let statuses: [(HelperStatus, SetupDisplay.StepState)] = [
         (.notIncludedInThisBuild, .unavailable), (.notInstalled, .current), (.approvalRequired, .current),
         (.unreachableOrUntrusted, .current), (.notResponding, .current), (.incompatible, .current),
-        (.unavailable, .current), (.paused, .current), (.ready(activeLeaseCount: 0), .done), (.removing, .current),
+        (.outdated(activeLeaseCount: 0), .current),        (.unavailable, .current), (.paused, .current), (.ready(activeLeaseCount: 0), .done), (.removing, .current),
         (.removalIncomplete(profiles: nil), .current), (.removalNeedsAttention(.retryLimitReached), .current),
     ]
 

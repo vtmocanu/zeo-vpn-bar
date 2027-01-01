@@ -18,8 +18,8 @@ struct HelperStatusTests {
             (Self.resolve(.requiresApproval), [.openSystemSettings, .checkAgain]),
             (Self.resolve(.notFound), [.installHelper]),
             (Self.resolve(.enabled, .unreachableOrUntrusted), [.openSystemSettings, .checkAgain]),
-            (Self.resolve(.enabled, .protocolError(.noCommonProtocolVersion)), [.openSystemSettings]),
-            (Self.resolve(.enabled, .protocolError(.protocolVersionMismatch)), [.openSystemSettings]),
+            (Self.resolve(.enabled, .protocolError(.noCommonProtocolVersion)), [.openSystemSettings, .checkAgain]),
+            (Self.resolve(.enabled, .protocolError(.protocolVersionMismatch)), [.openSystemSettings, .checkAgain]),
             (Self.resolve(.enabled, .protocolError(.internalFailure)), [.checkAgain]),
             (Self.resolve(.enabled, .malformedResponse), [.checkAgain]),
             (Self.resolve(.enabled, .requestIDMismatch), [.checkAgain]),
@@ -56,7 +56,7 @@ struct HelperStatusTests {
     func onlyReadyAllows() {
         let all: [HelperStatus] = [
             .notIncludedInThisBuild, .notInstalled, .approvalRequired, .unreachableOrUntrusted, .notResponding,
-            .incompatible, .unavailable, .paused, .ready(activeLeaseCount: 0), .removing,
+            .incompatible, .outdated(activeLeaseCount: 0), .unavailable, .paused, .ready(activeLeaseCount: 0), .removing,
             .removalIncomplete(profiles: []), .removalNeedsAttention(.retryLimitReached),
             .removalNeedsAttention(.permanentCleanupFailure), .removalNeedsAttention(.manualRecovery),
         ]
@@ -74,6 +74,7 @@ struct HelperStatusTests {
             (HelperObservation(registration: .notFound, probe: nil), .notInstalled),
             (HelperObservation(registration: .enabled, probe: .unreachableOrUntrusted), .unreachableOrUntrusted),
             (HelperObservation(registration: .enabled, probe: .protocolError(.protocolVersionMismatch)), .incompatible),
+            (HelperObservation(registration: .enabled, probe: .outdated(mode: .active, activeLeaseCount: 1)), .outdated(activeLeaseCount: 1)),
             (HelperObservation(registration: .unknown, probe: nil), .unavailable),
             (HelperObservation(registration: .enabled, probe: .healthy(mode: .quiescing, activeLeaseCount: 1)), .paused),
         ]

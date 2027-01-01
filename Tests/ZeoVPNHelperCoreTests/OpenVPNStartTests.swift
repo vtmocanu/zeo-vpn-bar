@@ -681,7 +681,6 @@ struct OpenVPNAttemptTests {
         #expect(fixture.status()?.cleanupComplete == (leftover == .nothing))
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     @Test func dnsThatIsLeftIsNoProvenCleanup() async throws {
         let fixture = try StartFixture()
         let (_, _) = try await fixture.startedRunner(Ends())
@@ -738,6 +737,9 @@ struct OpenVPNAttemptTests {
         #expect(await eventually { fixture.status()?.engineState == .up })
         let report = try #require(fixture.status()?.network)
         #expect(report.addedRoutes == fixture.added && report.installedRouteCount == 1 && report.failure == nil)
+        // In the table, too, and on the tunnel.
+        let route = RouteRequest(prefix: fixture.added[0], gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
+        #expect(fixture.harness.routes.rows.contains(RouteTableDouble.row(for: route)))
     }
 
     /// The system has its own route to it, and no VPN route may cover it.
@@ -779,7 +781,6 @@ struct OpenVPNAttemptTests {
         #expect(await eventually { fixture.status()?.engineState == .exited })
         #expect(fixture.status()?.exitReason == .networkApplyFailed && fixture.status()?.network?.failure == .routesLost)
     }
-    #endif
 }
 
 /// Serves each connection of an anonymous listener with the given router.

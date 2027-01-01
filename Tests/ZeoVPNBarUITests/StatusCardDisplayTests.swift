@@ -157,6 +157,20 @@ struct StatusCardDisplayTests {
         #expect(!other.body.joined().contains("saved"))
     }
 
+    @Test("a certificate that did not open is about its passphrase, not about the sign-in or the server")
+    func certificatePassphrase() throws {
+        let failed = ProfileRuntimeState.failed(.certificatePassphrase)
+        let offered = try Self.card(failed, .connect, offersReplacement: true)
+        #expect(offered.actions == [.replaceSavedCredential, .tryAgain])
+        #expect(offered.body == [
+            "The passphrase does not open this profile's client certificate.",
+            "Replace the saved passphrase. If it is right, the file may be damaged: import the certificate again.",
+        ])
+        let other = try Self.card(failed, .connect)
+        #expect(other.title == "Connection failed" && other.actions == [.tryAgain])
+        #expect(other.body.last?.hasPrefix("Check the certificate passphrase, then try again.") == true)
+    }
+
     // MARK: Failure copy
 
     @Test("only a rejected sign-in and a cancel have a title of their own")

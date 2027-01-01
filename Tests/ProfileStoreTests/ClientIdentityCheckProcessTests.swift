@@ -101,6 +101,18 @@ struct ClientIdentityCheckProcessTests {
         }
     }
 
+    /// The file's own check value covers its content, so macOS cannot tell a
+    /// damaged file from a wrong passphrase, and the texts of the app name both.
+    /// Changed is one byte of that value: the structure stays whole.
+    @Test
+    func aDamagedFileIsRefusedLikeAWrongPassphrase() throws {
+        var file = ClientIdentityFixtures.withIdentity
+        #expect(try check(launcher(), file)?.name != nil, "control: it opens")
+        // The digest is 32 bytes, and 22 bytes of salt and count follow it.
+        file[file.count - 40] ^= 0xFF
+        #expect(throws: ClientIdentityError.wrongPassphrase) { try check(launcher(), file) }
+    }
+
     /// OpenSSL reads the text, as the VPN library does later.
     @Test
     func unpackingGivesACertificateAndItsKey() throws {

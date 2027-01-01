@@ -84,14 +84,12 @@ actor OpenVPNSession: EngineSession {
     /// from this one. It counts each start from 0, and whoever follows the
     /// lines sees one attempt. Nil when a count is not known.
     private var earlierLines: UInt64? = 0, runnerLines: UInt64? = 0
-    #if ZEOVPN_ROUTE_SLICE
     private nonisolated let network = NetworkSnapshotBox()
     private var lastReport: EngineNetworkReport?
     /// The latest answered yes, and the one that a report was last newer than.
     private var namesAnswer: NamesAnswerID?
     private var reportedNamesAnswer: NamesAnswerID?
     nonisolated var networkSnapshot: EngineNetworkSnapshot { network.snapshot }
-    #endif
 
     init(
         profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle, profiles: ProfileStore, credentials: CredentialStore,
@@ -213,14 +211,10 @@ actor OpenVPNSession: EngineSession {
         self.channel = channel
         // Only a helper with routes applies them, so only it is told what the
         // user wants to have different.
-        #if ZEOVPN_ROUTE_SLICE
         let policy = profile.networkPolicyExtension
         let gateways = ProfileGateways(endpoints: record.settings.endpoints, checks: [.openVPNTrust(trust)])
         // Before sending: a lost reply can still leave routes applied.
         network.markStartSent()
-        #else
-        let policy: NetworkPolicy? = nil, gateways: ProfileGateways? = nil
-        #endif
         mayHaveEngine = true
         let answer = await lease.startOpenVPN(
             OpenVPNStartParameters(
@@ -351,7 +345,7 @@ actor OpenVPNSession: EngineSession {
         signIn.password = nil
         signIn.code = nil
         guard let channel, target?.hasPassword == true, questions < Self.maximumQuestions,
-              let id = ChallengePromptID(rawValue: questions + 1), let question = await channel.question(within: .seconds(5))?.take(),
+              let id = ChallengePromptID(rawValue: questions + 1), let question = await channel.question(within: .seconds(5)),
               let form = try? Self.form(question, id: id)
         else { return fail(.unsupportedForm) }
         guard !isStopping else { return }
@@ -420,10 +414,8 @@ actor OpenVPNSession: EngineSession {
     func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID) async -> EngineCallOutcome<DNSApproveResult> {
         guard mayHaveEngine, !isStopping else { return .leaseReleased }
         let outcome = await lease.approveNames(digest)
-        #if ZEOVPN_ROUTE_SLICE
         // Also when the reply was lost: the helper may have taken the yes.
         namesAnswer = answer
-        #endif
         return outcome
     }
 
@@ -456,9 +448,7 @@ actor OpenVPNSession: EngineSession {
     private func stopAndWait() async {
         guard case .success = await lease.stop() else { return }
         while case .success(let status) = await lease.status() {
-            #if ZEOVPN_ROUTE_SLICE
             network.record(status.network)
-            #endif
             if status.engineState == .exited { return }
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
@@ -466,15 +456,16 @@ actor OpenVPNSession: EngineSession {
 
     // MARK: Follow
 
+    /// For tests: returns once the helper's last answer was dealt with.
+    func untilPollingEnded() async { await polling?.value }
+
     private func poll() async {
         var last: EngineStatusResult?
         var wasUp = false
         while !isStopping {
-            #if ZEOVPN_ROUTE_SLICE
             // Read before the question: a status that is on its way already
             // can be older than the yes.
             let yes = namesAnswer
-            #endif
             let answer = await lease.status()
             guard !isStopping else { return }
             let status: EngineStatusResult
@@ -486,12 +477,10 @@ actor OpenVPNSession: EngineSession {
             // Before any change of state, so that the details are complete
             // when it is shown.
             publish(status)
-            #if ZEOVPN_ROUTE_SLICE
             if let yes, yes != reportedNamesAnswer, status.network != nil {
                 reportedNamesAnswer = yes
                 emit(.namesAnswerReported(yes))
             }
-            #endif
             switch status.engineState {
             case .starting: break
             case .up:
@@ -566,6 +555,11 @@ actor OpenVPNSession: EngineSession {
         case (.engineExited, .noCommonCipher?): .noCommonCipher
         case (.engineExited, .serverTooOld?): .serverTooOld
         case (.engineExited, .serverCompression?): .serverCompression
+        case (.engineExited, .handshake?): .handshakeFailed
+        case (.engineExited, .endedByServer?): .serverEnded
+        case (.engineExited, .invalidConfiguration?): .importUnusable
+        // The runner compares all settings, not only the address.
+        case (.ipChangedOnReconnect, _): .networkSettingsChanged
         default: EngineFailureReason(status.exitReason)
         }
     }
@@ -579,13 +573,11 @@ actor OpenVPNSession: EngineSession {
             lastDiagnostics = diagnostics
             emit(.diagnosticsUpdated(diagnostics))
         }
-        #if ZEOVPN_ROUTE_SLICE
         network.record(status.network)
         if let report = status.network, report != lastReport {
             lastReport = report
             emit(.networkReported(report))
         }
-        #endif
     }
 
     /// The first failure ends the stream, so a second one is not heard. From

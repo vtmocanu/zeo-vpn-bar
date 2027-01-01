@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
 import FixtureDNSRecord
@@ -66,4 +65,3 @@ struct ProcessOwnerProbe: FixtureOwnerProbe {
             && info.pbi_start_tvsec == UInt64(owner.startSeconds) && info.pbi_start_tvusec == UInt64(owner.startMicroseconds)
     }
 }
-#endif

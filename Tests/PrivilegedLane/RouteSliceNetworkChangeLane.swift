@@ -69,7 +69,7 @@ extension RootRouteSliceMultiCases {
 }
 
 /// Records and grades for one case. The first grade stands.
-private final class NetworkChangeCase {
+final class NetworkChangeCase {
     let name: String
     var step = "baseline"
     private var graded: RouteSliceMultiFailure?

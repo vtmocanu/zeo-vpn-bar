@@ -68,6 +68,10 @@ final class NetworkOwnership: @unchecked Sendable {
         /// protections (phase `applied`, as journaled under the holder) with
         /// their references. The same shape the plans take.
         var view: RouteSlicePlan.OwnershipView = .empty
+        /// Protected addresses that the kernel routes into a helper tunnel
+        /// although the Mac has another way, with the attempt whose look saw it
+        /// first (`follow`).
+        var exposed: [IPAddressLiteral: NetworkOwnership.Attempt] = [:]
         private var nextOrder: UInt64 = 0
 
         func lease(_ leaseID: LeaseID) -> Lease? { leases.first { $0.leaseID == leaseID } }
@@ -496,7 +500,7 @@ extension NetworkOwnership {
     /// with an unresolved write, so no later transaction can see the state
     /// without the marks.
     ///
-    /// The recovery barrier (with `evidence`; route-slice builds): when the
+    /// The recovery barrier (with `evidence`): when the
     /// release may write any protection (the releasing attempt holds one, or
     /// another lease, connected or connecting, is in the table, so the plan may delete, transfer or
     /// install records others hold), every other journaled attempt must be
@@ -651,6 +655,7 @@ extension NetworkOwnership.Table {
         // stale: it changes nothing here.
         if let held = attempt(of: leaseID), held != attemptID { return .init(clean: false, takeovers: []) }
         let ledger = facts.ledger
+        pruneRemoved(facts: facts, leaving: .init(leaseID: leaseID, attemptID: attemptID))
         let records = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID)
         // The releasing lease, connected or still connecting.
         let connected = lease(leaseID)
@@ -721,12 +726,9 @@ extension NetworkOwnership.Table {
             let keys = Set(plan.deletions.filter { $0.holder == holder }.map(\.record.key))
             let all = ledger.protectionRoutes(leaseID: holder, attemptID: attempt)
             guard keys.isSubset(of: Set(all.map(\.key))) else { return stopped }
-            let outcome = ProtectionCleanup.run(all, keys: keys, table: facts.routes) {
-                ledger.updateProtectionRoutes(leaseID: holder, attemptID: attempt, routes: $0)
-            }
-            let kept = Set(outcome.remaining.map(\.key))
-            view.protections.removeAll { $0.holder == holder && keys.contains($0.record.key) && !kept.contains($0.record.key) }
-            guard outcome.isClean else { return stoppedAffecting(holder) }
+            let left = NetworkOwnership.removeProtections(keys, holder: .init(leaseID: holder, attemptID: attempt), facts: facts)
+            view.protections.removeAll { $0.holder == holder && keys.contains($0.record.key) && !left.contains($0.record) }
+            guard left.isEmpty else { return stoppedAffecting(holder) }
         }
         // 3. Re-points of retained records, each verified before the table
         // names the target. Not while a record stays pending (as takeovers
@@ -956,7 +958,9 @@ extension NetworkOwnership.Table {
                 return unresolved(lease.leaseID)
             }
         }
+        let openRemovals = additions.isEmpty ? [] : facts.ledger.allProtectionRoutes().openRemovals
         for route in additions {
+            guard !openRemovals.contains(route.prefix) else { foreign.append(route); continue }
             do {
                 try facts.routes.add(route)
             } catch RouteTableError.exists {

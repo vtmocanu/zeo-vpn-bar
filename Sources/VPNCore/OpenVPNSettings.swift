@@ -85,7 +85,9 @@ public struct OpenVPNSettings: Equatable, Sendable {
     /// Password and code are not kept for a renewal of the keys.
     public var forgetsPassword = false
     public var challenge: Challenge?
-    public var cipher: OpenVPN.Cipher = .aes256GCM
+    /// What to use with a server that names none. Nil when the file names none
+    /// either: nobody can know then what such a server uses.
+    public var cipher: OpenVPN.Cipher?
     public var cbc: CBCUse = .never
     public var digest: OpenVPN.Digest = .sha1
     public var requiresTLS13 = false

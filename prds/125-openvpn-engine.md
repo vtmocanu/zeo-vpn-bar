@@ -105,10 +105,10 @@ Checked in the sources of OpenVPN 2.7 and of the library's release 3.11.9:
 | `ns-cert-type server` | Deprecated, still works with OpenSSL | Works with OpenSSL: it asks whether the certificate may be used as a TLS server | Kept as it is, no warning. It does the job of point 2. It is not turned into `remote-cert-tls server`, because an old certificate may carry only the old mark |
 | `cipher AES-128-CBC` (also 192 and 256) without negotiation | The defaults no longer connect to servers of version 2.3 or older. `--data-ciphers` or `--compat-mode` allows it | Refused unless the host sets `enableNonPreferredDCAlgorithms` | Allowed for this profile only, with a warning. AES-CBC with HMAC is old, not broken. A server that can negotiate still picks a modern cipher, if its own list prefers one |
 | `comp-lzo`, `compress lzo`, `compress lz4` | Never compresses what it sends, still unpacks what it receives | The same with the mode `asym`. Its own LZO unpacking is part of the library, so no GPL library is needed | Allowed with a warning, `asym` only. What the server compresses can still leak something about the content. |
-| `BF-CBC`, `DES`, or no `cipher` line with a server that needs `BF-CBC` | Off by default | Refused unless `enableLegacyAlgorithms` is set | Refused, with "Ask the administrator for a modern cipher". `enableLegacyAlgorithms` is never set |
+| `BF-CBC`, `DES`, or no `cipher` line with a server that needs `BF-CBC` | Off by default | Refused unless `enableLegacyAlgorithms` is set | Refused, with "Ask the administrator for a modern cipher". `enableLegacyAlgorithms` is never set. When neither the file nor the server names a cipher, the connection ends with the same message before it is up. When the file names a newer cipher and an old server that names none uses another one, Zeo cannot see that: it shows the VPN as connected, and nothing comes through. If the server sets a time for silence, the library also connects again each time it is over (by reading, not tried) |
 | TLS 1.0 and 1.1, certificates signed with MD5 | Off by default | Can be allowed by the host | Refused. The error says that the server is too old |
 
-The warning is one sentence at import and one line on the profile's page: "This server uses old settings: AES-CBC without negotiation, compression. Ask its administrator to update it."
+The warning is one sentence at import and one line on the profile's page: "This server uses old settings: AES-CBC without negotiation, compression. Ask its administrator to update it." When the file allows only AES-CBC but names no AES-CBC cipher for a server that does not negotiate, it says just "AES-CBC".
 
 ## Modules and seams
 
@@ -195,6 +195,13 @@ The warning is one sentence at import and one line on the profile's page: "This 
 - The exact text and order of a real one-time-code sign-in.
 
 One live test with the user's own connection, called "Profile C", comes last. Nothing from it enters the repository, an issue or a log.
+
+### What the tests do not show
+
+- No sanitizer run covers the prebuilt OpenVPN library.
+- Over TCP the server may notice the end of a connection late.
+- That the library changes nothing inside before it says RECONNECTING. One test with the runner and the test server sees that after a restart of the server the next event is RECONNECTING. Everything else is by reading the source.
+- One gap in the check that a start reaches the helper that was asked before: the helper can end after the comparison and before the system tells the app. A start could then reach another helper. The VPNs of the old one are ending at that moment; a runner can live a little longer, until it notices or the next helper cleans up.
 
 ## Milestones
 

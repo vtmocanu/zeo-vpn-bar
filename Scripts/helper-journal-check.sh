@@ -3,7 +3,7 @@
 # by the route-slice replace/restore procedure (docs/live-helper-verification.md).
 # Run it as root: sudo Scripts/helper-journal-check.sh
 # It is not a full journal validation. It requires an integer schema 2, 3 or 5
-# (v3 written by route-slice builds before M2, v5 by later ones; no helper
+# (v3 written by helpers with routes before M2, v5 by later ones; no helper
 # writes v4), a `leases` array of at most 128 entries and a dictionary for each
 # lease, then counts the leases that carry an `engine` dictionary. It prints the schema and
 # that count, or `STOP:` with the reason and exits 1. A missing, unreadable or

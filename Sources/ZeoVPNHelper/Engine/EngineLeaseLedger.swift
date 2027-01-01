@@ -1,9 +1,7 @@
 import Foundation
 import PrivilegedIPC
 import VPNCore
-#if ZEOVPN_ROUTE_SLICE
 import FixtureDNSRecord
-#endif
 
 /// What the lease tuple check found.
 enum EngineLeaseCheck: Equatable, Sendable {
@@ -80,7 +78,6 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     /// M3 D1d: the engine's DNS cleanup records (journal v6) for recovery.
     /// `.absent` only for the matching attempt with no such record.
     func dnsRecords(leaseID: LeaseID, attemptID: AttemptID) -> DNSRecordsRead
-    #if ZEOVPN_ROUTE_SLICE
     /// M3 D2c-2: the fixture DNS activation, read beside the journal.
     func fixtureActivation(now: Int64, probe: any FixtureOwnerProbe) -> FixtureActivationRead
     /// The user's approvals for one profile, read beside the journal: the one
@@ -101,7 +98,6 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     /// Every other lease with a resolver record, and the attempt it belongs
     /// to: its entry is published, or not yet proven gone.
     func dnsResolverLeases(excludingLease leaseID: LeaseID) -> [LeaseID: AttemptID]
-    #endif
     /// Replaces the engine's resolver and guard records in one journal
     /// write, keeping its protection routes; nil clears a member. `false`
     /// when the lease or attempt does not match, the records are invalid, or
@@ -122,8 +118,8 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     /// Every journaled engine record: lease, attempt and interface unit.
     func journaledEngines() -> [(leaseID: LeaseID, attemptID: AttemptID, interfaceUnit: Int)]
     /// Marks an engine whose teardown or protection cleanup is unproven.
-    /// Route-slice builds then refuse new engines and reactivation until
-    /// its record is cleared. Memory only: every startup re-derives it.
+    /// New engines and reactivation are then refused until its record is
+    /// cleared. Memory only: every startup re-derives it.
     func markCleanupPending(leaseID: LeaseID, attemptID: AttemptID)
     func isQuarantined(_ uid: UInt32) -> Bool
     /// Keeps a UID out of the pool until a later sweep finds it empty.

@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
 import TestFolders
@@ -182,4 +181,3 @@ struct ResolverRenderingReaderTests {
         #expect(script.contents("fds") == "clean\n")
     }
 }
-#endif

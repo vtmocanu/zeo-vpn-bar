@@ -29,14 +29,19 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     private var _starts: [Start] = []
     private var _stops = 0
     private var _status: EngineStatusResult?
+    private var _answersSinceSaid = 0
     private var _failure: HelperFailure?
     private var _approvals: [DNSProposalDigest] = []
     private var holdsNextStatus = false
     private var heldStatus: CheckedContinuation<Void, Never>?
+    private var holdsStop = false
+    private var heldStop: CheckedContinuation<Void, Never>?
 
     var starts: [Start] { lock.withLock { _starts } }
     var stops: Int { lock.withLock { _stops } }
-    func say(_ status: EngineStatusResult) { lock.withLock { _status = status } }
+    func say(_ status: EngineStatusResult) { lock.withLock { (_status, _answersSinceSaid) = (status, 0) } }
+    /// How often a status was asked for since the last `say`.
+    var answersSinceSaid: Int { lock.withLock { _answersSinceSaid } }
     func refuse(_ failure: HelperFailure) { lock.withLock { _failure = failure } }
 
     /// The proposals that a yes came for.
@@ -50,6 +55,18 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
             holdsNextStatus = false
             defer { heldStatus = nil }
             return heldStatus
+        }
+        held?.resume()
+    }
+
+    /// The next stop gets its answer only when it is let go.
+    var isHoldingStop: Bool { lock.withLock { heldStop != nil } }
+    func holdNextStop() { lock.withLock { holdsStop = true } }
+    func releaseStop() {
+        let held = lock.withLock {
+            holdsStop = false
+            defer { heldStop = nil }
+            return heldStop
         }
         held?.resume()
     }
@@ -86,12 +103,19 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     }
 
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
-        let (status, isHeld) = lock.withLock {
-            defer { holdsNextStatus = false }
-            return (_stops > 0 ? Self.status(.exited) : _status ?? Self.status(.starting), holdsNextStatus)
+        var status: EngineStatusResult?
+        // One step under the lock: a release in between would find nothing.
+        await withCheckedContinuation { (question: CheckedContinuation<Void, Never>) in
+            let isHeld = lock.withLock {
+                status = _stops > 0 ? Self.status(.exited) : _status ?? Self.status(.starting)
+                _answersSinceSaid += 1
+                defer { holdsNextStatus = false }
+                if holdsNextStatus { heldStatus = question }
+                return holdsNextStatus
+            }
+            if !isHeld { question.resume() }
         }
-        if isHeld { await withCheckedContinuation { held in lock.withLock { heldStatus = held } } }
-        return .success(status)
+        return .success(status!)
     }
 
     func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult> {
@@ -101,7 +125,15 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     }
 
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult> {
-        lock.withLock { _stops += 1 }
+        await withCheckedContinuation { (question: CheckedContinuation<Void, Never>) in
+            let isHeld = lock.withLock {
+                defer { holdsStop = false }
+                _stops += 1
+                if holdsStop { heldStop = question }
+                return holdsStop
+            }
+            if !isHeld { question.resume() }
+        }
         return .success(try! EngineStopResult(engineState: .stopping))
     }
 
@@ -305,7 +337,6 @@ struct OpenVPNSessionTests {
         await world.finish()
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     /// Held as the runtime holds it: a method that only looks like the
     /// protocol's would leave the yes to the default, which sends nothing.
     @Test func aYesReachesTheHelperAndOnlyALaterStatusCountsAsNewer() async throws {
@@ -351,7 +382,6 @@ struct OpenVPNSessionTests {
         #expect(world.heard.kinds.filter { $0 == .networkReported(report) }.count == 1)
         #expect(world.helper.approvals == [digest, digest])
     }
-    #endif
 
     private static let cookie = "CRV1:R,E:c3RhdGU=:dXNlci5h:Which colour?"
 
@@ -433,6 +463,81 @@ struct OpenVPNSessionTests {
         await world.finish()
     }
 
+    /// The next runner of `world` gets a question, too.
+    private func askAgain(_ world: World, start: Int) async throws {
+        #expect(await eventually { world.helper.starts.count == start })
+        let runner = try world.greet()
+        _ = try OpenVPNChannel.receiveStart(from: runner, until: .now + .seconds(20))
+        try OpenVPNChannel.leave(question: SecretBytes(copying: Array(Self.cookie.utf8)), on: runner, until: .now + .seconds(20))
+        shutdown(runner, SHUT_WR)
+        world.helper.say(TestHelper.status(.exited, reason: .sessionRejected, note: .challenge, cleanupComplete: true))
+    }
+
+    private static func questions(_ world: World) -> Int {
+        world.heard.kinds.count { if case .authenticationChallenge = $0 { true } else { false } }
+    }
+
+    @Test func onlyTheOpenQuestionCanBeCancelled() async throws {
+        let world = try await askedWorld { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+        world.helper.say(TestHelper.status(.starting))
+        let first = try await world.session.submitChallengeResponse(answer("blue"))
+        #expect(first == .accepted)
+        try await askAgain(world, start: 2)
+        #expect(await eventually { Self.questions(world) == 2 })
+
+        // The one before does not end the attempt: the open one still takes an answer.
+        await world.session.cancelChallenge(promptID: try #require(ChallengePromptID(rawValue: 1)))
+        world.helper.say(TestHelper.status(.starting))
+        let second = try await world.session.submitChallengeResponse(answer("blue", 2))
+        #expect(second == .accepted)
+        try await askAgain(world, start: 3)
+        #expect(await eventually { Self.questions(world) == 3 })
+
+        await world.session.cancelChallenge(promptID: try #require(ChallengePromptID(rawValue: 3)))
+        // The attempt is over, and says nothing more.
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        let watch = Task { [listener = world.listener] in
+            await listener.value
+            isOver.withLock { $0 = true }
+        }
+        #expect(await eventually { isOver.withLock { $0 } })
+        let late = try await world.session.submitChallengeResponse(answer("blue", 3))
+        #expect(late == .stalePrompt && world.helper.starts.count == 3)
+        #expect(!world.heard.kinds.contains { if case .failed = $0 { true } else { false } })
+        await world.finish()
+        await watch.value
+    }
+
+    @Test func theNinthQuestionOfOneAttemptEndsIt() async throws {
+        let world = try await askedWorld { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+        for number in 1...8 {
+            #expect(await eventually { Self.questions(world) == number })
+            world.helper.say(TestHelper.status(.starting))
+            let delivery = try await world.session.submitChallengeResponse(answer("blue", UInt32(number)))
+            try #require(delivery == .accepted)
+            try await askAgain(world, start: number + 1)
+        }
+        #expect(await eventually { world.heard.kinds.last == .failed(.unsupportedForm) })
+        #expect(Self.questions(world) == 8 && world.helper.starts.count == 9)
+        await world.finish()
+    }
+
+    /// The first name is never found. The second server still gets its turn.
+    @Test func aNameThatHangsLeavesTimeForTheNextServer() async throws {
+        let world = try await World(lookUp: { host in
+            guard host == "a.example.com" else { return [IPAddressLiteral(rawValue: "192.0.2.2")].compactMap(\.self) }
+            try? await Task.sleep(for: .seconds(600))
+            return []
+        })
+        let begin = ContinuousClock.now
+        async let started: Void = world.start()
+        #expect(await eventually { !world.helper.starts.isEmpty })
+        #expect(ContinuousClock.now - begin >= .seconds(10))
+        #expect(world.helper.starts.map(\.server.host) == ["b.example.com"])
+        await world.finish()
+        await started
+    }
+
     @Test(arguments: [nil, "CRV1:E:c3RhdGU=:dXNlci5h:Read this", "CRV1:R", "other"] as [String?])
     func aQuestionThatCannotBeShownEndsTheAttempt(cookie: String?) async throws {
         let world = try await askedWorld(cookie) { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
@@ -502,16 +607,11 @@ struct OpenVPNSessionTests {
         #expect(await eventually { world.helper.starts.count == 1 })
         _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
         #expect(await eventually { world.helper.starts.count == 2 })
-        #if ZEOVPN_ROUTE_SLICE
         #expect(world.helper.starts.prefix(2).allSatisfy { $0.policy == policy })
         // One yes to the names is for all servers of the profile, by its rules.
         let digest = try #require(world.helper.starts.first?.trust)
         let gateways = ProfileGateways(endpoints: world.profile.endpoints, checks: [.openVPNTrust(digest)])
         #expect(gateways != nil && world.helper.starts.prefix(2).allSatisfy { $0.gateways == gateways })
-        #else
-        // That helper applies no routes.
-        #expect(world.helper.starts.allSatisfy { $0.policy == nil && $0.gateways == nil })
-        #endif
         await world.finish()
         await started
     }
@@ -622,7 +722,8 @@ struct OpenVPNSessionTests {
         world.helper.say(TestHelper.status(.stopping))
         async let started: Void = world.start()
         #expect(await eventually { world.helper.starts.count == 1 })
-        try await Task.sleep(for: .milliseconds(700))
+        // The second question comes only after the first answer was taken in.
+        #expect(await eventually { world.helper.answersSinceSaid >= 2 })
         #expect(world.heard.kinds.isEmpty)
         world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .unreachable))
         // The runner's note is a line of the diagnostics, too.
@@ -641,6 +742,10 @@ struct OpenVPNSessionTests {
         (.gatewayUnreachable, .noAnswer, .serverNotAnswering), (.gatewayUnreachable, .unreachable, .gatewayUnreachable),
         (.sessionRejected, .clientCertificate, .clientCertificate), (.engineExited, .noCommonCipher, .noCommonCipher),
         (.engineExited, .serverTooOld, .serverTooOld), (.engineExited, .serverCompression, .serverCompression),
+        (.engineExited, .handshake, .handshakeFailed), (.engineExited, .endedByServer, .serverEnded),
+        (.engineExited, .invalidConfiguration, .importUnusable), (.engineExited, .other, .engineExited),
+        (.ipChangedOnReconnect, .settingsChanged, .networkSettingsChanged), (.ipChangedOnReconnect, .oldCipher, .networkSettingsChanged),
+        (.helperStopped, .endedByServer, .helperStopped), (.engineCrashed, .handshake, .engineCrashed),
         // A note never changes the helper's reason into another one.
         (.helperStopped, .noCommonCipher, .helperStopped), (.engineCrashed, .noAnswer, .engineCrashed),
     ] as [(EngineExitReason, OpenVPNNote, EngineFailureReason)])
@@ -649,6 +754,34 @@ struct OpenVPNSessionTests {
         let status = try EngineStatusResult(
             engineState: .exited, interfaceName: nil, metadata: nil, exitReason: exit, diagnostics: [line])
         #expect(OpenVPNSession.reason(status) == expected)
+    }
+
+    /// The server may end the connection while the user does.
+    @Test func aStopByTheUserIsNotCalledAnEndByTheServer() async throws {
+        let world = try await World()
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        await started
+        world.helper.say(TestHelper.status(.up, metadata: try metadata()))
+        #expect(await eventually { world.heard.kinds.count == 3 })
+        // The app has asked, and the answer that names the server is on its
+        // way when the user stops.
+        world.helper.holdNextStatus()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        world.helper.say(TestHelper.status(.exited, reason: .engineExited, note: .endedByServer, cleanupComplete: true))
+        world.helper.holdTheOneAfter()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        // The stop waits too, so the attempt can still say something.
+        world.helper.holdNextStop()
+        async let stopped: Void = world.session.stop()
+        #expect(await eventually { world.helper.isHoldingStop })
+        world.helper.releaseStatus()
+        await world.session.untilPollingEnded()
+        world.helper.releaseStop()
+        await stopped
+        await world.finish()
+        #expect(world.heard.kinds.count == 3)
     }
 
     /// Everything that was asked for reaches the runner, and nothing of it the
@@ -723,6 +856,15 @@ struct OpenVPNSessionTests {
             id: world.profile.id, displayName: "Work VPN", backend: .openVPN,
             endpoints: [VPNEndpoint(host: "c.example.com", port: 1_194)])
         #expect(await adapter.signIn(for: moved) == nil)
+
+        // A Keychain that is locked or refuses to answer is not a missing key.
+        for failure in [CredentialStoreError.interactionNotAllowed, .keychainFailure(status: -1)] {
+            world.keychain.setMatchFailure(failure)
+            #expect(await adapter.readiness(for: world.profile) == .ready)
+        }
+        world.keychain.setMatchFailure(nil)
+        _ = try world.keychain.deleteAll(forProfile: world.profile.id)
+        #expect(await adapter.readiness(for: world.profile) == .incomplete)
         await world.finish()
 
         // The server asks for a name that Zeo does not know yet.

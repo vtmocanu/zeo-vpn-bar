@@ -70,8 +70,8 @@ let fakeStagedOpenVPNRunner = "/staged-openvpn/io.github.vtmocanu.zeo-vpn-bar.op
 
 final class FakeStaging: RunnerStaging, @unchecked Sendable {
     let lock = NSLock()
-    var failure = false
-    var gate: Gate?
+    @Guarded var failure = false
+    @Guarded var gate: Gate? = nil
     // `failure`, `gate`, `holders` and `pruneCount` are written only inside
     // `lock.withLock`.
     private var holders = 0
@@ -216,15 +216,12 @@ final class FakeInterfaces: TunnelInterfaceProvider, @unchecked Sendable {
 final class FakeAddressTable: InterfaceAddressTable, @unchecked Sendable {
     let lock = NSLock()
     /// Nil reads as a failed `getifaddrs`. Written only inside `lock`.
-    var addresses: Set<IPAddressLiteral>? = []
+    @Guarded var addresses: Set<IPAddressLiteral>? = []
     /// The first read blocks on this gate, when set. Written only inside `lock`.
-    var firstReadGate: Gate?
+    @Guarded var firstReadGate: Gate? = nil
 
     func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral>? {
-        let gate: Gate? = lock.withLock {
-            defer { firstReadGate = nil }
-            return firstReadGate
-        }
+        let gate = lock.withLock { $firstReadGate.take() }
         gate?.wait()
         return lock.withLock { addresses }
     }
@@ -233,8 +230,8 @@ final class FakeAddressTable: InterfaceAddressTable, @unchecked Sendable {
 final class FakeNetworkServices: NetworkServiceReader, @unchecked Sendable {
     let lock = NSLock()
     /// Written only inside `lock`.
-    var addressSet: Set<IPAddressLiteral> = []
-    var failure: NetworkServiceAddresses.Unreadable?
+    @Guarded var addressSet: Set<IPAddressLiteral> = []
+    @Guarded var failure: NetworkServiceAddresses.Unreadable? = nil
 
     func addresses() throws(NetworkServiceAddresses.Unreadable) -> Set<IPAddressLiteral> {
         let (addresses, failure) = lock.withLock { (addressSet, self.failure) }
@@ -245,7 +242,7 @@ final class FakeNetworkServices: NetworkServiceReader, @unchecked Sendable {
 
 final class FakeDirectory: EngineIdentityDirectory, @unchecked Sendable {
     let lock = NSLock()
-    var answers: [UInt32: IdentityRecordLookup] = [:]
+    @Guarded var answers: [UInt32: IdentityRecordLookup] = [:]
 
     func lookup(_ identity: UInt32) -> IdentityRecordLookup {
         lock.withLock { answers[identity] ?? .noRecord }
@@ -594,6 +591,8 @@ struct TestScheduler: EngineScheduler {
     }
 
     func run(after delay: Duration, _ work: @escaping @Sendable () -> Void) {
+        // Longer than any test run: never due, and no thread sleeps for it.
+        guard delay < .seconds(3_600) else { return }
         Thread {
             Thread.sleep(forTimeInterval: Double(delay.components.seconds) + Double(delay.components.attoseconds) / 1e18)
             work()
@@ -675,6 +674,10 @@ struct EngineHarness {
         environment.openVPNStaging = openVPNStaging
         environment.stopTimeout = stopTimeout
         environment.reapTimeout = .milliseconds(500)
+        // The periodic look at the routes runs only in tests that set its
+        // interval. On a busy Mac another test can last longer than the real
+        // 5 seconds, and its doubles do not answer that look.
+        environment.routeCheckInterval = .seconds(3_600)
         environment.routes = routes
         environment.interfacePresence = presence
         environment.networkSnapshot = snapshot
@@ -767,7 +770,7 @@ func metadata(
 final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendable {
     let lock = NSLock()
     private var rule: @Sendable (String) -> InterfacePresence = { _ in .absent }
-    private(set) var observed: [String] = []
+    @Guarded private(set) var observed: [String] = []
     func answer(_ rule: @escaping @Sendable (String) -> InterfacePresence) { lock.withLock { self.rule = rule } }
     func observe(_ name: String) -> InterfacePresence {
         lock.withLock { observed.append(name); return rule(name) }
@@ -796,12 +799,12 @@ final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendabl
 /// change the world between checkpoints.
 final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
     let lock = NSLock()
-    var lans: [IPPrefix]? = []
-    var resolvers: [IPAddressLiteral]? = []
-    var onRead: (@Sendable (Int) -> Void)?
-    private(set) var reads = 0
+    @Guarded var lans: [IPPrefix]? = []
+    @Guarded var resolvers: [IPAddressLiteral]? = []
+    @Guarded var onRead: (@Sendable (Int) -> Void)? = nil
+    @Guarded private(set) var reads = 0
     /// Documentation ranges stand for private ones.
-    var yielding: @Sendable (IPPrefix) -> Bool = { $0.length >= 16 }
+    @Guarded var yielding: @Sendable (IPPrefix) -> Bool = { $0.length >= 16 }
     func yields(_ network: IPPrefix) -> Bool { lock.withLock { yielding }(network) }
     func attachedSubnets() -> [IPPrefix]? {
         let (count, hook, value) = lock.withLock { reads += 1; return (reads, onRead, lans) }
@@ -810,16 +813,15 @@ final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
     }
     /// The same networks, on interface 5.
     /// Runs once, after the next answer of `attachedNetworks` was taken.
-    var afterAttachedRead: (@Sendable () -> Void)?
+    @Guarded var afterAttachedRead: (@Sendable () -> Void)? = nil
     func attachedNetworks() -> [LocalNetwork]? {
         let (answer, then) = lock.withLock {
-            defer { afterAttachedRead = nil }
-            return (attached ?? lans?.map { LocalNetwork(prefix: $0, interfaceIndex: 5) }, afterAttachedRead)
+            (attached ?? lans?.map { LocalNetwork(prefix: $0, interfaceIndex: 5) }, $afterAttachedRead.take())
         }
         then?()
         return answer
     }
     /// Set: what a read finds that comes after the plan's.
-    var attached: [LocalNetwork]?
+    @Guarded var attached: [LocalNetwork]? = nil
     func systemResolvers() -> [IPAddressLiteral]? { lock.withLock { resolvers } }
 }

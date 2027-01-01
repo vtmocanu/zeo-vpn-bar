@@ -40,6 +40,8 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
     /// locked Keychain. Existence checks are unaffected, matching a
     /// data-less query that does not require unlock.
     private var readLocked = false
+    /// When set, ``match(_:_:)`` throws it.
+    private var matchFailure: CredentialStoreError?
     /// When set, ``add(_:secret:binding:)`` and ``update(_:secret:binding:)`` throw
     /// ``CredentialStore/CredentialStoreError/keychainFailure(status:)`` with this status.
     private var writeFailure: Int32?
@@ -67,6 +69,7 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         lock.lock()
         defer { lock.unlock() }
         log.append(.exists(account: key.account))
+        if let matchFailure { throw matchFailure }
         guard storage[key] != nil else { return nil }
         return CredentialBindingMatch(stored: fingerprints[key], wanted: binding)
     }
@@ -144,6 +147,12 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         lock.lock()
         defer { lock.unlock() }
         readLocked = locked
+    }
+
+    public func setMatchFailure(_ error: CredentialStoreError?) {
+        lock.lock()
+        defer { lock.unlock() }
+        matchFailure = error
     }
 
     public func setWriteFailure(_ status: Int32?) {

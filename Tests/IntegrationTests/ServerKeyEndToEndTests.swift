@@ -134,7 +134,7 @@ struct ServerKeyEndToEndTests {
         defer { world.processes.cleanUp() }
         let review = try await Self.review(world, profile, at: gateway)
         #expect(review.canApprove)
-        #expect(await review.approve())
+        #expect(await review.approve().value)
         #expect(try await world.profileStore.profile(id: profile.id) == profile.replacingServerPins([gateway.pin]))
         let (_, slot) = try await Self.passwordQuestion(world, profile.id)
         #expect(await world.coordinator.connectionDetails(profileID: profile.id).credentialPrompt?.reasons == [slot: .savedForOtherServer])
@@ -151,7 +151,7 @@ struct ServerKeyEndToEndTests {
         defer { world.processes.cleanUp() }
         let review = try await Self.review(world, profile, at: gateway)
         #expect(!review.canApprove)
-        #expect(await review.approve() == false)
+        #expect(await review.approve().value == false)
         #expect(try await world.profileStore.profile(id: profile.id) == profile)
         #expect(!gateway.sawPassword)
         #expect(!world.sandbox.wire.exchanges.contains { $0.operation == .engineStart })

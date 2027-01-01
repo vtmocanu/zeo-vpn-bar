@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import SwiftUI
 
 /// The two cards, side by side where both fit.
@@ -82,4 +81,3 @@ struct EndedRouteView: View {
         }
     }
 }
-#endif

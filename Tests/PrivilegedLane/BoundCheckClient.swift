@@ -2,6 +2,7 @@
 import Darwin
 import Foundation
 @testable import LocalChecks
+import os
 import PrivilegedLaneProtocol
 import PrivilegedLaneSupport
 import VPNCore
@@ -16,10 +17,16 @@ enum BoundCheckOrder: Codable, Equatable {
     case begin(slot: Int, interface: String)
     /// The product's three checks of the slot, waiting for how they end.
     case check(slot: Int, address: String)
-    /// The same, with ten seconds each and without waiting for the end.
+    /// One product check of the name that the slot's gateway answers, with the
+    /// answer it expects, waiting for its verdict.
+    case ask(slot: Int)
+    /// The same three, with ten seconds each and without waiting for the end.
     case startChecks(slot: Int, address: String)
     /// Whether every check and every connection of a plain socket still waits.
     case pending
+    /// Uses the product's sockets with the slot's current path for a second,
+    /// without asking the system for the way first, as its checks do.
+    case sockets(slot: Int, address: String)
     /// Uses the product's sockets with the slot's path of the period before.
     case stale(slot: Int, address: String)
     /// Tells the product that the slot's tunnel is gone and waits for the checks.
@@ -118,11 +125,15 @@ private actor BoundCheckClient {
         case .check(let slot, let address):
             try await start(slot, address, .one)
             return BoundCheckReply(ends: await ends())
+        case .ask(let slot):
+            return BoundCheckReply(ends: [try await ask(slot)])
         case .startChecks(let slot, let address):
             try await start(slot, address, .ten)
             return BoundCheckReply()
         case .pending:
             return BoundCheckReply(isPending: !running.isEmpty && finished == 0 && open.allSatisfy(isPending))
+        case .sockets(let slot, let address):
+            return BoundCheckReply(ends: try await useSockets(slot, address))
         case .stale(let slot, let address):
             return BoundCheckReply(ends: try await useStale(slot, address))
         case .endChecks(let slot):
@@ -181,6 +192,54 @@ private actor BoundCheckClient {
         }
     }
 
+    /// "passed" is the product's own verdict.
+    private func ask(_ slot: Int) async throws -> String {
+        guard running.isEmpty, let resolver = IPAddressLiteral(rawValue: FixtureCheckQuestion.server),
+              let name = DNSDomain(rawValue: FixtureCheckQuestion.name), let answer = IPPrefix(rawValue: FixtureCheckQuestion.answer + "/32")
+        else { throw LaneMessageError.malformedHeader }
+        let check = try CheckDefinition(kind: .resolverQuery(resolver: resolver, name: name, expect: .addressWithin(answer)),
+                                        timeout: .three, scope: .profile(try profile(slot)))
+        await runner.use([check])
+        let outcome = await runner.run(check)
+        guard case .finished(let result) = outcome else { return Self.text(outcome) }
+        return result.verdict == .pass ? "passed" : "failed-" + Self.text(outcome)
+    }
+
+    /// What became of the product's sockets with the current path. Each has to
+    /// say itself that it was used, bound to this tunnel.
+    private func useSockets(_ slot: Int, _ address: String) async throws -> [String] {
+        let profile = try profile(slot)
+        guard let path = paths[slot], states[profile] == .usable(path), let resolver = IPAddressLiteral(rawValue: address),
+              let name = DNSDomain(rawValue: BoundCheckNames.label(BoundCheckNames.query, address) + ".example.test") else { throw LaneMessageError.malformedHeader }
+        func sockets(_ isUsed: OSAllocatedUnfairLock<Bool>) -> TunnelSockets {
+            var binding = TunnelBinding(path: path) { [states] in states.whileCurrent(path, of: profile, $0) }
+            binding.didUse = { descriptor in
+                var index: UInt32 = 0
+                var length = socklen_t(MemoryLayout<UInt32>.size)
+                let isBound = getsockopt(descriptor, IPPROTO_IP, IP_BOUND_IF, &index, &length) == 0 && index == path.interfaceIndex
+                isUsed.withLock { $0 = isBound }
+            }
+            return TunnelSockets(binding: binding)
+        }
+        let (queryUsed, connectionUsed) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: false))
+        let (forQuery, forConnection) = (sockets(queryUsed), sockets(connectionUsed))
+        let query = Task { await forQuery.query(DNSQuestion(name: name, type: .a), resolver: resolver) }
+        let connection = Task { await forConnection.connect(to: resolver, port: 443) }
+        defer {
+            query.cancel()
+            connection.cancel()
+        }
+        // Nothing answers these, so what was sent would wait for ever.
+        try await Task.sleep(for: .seconds(1))
+        query.cancel()
+        connection.cancel()
+        let isRefused = (await query.value == .notSent, await connection.value == .notSent)
+        func end(_ name: String, _ isUsed: OSAllocatedUnfairLock<Bool>, _ isRefused: Bool) -> String {
+            name + (isUsed.withLock { $0 } ? isRefused ? "-not-sent" : "-used" : "-not-reached")
+        }
+        return [end("query", queryUsed, isRefused.0), end("connection", connectionUsed, isRefused.1)]
+    }
+
     /// The period of this path is over, whatever the number now belongs to.
     private func useStale(_ slot: Int, _ address: String) async throws -> [String] {
         let profile = try profile(slot)
@@ -215,9 +274,10 @@ private actor BoundCheckClient {
             switch reason {
             case .notConnected: return "skipped-not-connected"
             case .notReady: return "skipped-not-ready"
-            case .noRoutesInThisBuild: return "skipped-build"
             case .noRoute: return "skipped-no-route"
             case .localNetwork: return "skipped-local-network"
+            case .routedElsewhere: return "skipped-routed-elsewhere"
+            case .routeUnknown: return "skipped-route-unknown"
             case .ipv6: return "skipped-ipv6"
             }
         case .busy, .cancelled: return "not-run"

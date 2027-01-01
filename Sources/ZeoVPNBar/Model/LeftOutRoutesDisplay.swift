@@ -45,21 +45,23 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     let added: [AddedRow]
     /// Where the list comes from, or why it is short or empty.
     let source: String
+    /// What the switch beside a route does. Nil without such a switch, and
+    /// when the VPN's routes are not used: the rows then say it themselves.
+    let switchMeaning: String?
+    let addedMeaning: String
     let warnings: [String]
 
-    /// Whether this build's helper can leave routes out.
+    /// Whether the helper can leave routes out.
     static var isAvailable: Bool {
-        #if ZEOVPN_ROUTE_SLICE
         true
-        #else
-        false
-        #endif
     }
 
-    static let meaning = "On: this VPN may carry the route. Off: its addresses are left out of this VPN, also from its wider routes. "
+    static let meaning = "Each route below has its own switch. On: this VPN may carry the route. Off: its addresses are left out of this VPN, also from its wider routes. "
         + "They may then use another VPN, or your normal network outside any VPN, or have no route at all."
 
-    static let addedMeaning = "Added routes are asked for beside the ones the VPN reports. A route that is off, or that the VPN excludes, still wins. "
+    static let addedBeside = "Added routes are asked for beside the ones the VPN reports. "
+    static let addedAlone = "Only the routes you add here are asked for. "
+    static let addedLimits = "A route that is off, or that the VPN excludes, still wins. "
         + "The VPN's server decides what it lets through. A route to one of the VPN's DNS servers can make names work that you already approved."
 
     /// Says where the traffic goes, not that local devices can be reached.
@@ -94,7 +96,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             let note: String?
             if isOn, let wider = off.first(where: { $0.contains(route) }) {
                 note = "Left out too: it lies inside \(wider.rawValue), which is off"
-            } else if isOn, leftOut.contains(where: { route.contains($0) }) {
+            } else if isOn, usesGatewayRoutes, leftOut.contains(where: { route.contains($0) }) {
                 note = "Allowed without the smaller routes inside it that are off"
             } else if !usesGatewayRoutes {
                 note = isOn ? "Not asked for: the routes this VPN reports are not used" : "Also left out of the routes you add"
@@ -115,6 +117,8 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             } else { nil }
             return AddedRow(route: route, note: note)
         }
+        switchMeaning = usesGatewayRoutes && !rows.isEmpty ? Self.meaning : nil
+        addedMeaning = (usesGatewayRoutes ? Self.addedBeside : Self.addedAlone) + Self.addedLimits
         source = if !isAvailable {
             "This version of the app cannot change routes. What is set here is kept, and has no effect."
         } else if !usesGatewayRoutes {
@@ -139,11 +143,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
         }
         if isAvailable, !usesGatewayRoutes {
             let left = added.filter { route in !off.contains { $0.contains(route) } }
-            #if ZEOVPN_ROUTE_SLICE
             let hasNone = RouteOverlap.leavesNoRoute(added: added, leftOut: leftOut)
-            #else
-            let hasNone = left.isEmpty
-            #endif
             if hasNone {
                 warnings.append(Self.noRoute)
             } else if usesDNS {

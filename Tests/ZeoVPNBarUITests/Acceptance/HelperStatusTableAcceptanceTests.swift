@@ -11,7 +11,9 @@ struct HelperStatusTableAcceptanceTests {
 
     static let probes: [HelperProbeOutcome?] = [nil, .unreachableOrUntrusted, .malformedResponse, .requestIDMismatch]
         + PrivilegedIPCErrorCode.allCases.map { .protocolError($0) }
-        + HelperMode.allCases.flatMap { mode in [UInt16(0), 1, 7].map { .healthy(mode: mode, activeLeaseCount: $0) } }
+        + HelperMode.allCases.flatMap { mode in [UInt16(0), 1, 7].flatMap {
+            [.healthy(mode: mode, activeLeaseCount: $0), .outdated(mode: mode, activeLeaseCount: $0)]
+        } }
 
     /// The D3 table, row by row.
     static func oracle(_ registration: HelperRegistrationObservation?, _ probe: HelperProbeOutcome?) -> HelperStatus {
@@ -25,7 +27,8 @@ struct HelperStatusTableAcceptanceTests {
             switch probe {
             case .unreachableOrUntrusted: return .unreachableOrUntrusted
             case .protocolError(.noCommonProtocolVersion), .protocolError(.protocolVersionMismatch): return .incompatible
-            case .healthy(.quiescing, _): return .paused
+            case .healthy(.quiescing, _), .outdated(.quiescing, _): return .paused
+            case .outdated(.active, let count): return .outdated(activeLeaseCount: count)
             case .healthy(.active, let count): return .ready(activeLeaseCount: count)
             // "other protocol error"; a malformed or mismatched reply; and
             // registration enabled with no probe (never ready on `.enabled` alone).
@@ -38,6 +41,7 @@ struct HelperStatusTableAcceptanceTests {
         switch status {
         case .notIncludedInThisBuild, .removing: return []
         case .ready: return [.removeHelper]
+        case .outdated: return [.openSystemSettings, .checkAgain, .removeHelper]
         case .paused: return [.resumeHelper, .removeHelper]
         case .removalIncomplete: return [.retryRemoval, .removeAnyway]
         case .removalNeedsAttention(.retryLimitReached), .removalNeedsAttention(.permanentCleanupFailure),
@@ -45,7 +49,7 @@ struct HelperStatusTableAcceptanceTests {
             return [.resumeHelper, .checkAgain]
         case .notInstalled: return [.installHelper]
         case .approvalRequired: return [.openSystemSettings, .checkAgain]
-        case .incompatible: return [.openSystemSettings]
+        case .incompatible: return [.openSystemSettings, .checkAgain]
         case .unreachableOrUntrusted: return [.openSystemSettings, .checkAgain]
         // Issue #29: derived from unreachable reads over time, never by resolve.
         case .notResponding: return [.openSystemSettings, .checkAgain]
@@ -73,7 +77,7 @@ struct HelperStatusTableAcceptanceTests {
         #expect(cells == Self.registrations.count * Self.probes.count)
         #expect(cells > 100)
         // Every status the table names was produced at least once.
-        #expect(seen == ["notIncludedInThisBuild", "notInstalled", "approvalRequired", "unreachableOrUntrusted", "incompatible", "unavailable", "paused", "ready"])
+        #expect(seen == ["notIncludedInThisBuild", "notInstalled", "approvalRequired", "unreachableOrUntrusted", "incompatible", "outdated", "unavailable", "paused", "ready"])
     }
 
     @Test("a healthy probe never rescues a non-enabled registration, and nil registration always means not in this build")

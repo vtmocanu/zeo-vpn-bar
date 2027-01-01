@@ -2,6 +2,7 @@ import Darwin
 @testable import EngineRunnerProtocol
 import Foundation
 import OpenVPNChannel
+import os
 import PrivilegedIPC
 import Testing
 import VPNCore
@@ -21,6 +22,8 @@ struct SecretPlacesTests {
         }
     }
 
+    /// The files are those that are there at the end: one that was written and
+    /// removed again meanwhile would not be seen.
     @Test func noMarkerIsInArgumentsEnvironmentFilesOutputLogOrTheHelpersStream() throws {
         let keys = try TestKeys()
         defer { keys.remove() }
@@ -73,6 +76,17 @@ struct SecretPlacesTests {
         let files = try runner.files()
         #expect(files.map(\.lastPathComponent) == [Runner.output])
         for file in files { #expect(Self.found(markers, in: try Data(contentsOf: file)) == []) }
+        // A line of this process is found by the same search, so the search
+        // works. That does not prove that every line of the program was there
+        // to be read: what follows looks through those that the system returns.
+        let control = "control-\(UUID().uuidString)"
+        Logger(subsystem: "openvpn-runner-tests", category: "control").notice("\(control, privacy: .public)")
+        var isFound = false
+        let deadline = ContinuousClock.now + .seconds(20)
+        repeat {
+            isFound = try Runner.systemLog(of: getpid(), since: begin).range(of: Data(control.utf8)) != nil
+        } while !isFound && .now < deadline
+        #expect(isFound, "the search does not find a line that is in the system's log")
         #expect(Self.found(markers, in: try runner.systemLog(since: begin)) == [])
     }
 }
@@ -210,7 +224,9 @@ private final class Runner: @unchecked Sendable {
     }
 
     /// What the system's log has from it.
-    func systemLog(since begin: Date) throws -> Data {
+    func systemLog(since begin: Date) throws -> Data { try Self.systemLog(of: process, since: begin) }
+
+    static func systemLog(of process: pid_t, since begin: Date) throws -> Data {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.dateFormat = "yyyy-MM-dd HH:mm:ss"

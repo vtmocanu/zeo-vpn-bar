@@ -167,6 +167,10 @@ struct RepositorySourceScanTests {
         ],
         routeRule: [
             "Sources/ZeoVPNHelperLaunch/route.c": ["RTM_ADD", "RTM_DELETE", "RTM_CHANGE", "PF_ROUTE", "NET_RT_DUMP"],
+            // PRD #53: a check asks macOS which way ordinary traffic for one
+            // address goes. It only asks (RTM_GET, as any program may); the
+            // bytes it sends are fixed in TunnelCheckTests.
+            "Sources/LocalChecks/RouteQuestion.swift": ["PF_ROUTE"],
         ],
         // PRD #4 M3 D1: the one production store session. It adds a scoped
         // resolver as a temporary value and removes only its own key; it never
@@ -544,6 +548,9 @@ struct RepositorySourceScanTests {
         ("Sources/ZeoVPNHelperLaunch/route.c", "h.rtm_type = RTM_GET;", []),
         ("Sources/ZeoVPNHelperLaunch/route.c", "int mib[] = {CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, 0};", ["routing table access"]),
         ("Sources/ZeoVPNHelperLaunch/interface.c", "int fd = socket(PF_ROUTE, SOCK_RAW, 0);", ["routing table access"]),
+        ("Sources/LocalChecks/RouteQuestion.swift", "let descriptor = socket(PF_ROUTE, SOCK_RAW, AF_INET)", []),
+        ("Sources/LocalChecks/RouteQuestion.swift", "let kind = RTM_ADD", ["routing table access"]),
+        ("Sources/LocalChecks/SystemCheckTransport.swift", "let descriptor = socket(PF_ROUTE, SOCK_RAW, AF_INET)", ["routing table access"]),
         ("Sources/ZeoVPNHelper/Engine/EngineSupervisor.swift", "let kind = RTM_ADD", ["routing table access"]),
         ("Sources/ZeoVPNHelper/Networking/Resolver.swift", "SCDynamicStoreSetValue(store, key, value)", ["dynamic store write"]),
         ("Sources/ZeoVPNHelper/Networking/Resolver.swift", "let key = \"Setup:/Network/Service\"", ["network setup key"]),

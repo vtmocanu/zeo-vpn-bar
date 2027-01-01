@@ -89,6 +89,26 @@ struct LeftOutRoutesTests {
         #expect(reaches.warnings.isEmpty && reaches.added.map(\.note) == [nil])
     }
 
+    @Test("the switch beside a route is explained only where there is one, and added routes are beside the VPN's only when those are used")
+    func meanings() {
+        func display(_ reported: ReportedNetwork?, off: Set<IPPrefix> = [], uses: Bool = true) -> LeftOutRoutesDisplay {
+            LeftOutRoutesDisplay(reported: reported, shown: off, leftOut: off, usesGatewayRoutes: uses, isAvailable: true)
+        }
+        let one = routes("198.51.100.0/24")
+        #expect(display(reported).switchMeaning?.hasPrefix("Each route below has its own switch.") == true)
+        #expect(display(nil, off: one).switchMeaning != nil)
+        #expect(display(nil).switchMeaning == nil)
+        // One that is off still has a row, and its note says what that means.
+        let alone = display(reported, off: one, uses: false)
+        #expect(alone.rows.count == 1 && alone.switchMeaning == nil)
+        // Switched on again, with a smaller one inside it still off: not asked for either.
+        let nested = LeftOutRoutesDisplay(reported: reported, shown: one, leftOut: routes("198.51.100.64/26"), usesGatewayRoutes: false, isAvailable: true)
+        #expect(nested.rows.map(\.isOn) == [true, false])
+        #expect(nested.rows.map(\.note) == ["Not asked for: the routes this VPN reports are not used", "Also left out of the routes you add"])
+        #expect(alone.addedMeaning.hasPrefix("Only the routes you add here are asked for. A route that is off,"))
+        #expect(display(reported).addedMeaning.hasPrefix("Added routes are asked for beside the ones the VPN reports. A route that is off,"))
+    }
+
     @Test("the user's own DNS servers are known without a connection, and routes that are off count together")
     func ownServersWithoutAReport() async throws {
         let own = [IPAddressLiteral(rawValue: "192.0.2.53")!]
@@ -102,11 +122,9 @@ struct LeftOutRoutesTests {
             #expect(off.source.hasPrefix("Connect once") == (reported == nil))
         }
         // Two halves together are only counted in builds with routes.
-        #if ZEOVPN_ROUTE_SLICE
         let halves = LeftOutRoutesDisplay(reported: nil, shown: [], leftOut: routes("198.51.100.0/25", "198.51.100.128/25"),
                                           added: routes("198.51.100.0/24"), usesGatewayRoutes: false, isAvailable: true)
         #expect(halves.warnings == [LeftOutRoutesDisplay.noRoute])
-        #endif
 
         let profile = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [profile])
@@ -231,6 +249,19 @@ struct LeftOutRoutesTests {
         #expect(idle == "Changes apply the next time this VPN connects.")
         #expect(connected == "Changes apply the next time this VPN connects. To apply them now, save, then disconnect and connect again.")
         #expect(LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: false) == nil)
+    }
+
+    @Test("which note says when a change counts: always the one about routes on the Routes and DNS tab, the general one elsewhere during a connection")
+    func appliesNote() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(ProfileEditorView.appliesNote(on: .routes, of: editor) == LeftOutRoutesDisplay.applies(whileConnected: false))
+        #expect(ProfileEditorView.appliesNote(on: .general, of: editor) == nil)
+        h.model.runtimeStates[profile.id] = .connected(AttemptID())
+        #expect(ProfileEditorView.appliesNote(on: .routes, of: editor) == LeftOutRoutesDisplay.applies(whileConnected: true))
+        #expect(ProfileEditorView.appliesNote(on: .signInAndTrust, of: editor)?.contains("client certificate") == true)
     }
 
     @Test("a typed route is added, saved and removed again; the profile is then exactly as it was")

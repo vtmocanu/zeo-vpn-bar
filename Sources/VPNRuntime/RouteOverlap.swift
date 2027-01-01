@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import CryptoKit
 import Foundation
 import PrivilegedIPC
@@ -187,7 +186,9 @@ public struct RouteOverlap: Equatable, Sendable {
     /// steps. When its list of skips was cut, some of them may not be there.
     static func routes(_ metadata: EngineNetworkMetadata, added: [IPPrefix] = [], excludes: [IPPrefix],
                        skipped: [EngineNetworkReport.Skipped]) -> [AddressBlock] {
-        let skips = Set(skipped.map { AddressBlock($0.prefix) })
+        // A route that the VPN keeps although a local network has the range too
+        // is listed only to say so: it is installed.
+        let skips = Set(skipped.filter { $0.reason != .localNetworkKept }.map { AddressBlock($0.prefix) })
         // `0.0.0.0/32`, which the helper ignores as an exclude, lies in a
         // special range anyway.
         let removed = AddressRange.joined((specialPrefixes + excludes).map { AddressBlock($0).range })
@@ -244,4 +245,3 @@ public struct RouteOverlap: Equatable, Sendable {
         }
     }
 }
-#endif

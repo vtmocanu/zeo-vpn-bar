@@ -1,6 +1,4 @@
-#if ZEOVPN_ROUTE_SLICE
 import PrivilegedIPC
-#endif
 import VPNCore
 import VPNRuntime
 
@@ -8,6 +6,10 @@ import VPNRuntime
 enum ConnectUnavailableReason: Equatable, Sendable {
     case storeUnavailable
     case helperNotReady
+    /// The helper is paused, probably for this VPN's own open cleanup.
+    case ownCleanupOpen
+    /// The same, for the open cleanup of the VPNs with these names.
+    case waitsForCleanup([String])
     case cleanupRecordsNeedRecovery
     case deletionPending
     case busy
@@ -22,6 +24,8 @@ enum ConnectUnavailableReason: Equatable, Sendable {
         switch self {
         case .storeUnavailable: return "Connecting waits until profile storage is recovered."
         case .helperNotReady: return "Connecting needs the privileged helper."
+        case .ownCleanupOpen: return CleanupHold.own
+        case .waitsForCleanup(let names): return CleanupHold.text(names)
         case .cleanupRecordsNeedRecovery: return "Connecting waits until the cleanup records are recovered."
         case .deletionPending: return "This profile is being deleted."
         case .busy: return "Disconnecting…"
@@ -91,7 +95,10 @@ extension AppModel {
         case .unavailable?: return .unavailable(.settingsUnavailable)
         case nil: return .unavailable(.checkingSettings)
         }
-        if !helperStatus.allowsPrivilegedActions { return .unavailable(.helperNotReady) }
+        if !helperStatus.allowsPrivilegedActions {
+            guard let hold = cleanupHold else { return .unavailable(.helperNotReady) }
+            return .unavailable(hold.ids.contains(profile.id) ? .ownCleanupOpen : .waitsForCleanup(hold.names))
+        }
         return .connect
     }
 
@@ -221,6 +228,7 @@ enum RuntimeText {
         case .interfaceUnavailable: return "no tunnel interface was available"
         case .identityUnavailable: return "no engine identity was available"
         case .identityFileFailed: return "the client certificate could not be used"
+        case .certificatePassphrase: return "the passphrase does not open the client certificate"
         case .launchFailed: return "the engine could not be started"
         case .engineCrashed: return "the engine stopped unexpectedly"
         case .engineExited: return "the engine exited"
@@ -240,11 +248,12 @@ enum RuntimeText {
         case .noCommonCipher: return "the server and this profile have no common encryption"
         case .serverTooOld: return "the server is too old"
         case .serverCompression: return "the server demands compression that this profile does not allow"
+        case .handshakeFailed: return "the server answered, but no connection came about"
+        case .serverEnded: return "the server ended the connection, or it was unused for too long"
+        case .networkSettingsChanged: return "the VPN's network settings changed on reconnect"
         case .exclusionUnreadable: return "the server keeps a range out of the VPN that the app cannot read"
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: return "the route plan failed"
         case .routeSliceBusy: return "Disconnect incompatible connections or let helper recovery finish, then try again."
-        #endif
         }
     }
 }

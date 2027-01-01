@@ -13,9 +13,12 @@
 # outside ASCII depends on it; without one the check fails rather than miss
 # the literal's other-case forms.
 #
-# Scanned: file contents and path names in every commit reachable from any ref
-# or HEAD, the index, commit messages, author and committer identities, ref
-# names, and annotated tags. All matching goes through git's own fixed-string,
+# Scanned: file contents, targets of symbolic links and path names in every
+# commit reachable from any ref or HEAD, the index, commit messages, author and
+# committer identities, ref names, and annotated tags. Messages and identities
+# are searched as UTF-8, whatever the repository's own settings say. A file that
+# git cannot read fails the check, with the file's name, and so does an index
+# with an unfinished merge. All matching goes through git's own fixed-string,
 # ignore-case matcher. Findings name the pattern by its index and the location
 # by SHA and path:line. The matched text is never printed, a path that itself
 # matches a pattern is withheld, and control characters in printed paths are
@@ -23,7 +26,7 @@
 #
 # Before scanning, the script plants every literal in a temporary repository
 # (a committed-then-deleted file, a commit message, an identity, a path, a tag,
-# a ref, the index, a commit reachable only from a branch other than HEAD, and
+# a ref, the index, a link's target, a commit reachable only from a branch other than HEAD, and
 # a case-swapped copy) and requires the same scan to find each one, so a scan
 # that silently matches nothing fails instead of passing. That repository holds
 # the real literals while the script runs; it lives in a mktemp -d directory
@@ -137,9 +140,13 @@ tag_lines="$temp_dir/tag-lines"
 tag_line_objects="$temp_dir/tag-line-objects"
 index_paths="$temp_dir/index-paths"
 line_numbers="$temp_dir/line-numbers"
+link_places="$temp_dir/link-places"
+link_lines="$temp_dir/link-lines"
+link_blobs="$temp_dir/link-blobs"
+grep_errors="$temp_dir/grep-errors"
 
 g() {
-    git -C "$repo" -c core.quotePath=false -c color.ui=never "$@" </dev/null
+    git -C "$repo" -c core.quotePath=false -c color.ui=never -c i18n.logOutputEncoding=UTF-8 "$@" </dev/null
 }
 
 line_count() {
@@ -202,12 +209,16 @@ prepare() {
 
     : >"$paths"
     : >"$path_shas"
+    : >"$link_places"
     local rev
     while IFS= read -r rev; do
         g ls-tree -r -z --full-tree --name-only "$rev" >"$temp_dir/tree" || fail "git ls-tree failed"
         tr '\0' '\n' <"$temp_dir/tree" >"$temp_dir/tree-lines"
         cat "$temp_dir/tree-lines" >>"$paths"
         awk -v rev="$rev" '{ print rev }' "$temp_dir/tree-lines" >>"$path_shas"
+        g ls-tree -r -z --full-tree "$rev" >"$temp_dir/tree" || fail "git ls-tree failed"
+        records_of "$temp_dir/tree" \
+            | LC_ALL=C awk -v rev="$rev" '$1 == "120000" && $2 == "blob" { print $3, rev }' >>"$link_places"
     done <"$revs"
 
     g log --all --no-show-signature --format=%H >"$log_shas" || fail "git log failed"
@@ -234,6 +245,73 @@ prepare() {
     done <"$ref_types"
     g ls-files -z >"$temp_dir/index" || fail "git ls-files failed"
     tr '\0' '\n' <"$temp_dir/index" >"$index_paths"
+    read_links
+}
+
+# Prints git's NUL-separated records in $1 one per line. A newline inside a
+# file name becomes the control character 1, so that it cannot start a record.
+records_of() {
+    LC_ALL=C tr '\000\n' '\n\001' <"$1"
+}
+
+# Every symbolic link's target, each line beside its object. link_places says
+# which commits, or the index, hold the object.
+read_links() {
+    local object
+    g ls-files -u -z >"$temp_dir/index" || fail "git ls-files failed"
+    # git grep leaves the files of an unfinished merge out without a word.
+    [ ! -s "$temp_dir/index" ] || fail 'the index has an unfinished merge; finish or abort it first'
+    g ls-files -s -z >"$temp_dir/index" || fail "git ls-files failed"
+    records_of "$temp_dir/index" \
+        | LC_ALL=C awk '$1 == "120000" { print $2, "index" }' >>"$link_places"
+    : >"$link_lines"
+    : >"$link_blobs"
+    cut -d ' ' -f 1 "$link_places" | sort -u >"$temp_dir/link-objects"
+    while IFS= read -r object; do
+        g cat-file blob "$object" >"$temp_dir/link" || fail "git could not read the target of a link: $object"
+        printf '\n' >>"$temp_dir/link"
+        cat "$temp_dir/link" >>"$link_lines"
+        awk -v object="$object" '{ print object }' "$temp_dir/link" >>"$link_blobs"
+    done <"$temp_dir/link-objects"
+}
+
+# git grep says on stderr that it could not read a file, and then counts it as
+# one without a match, or gives up. Fails with the file's name, which is looked
+# up by the object that git names at a fixed place in its own message, never by
+# something in a file name. $1 is the pattern's index; the rest are the
+# commits that were read, or nothing for the index.
+refuse_unread() {
+    local index="$1" object commit name
+    shift
+    [ -s "$grep_errors" ] || return 0
+    LC_ALL=C sed -n -E \
+        -e "s/^error: .*': unable to read ([0-9a-f]{40,64})\$/\1/p" \
+        -e 's/^(error|fatal): loose object ([0-9a-f]{40,64}) \(stored in .*/\2/p' \
+        "$grep_errors" | sort -u >"$temp_dir/unread-objects"
+    while IFS= read -r object; do
+        if [ "$#" -eq 0 ]; then
+            g ls-files -s -z >"$temp_dir/tree" || fail "git ls-files failed"
+            name="$(object_name 2 "$object")"
+            [ -z "$name" ] || fail_unread "$name" 'the index'
+        fi
+        for commit in "$@"; do
+            g ls-tree -r -z --full-tree "$commit" >"$temp_dir/tree" || fail "git ls-tree failed"
+            name="$(object_name 3 "$object")"
+            [ -z "$name" ] || fail_unread "$name" "commit $commit"
+        done
+    done <"$temp_dir/unread-objects"
+    fail "git grep reported a problem while it read the files, so some may be unread (pattern $index)"
+}
+
+# Prints the first path in $temp_dir/tree whose object, in field $1, is $2.
+object_name() {
+    records_of "$temp_dir/tree" | LC_ALL=C awk -v field="$1" -v object="$2" \
+        '$field == object && !found { sub(/^[^\t]*\t/, ""); print; found = 1 }'
+}
+
+fail_unread() {
+    show_path "$1"
+    fail "git could not read the file $shown_path in $2"
 }
 
 # git grep over one batch of commits. Revisions come before the closing --, so
@@ -241,7 +319,8 @@ prepare() {
 grep_commits() {
     local index="$1" literal="$2" rc=0 hit
     shift 2
-    g grep -l -z -i -F -e "$literal" "$@" -- >"$temp_dir/grep-hits" 2>/dev/null || rc=$?
+    g grep -l -z -i -F -e "$literal" "$@" -- >"$temp_dir/grep-hits" 2>"$grep_errors" || rc=$?
+    refuse_unread "$index" "$@"
     [ "$rc" -le 1 ] || fail "git grep failed (exit $rc) for pattern $index"
     cp "$temp_dir/grep-hits" "$temp_dir/grep-batch"
     while IFS= read -r -d '' hit; do
@@ -277,6 +356,11 @@ scan_pattern() {
     match_file "$(basename "$paths")" "$literal"
     values_at "$path_shas" | sort -u | awk -v i="$index" '{ print "pattern " i ": path " $0 }'
 
+    match_file "$(basename "$link_lines")" "$literal"
+    values_at "$link_blobs" | sort -u >"$temp_dir/link-hits"
+    awk -v i="$index" 'FILENAME == ARGV[1] { hit[$1]; next } $1 in hit { print "pattern " i ": link " $2 }' \
+        "$temp_dir/link-hits" "$link_places" | sort -u
+
     g log --all --no-show-signature -F -i --grep="$literal" --format=%H >"$temp_dir/messages" \
         || fail "git log --grep failed for pattern $index"
     awk -v i="$index" '{ print "pattern " i ": message " $0 }' "$temp_dir/messages"
@@ -292,7 +376,8 @@ scan_pattern() {
     match_file "$(basename "$tag_lines")" "$literal"
     values_at "$tag_line_objects" | sort -u | awk -v i="$index" '{ print "pattern " i ": tag " $0 }'
 
-    g grep --cached -l -z -i -F -e "$literal" -- >"$temp_dir/grep-hits" 2>/dev/null || rc=$?
+    g grep --cached -l -z -i -F -e "$literal" -- >"$temp_dir/grep-hits" 2>"$grep_errors" || rc=$?
+    refuse_unread "$index"
     [ "$rc" -le 1 ] || fail "git grep --cached failed (exit $rc) for pattern $index"
     cp "$temp_dir/grep-hits" "$temp_dir/grep-batch"
     while IFS= read -r -d '' hit; do
@@ -421,7 +506,8 @@ build_control() {
         # A root commit reachable only from its own branch, never from HEAD.
         blob="$(printf 'left %s right\n' "$literal" | cg hash-object -w --stdin)" \
             || fail "control: git hash-object failed"
-        tree="$(printf '100644 blob %s\tside-%s.txt\n' "$blob" "$index" | cg mktree)" \
+        tree="$(printf '100644 blob %s\tside-%s.txt\n120000 blob %s\tlink-%s\n' \
+            "$blob" "$index" "$blob" "$index" | cg mktree)" \
             || fail "control: git mktree failed"
         side="$(cg commit-tree -m "control $literal" "$tree")" \
             || fail "control: git commit-tree failed"
@@ -430,6 +516,7 @@ build_control() {
         show_path "side-$index.txt"
         printf 'pattern %s: tree %s:%s:1\n' "$index" "$side" "$shown_path" >>"$expected"
         printf 'pattern %s: message %s\n' "$index" "$side" >>"$expected"
+        printf 'pattern %s: link %s\n' "$index" "$side" >>"$expected"
 
         mkdir -p "$control/ctl"
         printf 'left %s right\n' "$literal" >"$control/ctl/index-$index.txt"

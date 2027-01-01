@@ -36,7 +36,6 @@ extension AppModel {
     }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 extension AppModel {
     /// Nil below the limit, and while it is not known: before the helper's
     /// report, and while a tunnel recovers. On the VPN's own page there is no
@@ -50,8 +49,3 @@ extension AppModel {
         return LargeShareDisplay(id: profileID, name: name, percent: share.percent, isComplete: share.isComplete)
     }
 }
-#else
-extension AppModel {
-    func largeShare(of profileID: ProfileID, name: String? = nil) -> LargeShareDisplay? { nil }
-}
-#endif

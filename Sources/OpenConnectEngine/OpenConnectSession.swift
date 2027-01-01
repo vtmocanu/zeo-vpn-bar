@@ -27,6 +27,8 @@ actor OpenConnectSession: EngineSession {
     private var engineStarted = false
     private var engineStop: Task<Void, Never>?
     private var polling: Task<Void, Never>?
+    private var certificateCheck: Task<Bool, Never>?
+    private let certificateCheckLimit: Duration
     private var lastStatus: EngineStatusResult?
     private var helperDiagnostics: [EngineDiagnosticLine] = []
     private var helperDiagnosticsAppended: UInt64?
@@ -35,14 +37,12 @@ actor OpenConnectSession: EngineSession {
     /// Every app-side line appended this attempt, retained or not.
     private var diagnosticsAppended: UInt64 = 0
     private var diagnosticBudget: RunnerStreamBudget
-    #if ZEOVPN_ROUTE_SLICE
     private nonisolated let network = NetworkSnapshotBox()
     private var lastEmittedNetwork: EngineNetworkReport?
     /// The latest answered yes, and the one that a report was last newer than.
     private var namesAnswer: NamesAnswerID?
     private var reportedNamesAnswer: NamesAnswerID?
     nonisolated var networkSnapshot: EngineNetworkSnapshot { network.snapshot }
-    #endif
 
     var diagnosticSnapshot: [EngineDiagnosticLine] { diagnostics }
     var authTerminationStatus: Int32? { connection?.terminationStatus }
@@ -82,13 +82,15 @@ actor OpenConnectSession: EngineSession {
     }
 
     init(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle,
-         profileStore: ProfileStore, paths: ProfileStorePaths, launcher: AuthRunnerLauncher) {
+         profileStore: ProfileStore, paths: ProfileStorePaths, launcher: AuthRunnerLauncher,
+         certificateCheckLimit: Duration = .seconds(5)) {
         self.profile = profile
         self.attemptID = attemptID
         self.lease = lease
         self.profileStore = profileStore
         self.paths = paths
         self.launcher = launcher
+        self.certificateCheckLimit = certificateCheckLimit
         diagnosticBudget = launcher.diagnosticBudget()
         (events, output) = AsyncStream.makeStream(of: EngineEvent.self)
     }
@@ -114,7 +116,13 @@ actor OpenConnectSession: EngineSession {
                 // Read and validate the copy before launching a child. The helper
                 // receives a fresh bounded read below, after auth succeeds.
                 let bytes = try await readIdentity(identity)
-                _ = consume bytes
+                guard !stopping else { return }
+                let entry = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
+                if await isWrongPassphrase(entry, for: bytes) {
+                    if !stopping { emit(.failed(.certificatePassphrase)) }
+                    output.finish()
+                    return
+                }
                 guard !stopping else { return }
                 passphrase = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
                 identityPath = RunnerFilePath(rawValue: paths.identityFile(identity).path)
@@ -184,9 +192,7 @@ actor OpenConnectSession: EngineSession {
                         let passphrase = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
                         identity = try EngineClientIdentity(passphrase: passphrase, pkcs12: pkcs12)
                     } else { identity = nil }
-                    // Only a route-slice helper applies routes and DNS, so
-                    // only it is told what the user changed about them.
-                    #if ZEOVPN_ROUTE_SLICE
+                    // What the user changed about routes and DNS.
                     let excludedRoutes = profile.networkPolicyExtension?.excludedRoutes ?? []
                     let includedRoutes = profile.networkPolicyExtension?.includedRoutes ?? []
                     let extraDomains = profile.networkPolicyExtension?.extraDomains ?? []
@@ -194,11 +200,6 @@ actor OpenConnectSession: EngineSession {
                     let gateways = ProfileGateways(endpoints: profile.endpoints, keys: settings.serverPins)
                     let usesGatewayNames = profile.networkPolicyExtension?.usesGatewayNames ?? true
                     let usesGatewayRoutes = profile.networkPolicyExtension?.usesGatewayRoutes ?? true
-                    #else
-                    let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = []
-                    let dnsServers: [IPAddressLiteral] = [], gateways: ProfileGateways? = nil
-                    let usesGatewayNames = true, usesGatewayRoutes = true
-                    #endif
                     let parameters = try EngineStartParameters(
                         engineProtocol: settings.engineProtocol, connectURL: connectURL, gatewayAddress: gateway,
                         serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes,
@@ -206,10 +207,8 @@ actor OpenConnectSession: EngineSession {
                         usesGatewayNames: usesGatewayNames, usesGatewayRoutes: usesGatewayRoutes
                     )
                     guard !stopping else { return }
-                    #if ZEOVPN_ROUTE_SLICE
                     // Before sending: a lost reply can still leave routes applied.
                     network.markStartSent()
-                    #endif
                     let result = await lease.start(parameters)
                     switch result {
                     case .success:
@@ -255,6 +254,23 @@ actor OpenConnectSession: EngineSession {
         return builder.finish()
     }
 
+    /// Asks the check that the import uses, before anything reaches the network.
+    /// It ends at the limit and with ``stop()``; then nothing is known.
+    private func isWrongPassphrase(_ passphrase: consuming SecretBytes, for contents: consuming SecretBytes) async -> Bool {
+        let entry = AuthFrameHandoff(passphrase), file = AuthFrameHandoff(contents)
+        let check = Task { [profileStore] in
+            guard let passphrase = entry.take(), let contents = file.take() else { return false }
+            return await profileStore.isWrongPassphrase(passphrase, for: contents)
+        }
+        certificateCheck = check
+        let limit = Task { [certificateCheckLimit] in
+            do { try await Task.sleep(for: certificateCheckLimit) } catch { return }
+            check.cancel()
+        }
+        defer { limit.cancel(); certificateCheck = nil }
+        return await check.value
+    }
+
     private func readIdentity(_ id: ClientIdentityID) async throws -> SecretBytes {
         do { return try await profileStore.readClientIdentity(id) }
         catch { throw AuthIdentityReadError.unavailable }
@@ -283,6 +299,7 @@ actor OpenConnectSession: EngineSession {
         stopping = true
         prompt = nil
         polling?.cancel()
+        certificateCheck?.cancel()
         if let connection {
             // The finish backstop starts independently of a blocked writer.
             async let finished: Void = connection.finish()
@@ -304,10 +321,8 @@ actor OpenConnectSession: EngineSession {
     func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID) async -> EngineCallOutcome<DNSApproveResult> {
         guard engineStarted, !stopping else { return .leaseReleased }
         let outcome = await lease.approveNames(digest)
-        #if ZEOVPN_ROUTE_SLICE
         // Also after a lost answer: the helper can have taken the yes.
         namesAnswer = answer
-        #endif
         return outcome
     }
 
@@ -315,25 +330,16 @@ actor OpenConnectSession: EngineSession {
         guard engineStarted else { return }
         if let engineStop { await engineStop.value; return }
         let lease = lease
-        #if ZEOVPN_ROUTE_SLICE
         let network = network
-        #endif
         let task = Task {
             switch await lease.stop() {
-            #if ZEOVPN_ROUTE_SLICE
             // A stop result carries no report: read the final one below.
             case .success: break
-            #else
-            case .success(let result) where result.engineState == .exited: return
-            case .success: break
-            #endif
             case .failed, .leaseReleased: return
             }
             while true {
                 let status = await lease.status()
-                #if ZEOVPN_ROUTE_SLICE
                 if case .success(let result) = status { network.record(result.network) }
-                #endif
                 switch status {
                 case .success(let result) where result.engineState == .exited: return
                 case .success: break
@@ -350,11 +356,9 @@ actor OpenConnectSession: EngineSession {
         var wasUp = false
         defer { output.finish() }
         while !stopping {
-            #if ZEOVPN_ROUTE_SLICE
             // Before the status is asked for: one already under way can be
             // older than the answer.
             let answered = namesAnswer
-            #endif
             switch await lease.status() {
             case .success(let status):
                 guard !stopping else { return }
@@ -362,7 +366,6 @@ actor OpenConnectSession: EngineSession {
                 // At its highest value the count stands still and says nothing.
                 helperDiagnosticsAppended = status.diagnosticsAppended.flatMap { $0 < EngineWireLimits.diagnosticsMaximumCount ? $0 : nil }
                 publishDiagnostics()
-                #if ZEOVPN_ROUTE_SLICE
                 // Before any state event, so the details are complete before
                 // tunnelUp and the terminal facts arrive before failed.
                 network.record(status.network)
@@ -374,7 +377,6 @@ actor OpenConnectSession: EngineSession {
                     reportedNamesAnswer = answered
                     emit(.namesAnswerReported(answered))
                 }
-                #endif
                 switch status.engineState {
                 case .up:
                     guard let name = status.interfaceName, let metadata = status.metadata else {
@@ -429,6 +431,7 @@ actor OpenConnectSession: EngineSession {
     static func authFailure(_ code: AuthFailureCode, cancellationRequested: Bool = false) -> EngineEventKind? {
         switch code {
         case .authenticationRejected: .authenticationRejected
+        case .certificatePassphrase: .failed(.certificatePassphrase)
         case .cancelled: cancellationRequested ? nil : .failed(.engineCrashed)
         case .pinMismatch: .failed(.pinMismatch)
         case .samlRequired: .failed(.samlRequired)

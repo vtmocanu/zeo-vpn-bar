@@ -47,13 +47,9 @@ extension AppModel {
     /// takeover that failed leaves the other routes in place; an address
     /// without one is skipped.
     nonisolated static func usableInterface(_ details: RuntimeConnectionDetails) -> TunnelInterfaceName? {
-#if ZEOVPN_ROUTE_SLICE
         guard details.attemptID != nil, !details.isReconnecting, let report = details.network,
               report.failure == nil || report.failure == .takeoverFailed else { return nil }
         return details.interfaceName
-#else
-        return nil
-#endif
     }
 
     /// The ranges that a local network has instead of the VPN. Not one whose
@@ -63,7 +59,6 @@ extension AppModel {
         Set((report?.skipped ?? []).filter { [.localNetwork, .localNetworkUnreachable].contains($0.reason) }.map(\.prefix))
     }
 
-#if ZEOVPN_ROUTE_SLICE
     /// Usable only while connected, with details of the same attempt that
     /// allow it.
     private func tunnel(of id: ProfileID) -> TunnelState {
@@ -85,7 +80,4 @@ extension AppModel {
             return .unavailable(.notConnected)
         }
     }
-#else
-    private func tunnel(of id: ProfileID) -> TunnelState { .unavailable(.noRoutesInThisBuild) }
-#endif
 }

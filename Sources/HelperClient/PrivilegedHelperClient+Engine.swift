@@ -9,16 +9,17 @@ import VPNCore
 /// on a session negotiated below the operation's protocol version it throws
 /// `unknownOperation`, as the helper would answer; either way nothing is sent.
 extension PrivilegedHelperClient {
+    /// Whether the helper agreed on the version that a start needs. An older
+    /// one still reports its health, stops engines, pauses and resumes.
+    public var canStartEngines: Bool { PrivilegedIPCWireContract.isRouteSlice(selectedProtocolVersion) }
+
     public func startEngine(_ request: consuming EngineStartRequest) async throws -> EngineStartResult {
         try requireVersion(for: .engineStart)
-        #if ZEOVPN_ROUTE_SLICE
-        // A route-slice app never falls back to an ordinary connection: an
-        // older or unflagged helper negotiated below the slice version gets
-        // no start, and so no credentials.
-        guard PrivilegedIPCWireContract.isRouteSlice(selectedProtocolVersion) else {
+        // The app never falls back to a connection without routes: a helper
+        // that agreed on a lower version gets no start, and so no credentials.
+        guard canStartEngines else {
             throw PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .noCommonProtocolVersion))
         }
-        #endif
         let requestID = RequestID()
         let frame = try Self.encoded {
             try WireEnvelopeCodec.encodeEngineStartRequest(

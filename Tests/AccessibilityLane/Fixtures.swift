@@ -72,7 +72,7 @@ enum AXFixtures {
     static let diagnostic = "AX-diagnostic **literal** [label](https://example.com)"
     static var sanitizedValues: [String] { rawValues.map { GatewayDisplayText($0, maximumCharacters: 1024).value } }
     static var requiredValues: [String] {
-        sanitizedValues + [diagnostic, "Connection details", "Diagnostics", "Received, not applied", "192.0.2.10/32", "1400", "domain.example.com", overdraw,
+        sanitizedValues + [diagnostic, "Connection details", "Diagnostics", "Waiting for the helper's report on routes and DNS.", "192.0.2.10/32", "1400", "domain.example.com", overdraw,
                            "Server asks a question", "utun256 · 192.0.2.10", "Answer, AX-profile B",
                            "Reported by the VPN gateway", "Waiting for the Keychain", "Try again",
                            FailureCopy(.pinMismatch).explanation, "Cancel reconnecting"] + setupTexts + helperTexts + [certificateWarning]

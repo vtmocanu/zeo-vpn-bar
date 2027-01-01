@@ -69,11 +69,15 @@ mv "$glob_tree" "$tree"
 mkdir "$temporary/config"
 printf '// neutral comment\nDEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$temporary/config/local"
 "$checker" --copy-signing "$temporary/config/local" "$temporary/config/copied"
-[[ -z "$("$checker" --app-identifier "$temporary/config/local")" ]] || { printf 'unset app identifier was reported\n' >&2; exit 1; }
+# Calls of their own: inside [[ ]] a failed one would only be an empty text.
+unset_identifier="$("$checker" --app-identifier "$temporary/config/local")"
+[[ -z "$unset_identifier" ]] || { printf 'unset app identifier was reported\n' >&2; exit 1; }
 cp "$temporary/config/local" "$temporary/config/own"
 printf 'ZEO_APP_BUNDLE_IDENTIFIER = com.example.my-zeo // note\n' >>"$temporary/config/own"
 [[ "$("$checker" --app-identifier "$temporary/config/own")" == com.example.my-zeo ]] || { printf 'app identifier was not reported\n' >&2; exit 1; }
-[[ "$("$checker" --signing-values "$temporary/config/own")" == "$("$checker" --signing-values "$temporary/config/local")" ]]
+own_values="$("$checker" --signing-values "$temporary/config/own")"
+local_values="$("$checker" --signing-values "$temporary/config/local")"
+[[ -n "$local_values" && "$own_values" == "$local_values" ]] || { printf 'the app identifier changed the signing values\n' >&2; exit 1; }
 expect_bad_identifier() {
     local diagnosis="$1"; shift
     cp "$temporary/config/local" "$temporary/config/bad-identifier"

@@ -42,19 +42,19 @@ final class ResolverStoreDouble: @unchecked Sendable {
         private let generation: Int
         private var closed = false
         /// The next call fails with this, once; the session stays usable.
-        var failNext: ResolverStoreError?
+        @Guarded var failNext: ResolverStoreError? = nil
         /// The next add takes effect and then reports this error, once: the
         /// caller cannot tell from the error whether the add happened.
-        var failAfterAdd: ResolverStoreError?
+        @Guarded var failAfterAdd: ResolverStoreError? = nil
         private var addCount = 0, removeCount = 0
         /// Removes attempted through this session.
         var removes: Int { store.lock.withLock { removeCount } }
         /// Adds attempted through this session.
         var adds: Int { store.lock.withLock { addCount } }
         /// Runs after each add, outside the store lock.
-        var onAdd: (@Sendable () -> Void)?
+        @Guarded var onAdd: (@Sendable () -> Void)? = nil
         /// Runs at the start of every close call, outside the store lock.
-        var onClose: (@Sendable () -> Void)?
+        @Guarded var onClose: (@Sendable () -> Void)? = nil
 
         init(store: ResolverStoreDouble, generation: Int) {
             self.store = store
@@ -65,7 +65,7 @@ final class ResolverStoreDouble: @unchecked Sendable {
         private func refusal() -> ResolverStoreError? {
             if closed { return .closed }
             if generation != store.generation { return .sessionInvalid }
-            if let failure = failNext { failNext = nil; return failure }
+            if let failure = $failNext.take() { return failure }
             return nil
         }
 
@@ -76,7 +76,7 @@ final class ResolverStoreDouble: @unchecked Sendable {
                 if store.values[key] != nil { return .exists }
                 store.values[key] = .entry(entry)
                 store.owners[key] = ObjectIdentifier(self)
-                if let failure = failAfterAdd { failAfterAdd = nil; return failure }
+                if let failure = $failAfterAdd.take() { return failure }
                 return nil
             }
             onAdd?()

@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import FixtureDNSRecord
 import Foundation
@@ -303,4 +302,3 @@ struct DNSApprovalStoreTests {
         #expect(try opened.store.writeApproval(approval(subject())) == .saved && opened.read() == approval(subject()))
     }
 }
-#endif

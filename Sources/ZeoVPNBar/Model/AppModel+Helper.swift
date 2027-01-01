@@ -66,12 +66,19 @@ extension AppModel {
             spacing: helperUnresponsiveSpacing
         )
         setUnresponsiveEpisode(episode)
-        // Manual recovery ends when the helper is ready or explicitly not
+        // Manual recovery ends when the helper is active or explicitly not
         // registered. A transient notFound or unreachable read preserves the
         // phase for the next paused read.
         if helperRemovalPhase == .needsAttention(.manualRecovery),
            Self.endsManualRecovery(resolved, registration: observation.registration) {
             setHelperRemovalPhase(nil)
+        }
+        // Not during the removal: the helper still reads ready until it pauses.
+        if helperRemovalUnresolved, helperRemovalPhase == nil {
+            switch resolved {
+            case .ready, .outdated, .notInstalled: helperRemovalUnresolved = false
+            default: break
+            }
         }
         helperStatus = HelperStatus.overlay(status, phase: helperRemovalPhase)
         helperPublishedGeneration = generation
@@ -87,10 +94,11 @@ extension AppModel {
             }
         }
         evaluateHelperWaiters()
+        rereadWhileCleanupHolds()
     }
 
     func performHelperAction(_ action: HelperAction) async {
-        guard !isStopped, helperStatus.actions.contains(action) else { return }
+        guard !isStopped, offeredHelperActions.contains(action) || helperStatus.actions.contains(action) else { return }
         switch action {
         case .installHelper:
             _ = await installHelper()
@@ -166,8 +174,10 @@ extension AppModel {
     }
 
     private static func endsManualRecovery(_ resolved: HelperStatus, registration: HelperRegistrationObservation?) -> Bool {
-        if case .ready = resolved { return true }
-        return registration == .notRegistered
+        switch resolved {
+        case .ready, .outdated: return true
+        default: return registration == .notRegistered
+        }
     }
 
     /// Records the episode a published read left. A new episode replaces

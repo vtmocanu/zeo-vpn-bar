@@ -9,40 +9,43 @@ import VPNCore
 final class RouteTableDouble: RouteTable, @unchecked Sendable {
     enum Operation: Hashable { case add(RouteRequest), change(RouteRequest), delete(RouteRequest), get(IPPrefix, UInt32?), routes }
     private let lock = NSLock()
-    private(set) var rows: [KernelRoute] = []
-    private(set) var operations: [Operation] = []
-    var failures: [Operation: RouteTableError] = [:]
+    private var table: [KernelRoute] = []
+    private var log: [Operation] = []
+    /// Read under the lock: the helper's own checks use the table meanwhile.
+    var rows: [KernelRoute] { lock.withLock { table } }
+    var operations: [Operation] { lock.withLock { log } }
+    @Guarded var failures: [Operation: RouteTableError] = [:]
     /// Adds that write their row and then fail, as when a reply is lost.
-    var writtenThenTimedOut: Set<RouteRequest> = []
+    @Guarded var writtenThenTimedOut: Set<RouteRequest> = []
     struct Selection: Hashable { let prefix: IPPrefix; let scope: UInt32? }
     /// The route a GET for (prefix, scope) selects; absent means none.
-    var selections: [Selection: KernelRoute] = [:]
+    @Guarded var selections: [Selection: KernelRoute] = [:]
     /// When set, an unscoped GET with no entry in `selections` selects the
     /// longest matching unscoped row, as the kernel does, over this table's
     /// rows and the ones given here (for example the guards').
-    var longestPrefixWith: (@Sendable () -> [KernelRoute])?
+    @Guarded var longestPrefixWith: (@Sendable () -> [KernelRoute])? = nil
     /// Runs inside every add, before it takes effect, outside the lock: a
     /// test can block, stop or race the caller there.
-    var onAdd: (@Sendable (RouteRequest) -> Void)?
+    @Guarded var onAdd: (@Sendable (RouteRequest) -> Void)? = nil
     /// Runs inside every get, before it answers, outside the lock.
-    var onGet: (@Sendable (IPPrefix) -> Void)?
+    @Guarded var onGet: (@Sendable (IPPrefix) -> Void)? = nil
     /// Runs before every dump, outside the lock.
-    var onRoutes: (@Sendable () -> Void)?
+    @Guarded var onRoutes: (@Sendable () -> Void)? = nil
     /// Runs inside every change, before it takes effect, outside the lock.
-    var onChange: (@Sendable (RouteRequest) -> Void)?
+    @Guarded var onChange: (@Sendable (RouteRequest) -> Void)? = nil
 
     /// The next N dumps fail.
     private var failDumps = 0
     func failNextDumps(_ count: Int) { lock.withLock { failDumps = count } }
     /// Runs inside every delete, before it takes effect, outside the lock.
-    var onDelete: (@Sendable (RouteRequest) -> Void)?
+    @Guarded var onDelete: (@Sendable (RouteRequest) -> Void)? = nil
 
-    init(rows: [KernelRoute] = []) { self.rows = rows }
+    init(rows: [KernelRoute] = []) { table = rows }
 
     private func key(_ prefix: IPPrefix, scoped: Bool, index: UInt32) -> String { "\(prefix.rawValue)|\(scoped ? index : 0)" }
     private func record(_ operation: Operation) throws {
         try lock.withLock {
-            operations.append(operation)
+            log.append(operation)
             if let failure = failures[operation] { throw failure }
         }
     }
@@ -51,7 +54,7 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
         try record(.routes)
         try lock.withLock { if failDumps > 0 { failDumps -= 1; throw RouteTableError.timedOut } }
         lock.withLock { onRoutes }?()
-        return lock.withLock { rows.filter { $0.prefix.address.family == family } }
+        return lock.withLock { table.filter { $0.prefix.address.family == family } }
     }
 
     func get(_ prefix: IPPrefix, scope: UInt32?) throws -> KernelRoute? {
@@ -59,7 +62,7 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
         lock.withLock { onGet }?(prefix)
         let (chosen, others) = lock.withLock { (selections[Selection(prefix: prefix, scope: scope)], longestPrefixWith) }
         guard chosen == nil, scope == nil, let others else { return chosen }
-        return (lock.withLock { rows } + others())
+        return (lock.withLock { table } + others())
             .filter { !$0.isScoped && $0.isUp && RoutePrefixArithmetic.contains($0.prefix, address: prefix.address) }
             .max { $0.prefix.length < $1.prefix.length }
     }
@@ -69,8 +72,8 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
         lock.withLock { onAdd }?(request)
         try lock.withLock {
             let k = key(request.prefix, scoped: request.scoped, index: request.interfaceIndex)
-            guard !rows.contains(where: { key($0.prefix, scoped: $0.isScoped, index: $0.interfaceIndex) == k }) else { throw RouteTableError.exists }
-            rows.append(Self.row(for: request))
+            guard !table.contains(where: { key($0.prefix, scoped: $0.isScoped, index: $0.interfaceIndex) == k }) else { throw RouteTableError.exists }
+            table.append(Self.row(for: request))
             if writtenThenTimedOut.contains(request) { throw RouteTableError.timedOut }
         }
     }
@@ -80,8 +83,8 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
         lock.withLock { onChange }?(request)
         try lock.withLock {
             let k = key(request.prefix, scoped: request.scoped, index: request.interfaceIndex)
-            guard let index = rows.firstIndex(where: { key($0.prefix, scoped: $0.isScoped, index: $0.interfaceIndex) == k }) else { throw RouteTableError.notFound }
-            rows[index] = Self.row(for: request)
+            guard let index = table.firstIndex(where: { key($0.prefix, scoped: $0.isScoped, index: $0.interfaceIndex) == k }) else { throw RouteTableError.notFound }
+            table[index] = Self.row(for: request)
         }
     }
 
@@ -90,26 +93,26 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
         lock.withLock { onDelete }?(request)
         try lock.withLock {
             let k = key(request.prefix, scoped: request.scoped, index: request.interfaceIndex)
-            guard let index = rows.firstIndex(where: { key($0.prefix, scoped: $0.isScoped, index: $0.interfaceIndex) == k }) else { throw RouteTableError.notFound }
-            rows.remove(at: index)
+            guard let index = table.firstIndex(where: { key($0.prefix, scoped: $0.isScoped, index: $0.interfaceIndex) == k }) else { throw RouteTableError.notFound }
+            table.remove(at: index)
         }
     }
 
     /// Replaces one row in place, as a foreign writer changing it would.
     func replace(_ row: KernelRoute, with replacement: KernelRoute) {
-        lock.withLock { if let index = rows.firstIndex(of: row) { rows[index] = replacement } }
+        lock.withLock { if let index = table.firstIndex(of: row) { table[index] = replacement } }
     }
 
     /// Injects a failure, or takes it away, while other threads use the table.
     func fail(_ operation: Operation, with error: RouteTableError?) { lock.withLock { failures[operation] = error } }
 
     /// Another writer's row appearing, or one going away.
-    func place(_ row: KernelRoute) { lock.withLock { rows.append(row) } }
-    func drop(_ row: KernelRoute) { lock.withLock { rows.removeAll { $0 == row } } }
+    func place(_ row: KernelRoute) { lock.withLock { table.append(row) } }
+    func drop(_ row: KernelRoute) { lock.withLock { table.removeAll { $0 == row } } }
 
     /// The kernel's purge when an interface goes away: every row on it.
     func purge(interfaceIndex: UInt32) {
-        lock.withLock { rows.removeAll { $0.interfaceIndex == interfaceIndex } }
+        lock.withLock { table.removeAll { $0.interfaceIndex == interfaceIndex } }
     }
 
     static func row(for request: RouteRequest) -> KernelRoute {

@@ -636,8 +636,7 @@ class FakeApp:
                 interface = "utun0"
             # The shapes a live session captured: the /24 printed without its
             # length, and the tunnel's own .10 host route.
-            # The normal build's shape: only the tunnel's own .10 host route.
-            if "split route" in self.faults:
+            if "no split route" not in self.faults:
                 lines.append(f"{prefix}            link#50            US1c              {interface}")
             if "no host route" not in self.faults:
                 lines.append(f"{prefix}.10         {prefix}.10         UH                {interface}")
@@ -3339,20 +3338,26 @@ class CheckTests(FixtureCase):
 
     def test_a_route_on_another_interface_fails_a(self):
         fixture, code, items = self.run_checks("wrong interface")
-        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2.10', 'utun0')], expected the host route "
-                                                 "of 192.0.2.10 on utun10")
+        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2', 'utun0'), ('192.0.2.10', 'utun0')], expected "
+                                                 "the host route of 192.0.2.10 and 192.0.2/24 on utun10")
 
     def test_a_host_route_inside_the_fixture_network_fails_a(self):
         fixture, code, items = self.run_checks("host route")
-        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2.10', 'utun10'), ('192.0.2.7', 'utun10')]")
+        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2', 'utun10'), ('192.0.2.10', 'utun10'), "
+                                                 "('192.0.2.7', 'utun10')]")
 
-    def test_a_split_route_on_the_same_utun_also_passes(self):
-        fixture, code, items = self.run_checks("split route")
+    def test_the_pushed_route_is_named_in_the_result(self):
+        fixture, code, items = self.run_checks()
         self.assertEqual(code, runner.EXIT_PASS, fixture.output)
-        self.assertIn("split routing unmeasured", items[self.CHECKS[0]][1])
+        self.assertIn("with its host route and the pushed /24", items[self.CHECKS[0]][1])
+
+    def test_a_tunnel_without_the_pushed_route_fails_a(self):
+        fixture, code, items = self.run_checks("no split route")
+        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2.10', 'utun10')], expected the host route "
+                                                 "of 192.0.2.10 and 192.0.2/24 on utun10")
 
     def test_a_tunnel_without_its_host_route_fails_a(self):
-        fixture, code, items = self.run_checks("split route", "no host route")
+        fixture, code, items = self.run_checks("no host route")
         self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2', 'utun10')], expected the host route")
 
     def test_a_route_on_a_utun_the_app_does_not_report_fails_a(self):
@@ -3538,7 +3543,7 @@ class CheckTests(FixtureCase):
         failing = SimpleNamespace(run=lambda name, argv, timeout: runner.Call(name, 1, b"", b"", False, None))
         self.assertIsNone(runner.fixture_network(failing, "n"))
 
-    def test_the_captured_normal_build_route_shape_passes(self):
+    def test_the_captured_route_shape_of_a_build_without_routes_fails(self):
         checker = runner.Runner.__new__(runner.Runner)
         checker.base_utuns = frozenset({"utun0"})
         host = SimpleNamespace(run=lambda name, argv, timeout: runner.Call(
@@ -3546,7 +3551,9 @@ class CheckTests(FixtureCase):
             b"Destination        Gateway            Flags               Netif Expire\n"
             b"192.0.2.10         192.0.2.10         UH                utun256       \n", b"", False, None))
         reading = runner.fixture_network(host, "n")
-        self.assertIsNone(checker.network_problem(reading, {"A"}, {"A": "utun256"}))
+        self.assertEqual(checker.network_problem(reading, {"A"}, {"A": "utun256"}),
+                         "A's routes are [('192.0.2.10', 'utun256')], expected the host route of 192.0.2.10 and "
+                         "192.0.2/24 on utun256, and nothing else")
 
     def test_the_captured_live_route_shapes_pass(self):
         checker = runner.Runner.__new__(runner.Runner)
@@ -3568,11 +3575,18 @@ class CheckTests(FixtureCase):
         checker.base_utuns = frozenset({"utun0"})
         problem = checker.network_problem
         a5, b5, b6 = ("192.0.2.10", "utun5"), ("198.51.100.10", "utun5"), ("198.51.100.10", "utun6")
+        net5, net6 = ("192.0.2/24", "utun5"), ("198.51.100", "utun6")
         both = frozenset({"utun0", "utun5", "utun6"})
-        self.assertIsNone(problem((frozenset({"utun0", "utun5"}), {"A": frozenset({a5})}), {"A"}, {"A": "utun5"}))
-        self.assertIsNone(problem((both, {"A": frozenset({a5}), "B": frozenset({b6})}), {"A", "B"},
+        self.assertIsNone(problem((frozenset({"utun0", "utun5"}), {"A": frozenset({a5, net5})}), {"A"},
+                                  {"A": "utun5"}))
+        self.assertIn("192.0.2/24 on utun5", problem((frozenset({"utun0", "utun5"}), {"A": frozenset({a5})}), {"A"},
+                                                     {"A": "utun5"}))
+        self.assertIn("expected the host route", problem((frozenset({"utun0", "utun5"}),
+                                                          {"A": frozenset({a5, net5, ("192.0.2", "en0")})}), {"A"},
+                                                         {"A": "utun5"}))
+        self.assertIsNone(problem((both, {"A": frozenset({a5, net5}), "B": frozenset({b6, net6})}), {"A", "B"},
                                   {"A": "utun5", "B": "utun6"}))
-        self.assertIn("not a new utun of its own", problem((both, {"A": frozenset({a5}), "B": frozenset({b5})}),
+        self.assertIn("not a new utun of its own", problem((both, {"A": frozenset({a5, net5}), "B": frozenset({b5})}),
                                                            {"A", "B"}, {"A": "utun5", "B": "utun5"}))
         self.assertIn("expected the host route", problem((both, {"A": frozenset({a5}), "B": frozenset({b5})}),
                                                          {"A", "B"}, {"A": "utun5", "B": "utun6"}))
@@ -4068,11 +4082,12 @@ class DNSFixtureTests(CheckTests):
         fixture = self.fixture(phases="all")
         self.assertEqual(fixture.execute(), runner.EXIT_PASS, fixture.output)
         self.assertNotIn("fixtureDNS", json.loads((fixture.run_dir / "manifest.json").read_text()))
-        self.assertNotIn("ZEOVPN_ROUTE_SLICE", fixture.host.run_envs["verify live app"])
 
     def test_a_passing_dns_session(self):
         fixture, code, items = self.run_dns()
         self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        # A test build with the OpenVPN engine is refused.
+        self.assertEqual(fixture.host.run_envs["verify live app"]["ZEOVPN_OPENVPN"], "0")
         manifest = json.loads((fixture.run_dir / "manifest.json").read_text())
         self.assertEqual(manifest["fixtureDNS"], {"stateDirectory": str(fixture.state_dir),
                                                   "profiles": {"A": ID_A, "B": ID_B}})
@@ -4080,7 +4095,6 @@ class DNSFixtureTests(CheckTests):
         shown = fixture.output.index("DNS fixture case")
         self.assertLess(shown, fixture.output.index("sudo will ask for your password"))
         self.assertIn(ID_A, fixture.output[shown:])
-        self.assertEqual(fixture.host.run_envs["verify live app"]["ZEOVPN_ROUTE_SLICE"], "1")
         steps = self.steps(fixture)
         at = steps.index("baseline-app") + 1
         self.assertEqual(steps[at:at + 5], runner.DNS_FIXTURE_STEPS)
@@ -4120,11 +4134,11 @@ class DNSFixtureTests(CheckTests):
         self.assertIn("cannot be bound", fixture.output)
         self.assertEqual(fixture.host.launched, [])
 
-    def test_a_live_app_that_is_not_a_route_slice_build_stops(self):
+    def test_a_live_app_that_fails_verification_stops(self):
         fixture = self.fixture(phases="all", dns=True)
         fixture.host.tools["verify live app"] = (1, b"")
         self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
-        self.assertIn("as a route-slice build", fixture.output)
+        self.assertIn("failed verification (build it with task app:build-live)", fixture.output)
         self.assertEqual(fixture.host.launched, [])
 
     def test_pins_that_differ_from_the_broker_fixture_abort_before_activation(self):

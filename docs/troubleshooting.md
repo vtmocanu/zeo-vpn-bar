@@ -73,6 +73,12 @@ Restarting the helper can interrupt a VPN tunnel that an earlier copy of the app
 
 Then choose Check Again. On start, the new helper attempts to tear down the VPN engines its journal recorded for the previous run before it serves any request. The attempt can leave cleanup pending: a record it cannot clear stays in its journal, and an engine account that still has processes is kept out of use. The app never restarts the helper by itself, because a helper it cannot reach may still hold another session's tunnel. To avoid this when updating, use Remove Helper before replacing the app, then Install Helper in the new one.
 
+## The helper is incompatible
+
+The Helper page shows "Incompatible" when the running helper belongs to another version of the app, for example an earlier one that kept running after an update. Connect is then not available. If the page still shows Remove Helper, the earlier helper answers: you can disconnect its VPNs, and remove it once no VPN is connected. Without that button, only the two ways below help. Turn Zeo VPN Bar off and on in System Settings > General > Login Items & Extensions, or restart the Mac; both can interrupt a VPN that is still connected. Then choose Check Again.
+
+An earlier helper can also show "Paused". After Resume Helper the page then says "Incompatible", not "Ready", and the same steps apply.
+
 ## The helper is paused after it was installed again
 
 The Helper page in the main window shows "Paused", the popover shows "Helper: paused", `zeovpn status --json` reports `paused`, and `zeovpn helper install` ends refused (exit 5). Removing the helper pauses it first, and the paused mode is kept on disk with the helper's records, which removal does not delete. A helper registered again later starts in that mode, so it refuses new connections until someone resumes it: resuming is always an explicit step. Choose Resume Helper in the app, or run `zeovpn helper resume`; either one leaves the paused mode, and the helper then reads as ready. If the helper refuses because its records need manual recovery, the app says so and offers Check Again; see the message on the Helper page.
@@ -95,7 +101,9 @@ A restore keeps a copy of the damaged file. Once the normal window with your pro
 ## VPN connections
 
 In an unsigned build, OpenConnect profiles can be configured, but Connect is
-unavailable. In every build, OpenVPN reports that its engine is not installed.
+unavailable. OpenVPN reports that its engine is not installed, except in a test
+build that has it; for that build see
+[OpenVPN: if it does not work](openvpn.md#if-it-does-not-work).
 An incomplete OpenConnect profile needs its marked settings saved first.
 
 The status card on a failed profile's page gives the cause and a next step:
@@ -105,10 +113,11 @@ The status card on a failed profile's page gives the cause and a next step:
 - **The server's public key failed this profile's pin check.** Zeo VPN Bar never accepts a different key on its own. For a profile with one server, one pin and no portal mode, choose Review Server Key…: the app looks at the server again and shows the saved and the new pin. If macOS trusts the new certificate for that host, you can approve it with Trust and Connect. Otherwise, and for every other profile, get the full pin from your VPN administrator and enter it in the profile. How far this was tested is in [Usage](usage.md).
 - **The editor could not look at the server's key.** Nothing was saved and the editor keeps what you typed. The message names the cause, for example a server that could not be reached. Try again, or enter the full pin from your VPN administrator.
 - **Sign-in rejected.** The sign-in was not accepted. If a saved credential was used, Replace Saved Credential… asks for a new one and saves it only if the sign-in succeeds.
+- **The passphrase does not open this profile's client certificate.** It is wrong, or the certificate file is damaged: macOS does not always tell these two apart. If you are sure of the passphrase, import the certificate again. No sign-in was sent. Zeo checks this on this Mac before it contacts the server. Only if the check gives no clear answer in time does Zeo connect first; then the certificate is opened before anything of the sign-in is sent. Your login password stays saved. If the passphrase was saved, Replace Saved Credential… asks for a new one and saves it only if the sign-in succeeds. Automatic reconnect stops after this.
 - **Waiting for the Keychain.** Unlock this Mac and choose Try again. It does not mean that the saved credential is wrong.
 - **Can't connect yet**, or an engine that is not installed: the card gives the reason instead of a Connect button.
 
-In a build with routes, the VPN's page also says why a route or name is not in use:
+The VPN's page also says why a route or name is not in use:
 
 - **would capture the gateway, a resolver or this Mac's router.** Traffic to the VPN's own server, to a DNS server of this Mac or to its router would have gone into the VPN, and the helper found no route that keeps it outside. It left that range out; the other ranges work. See which route leads there now with `route -n get` and the address. The usual causes are another VPN or a script that added routes: disconnect or stop it, then connect again.
 - **the local networks, the routing table or the system resolvers could not be read**, or **the network changed** while the routes were set: no routes were applied. Connect again once the network is stable.
@@ -116,7 +125,7 @@ In a build with routes, the VPN's page also says why a route or name is not in u
 - **also your local network: the VPN keeps this range.** You joined the network while connected. Its devices with these addresses cannot be reached until you disconnect.
 - **also your local network, which may not be reachable.** The helper could not confirm that this traffic goes to the local network. Turn Wi-Fi off and on, or reconnect the cable. If that does not help, disconnect the VPN.
 - **was your local network and is not back in the VPN yet.** You left that network. Zeo keeps trying; to be sure, disconnect and connect again.
-- **another route already holds it.** Another program added exactly this range. Zeo never replaces it. `netstat -rn -f inet` shows the interface it uses.
+- **another route already holds it.** Either another program added exactly this range, or Zeo is still cleaning up an older route of its own. Zeo replaces neither. `netstat -rn -f inet` (for IPv6 `netstat -rn -f inet6`) shows whether such a route is there and which interface it uses. If it belongs to a VPN of another program, disconnect that VPN, then connect again in Zeo. Otherwise, whether a route is listed or not, disconnect all VPNs in Zeo, use Retry Cleanup if it is shown, and connect again. If Retry Cleanup does not finish, try changing networks or restarting the Mac, then use Retry Cleanup again if it is still shown.
 - **Other DNS settings on this Mac** lists settings of other programs for the same names. See [Replacing your own DNS setup](replacing-other-dns.md).
 
 In the verification lane, terminal failures distinguish a wrong pin, rejected
@@ -133,10 +142,9 @@ wrong password. Get a new certificate from its issuer and choose **Replace…**
 in the profile editor. "Details not available" on the certificate card means
 that the app does not know the date; choose **Show details** there.
 
-Connection details separate the applied host addresses/MTU from received
-routes, DNS and domains. **Received, not applied** does not establish that VPN
-destinations are routed or names resolve through the tunnel. Diagnostics are
-bounded to the current attempt and clear when it ends; they contain fixed
+Connection details show the applied host addresses and MTU apart from what the
+VPN server sent. The two cards on the VPN's page say how many routes and names
+are in use, and what was left out and why. Diagnostics are bounded to the current attempt and clear when it ends; they contain fixed
 engine messages, not gateway credentials or raw response bodies. The
 [verification guide](verification.md) records measured results and pending
 root, real-gateway and accessibility checks.
@@ -147,7 +155,16 @@ macOS asks before an app may contact devices on your local network. Without that
 
 ## A check of a VPN is skipped
 
-The row says why. "This VPN's tunnel is not ready" passes when the VPN has reconnected. "This version of the app sends no traffic through a VPN" stays: a normal build connects, but has no routes through the tunnel yet. "This VPN has no route to the address" means that the VPN's gateway did not send a route for it, that you switched the route off, or that another connected VPN holds it. "In a local network that this VPN leaves out" means that this Mac is in a network with the same addresses. The check runs again when the Mac has left that network.
+The row says why:
+
+- **"This VPN's tunnel is not ready"** passes when the VPN has reconnected.
+- **"Other programs do not reach an address of this check through this VPN"**: macOS sends them another way, so the check would not show what they see. Most often the VPN has no route for the address: its gateway did not send one, or you switched it off. Look at the routes on the VPN's page. If the route is there, your local network, another program or a VPN that Zeo cannot name has the way. `route -n get` followed by the address shows which interface it is.
+- **"Other programs reach an address of this check through"** another VPN: compare the routes on the pages of both VPNs before you switch one off. This VPN may have no route for the address at all.
+- **"In a local network that this VPN leaves out"**: this Mac is in a network with the same addresses. The check runs again when the Mac has left it.
+- **"This VPN has no route to the address"**: macOS has no way to it at all, or the tunnel does not take it. Look at the routes on the VPN's page.
+- **"macOS did not say which way other programs would take"**: run the check again.
+
+After you change something, run the check again: the row keeps its reason until the next run.
 
 ## The checks file is damaged
 
@@ -160,7 +177,7 @@ The profile's row, its page and `zeovpn status` give the reason:
 - **Gave up after 5 tries.** The gateway stayed unreachable. Connect when the network is back.
 - **An hourly limit.** A profile gets at most 10 automatic tries and 2 automatic sign-in attempts in an hour, so that a connection that keeps dropping does not send request after request to your phone. Connecting by hand still works.
 - **Cleanup is not confirmed.** The app could not confirm that the helper released the last connection. If the profile shows Retry (Retry Cleanup on its page), use it, then connect.
-- **Not reconnecting after this failure.** Only four causes are retried: the gateway could not be reached, the route to it was unusable, the VPN stopped passing data, or the tunnel's address changed when the engine reconnected.
+- **Not reconnecting after this failure.** Only these causes are retried: the gateway or server could not be reached or was lost, the route to it was unusable, the VPN stopped passing data, or the tunnel's address changed when it reconnected (for OpenVPN, also when other network settings changed).
 - **The sign-in needs you.** Answer the prompt; the attempt goes on.
 - **Connect was not available or was refused**, for example because the helper is not ready.
 

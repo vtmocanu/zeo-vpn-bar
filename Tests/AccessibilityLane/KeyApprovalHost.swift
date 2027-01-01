@@ -144,6 +144,9 @@ func runKeyApprovalHost(_ folder: RehearsalFolder) throws {
                 Task { @MainActor in model.opensMainWindow = true }
             } else if parts == ["stored"] {
                 Task { @MainActor in
+                    // An approval counts from the press itself until the store
+                    // took or refused it.
+                    while model.serverKeyApprovals != 0 { try? await Task.sleep(for: .milliseconds(10)) }
                     // Read from the store, not from the app's list of it.
                     guard let profiles = try? await model.profileStore.profiles() else { return }
                     signInEvent("changed-pin", KeyApprovalPin(profiles.first { $0.id == changed }).rawValue)

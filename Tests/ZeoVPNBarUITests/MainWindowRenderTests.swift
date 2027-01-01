@@ -84,6 +84,8 @@ struct MainWindowRenderTests {
             try C.card(.failed(.userCancelled), .connect),
             try C.card(.disconnected, .notInstalled(.openVPN)),
             try C.card(.disconnected, .unavailable(.helperNotReady)),
+            try C.card(.cleanupPending(T.lease), .unavailable(.ownCleanupOpen)),
+            try C.card(.disconnected, .unavailable(.waitsForCleanup(["Work VPN"]))),
             try C.card(.disconnected, .connect),
         ]
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
@@ -153,7 +155,7 @@ struct MainWindowRenderTests {
         let model = try await UIHarness.make(profiles: [profile]).model
         let states: [(String, HelperStatus)] = [
             ("ready", .ready(activeLeaseCount: 1)), ("not-installed", .notInstalled), ("approval", .approvalRequired),
-            ("paused", .paused), ("not-responding", .notResponding), ("incompatible", .incompatible),
+            ("paused", .paused), ("not-responding", .notResponding), ("incompatible", .incompatible), ("outdated", .outdated(activeLeaseCount: 1)),
             ("untrusted", .unreachableOrUntrusted), ("unavailable", .unavailable), ("not-included", .notIncludedInThisBuild),
             ("removing", .removing), ("removal-incomplete", .removalIncomplete(profiles: [profile.id])),
             ("removal-attention", .removalNeedsAttention(.retryLimitReached)),
@@ -162,6 +164,10 @@ struct MainWindowRenderTests {
             model.helperStatus = status
             try await Self.writeWindow(ScrollView { HelperPageView(model: model).padding() }, "helper-" + name, size: NSSize(width: 620, height: 340))
         }
+        model.helperStatus = .paused
+        model.runtimeStates[profile.id] = CleanupHoldTests.owed()
+        try await Self.writeWindow(ScrollView { HelperPageView(model: model).padding() }, "helper-waiting", size: NSSize(width: 620, height: 340))
+        model.runtimeStates[profile.id] = .disconnected
         model.helperStatus = .approvalRequired
         try await Self.writeWindow(model, "helper-notice", size: NSSize(width: 960, height: 560), select: profile.id)
         try await Self.writeWindow(model, "helper-notice-small", size: NSSize(width: 680, height: 440), select: profile.id)

@@ -29,7 +29,6 @@ private func router(_ versions: [UInt16]) -> HelperRequestRouter {
     HelperRequestRouter(healthProvider: FoundationHealthProvider(), coordinator: nil, engineSupervisor: nil, protocolVersions: versions)
 }
 
-#if ZEOVPN_ROUTE_SLICE
 /// A slice engine's state, read on a route-slice session.
 private func sliceState(_ fixture: EngineFixture, _ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID) -> EngineState? {
     let answer = lease.capabilityBytes.withUnsafeBytes {
@@ -38,7 +37,6 @@ private func sliceState(_ fixture: EngineFixture, _ lease: CreatedLease, _ profi
     guard case .success(let status) = answer else { return nil }
     return status.engineState
 }
-#endif
 
 @Suite("Route slice: provisional protocol version and admission")
 struct RouteSliceSessionTests {
@@ -86,15 +84,14 @@ struct RouteSliceSessionTests {
         }
     }
 
-    #if ZEOVPN_ROUTE_SLICE
-    @Test("a route-slice helper negotiates the slice version only with a route-slice client")
+    @Test("the helper negotiates the version with routes only with a client that offers it")
     func negotiation() throws {
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
         #expect(PrivilegedIPCWireContract.supportedProtocolVersions.starts(with: [1, 2, slice]))
         #expect(try negotiate(HelperRequestRouter(), [1, 2, slice]) == slice)
-        // An older or unflagged app offers only v1 and v2.
+        // An older app without routes offers only v1 and v2.
         #expect(try negotiate(HelperRequestRouter(), [1, 2]) == 2)
-        // An app from an earlier slice build (0x7F0C, before the switches for what the gateway reports; 0x7F0B, before the approval in the app; 0x7F0A, before the names the user adds; 0x7F09, M5 without engine.reconnect; 0x7F08, before both; 0x7F07, before left-out routes; 0x7F06, before the lost-route failures; 0x7F05, before the DNS hold reasons; 0x7F04, before the DNS diagnosis;
+        // An app with an earlier version (0x7F0C, before the switches for what the gateway reports; 0x7F0B, before the approval in the app; 0x7F0A, before the names the user adds; 0x7F09, M5 without engine.reconnect; 0x7F08, before both; 0x7F07, before left-out routes; 0x7F06, before the lost-route failures; 0x7F05, before the DNS hold reasons; 0x7F04, before the DNS diagnosis;
         // 0x7F03, before the DNS plan and skips; 0x7F02, before network.dns)
         // falls to v2, as does one from a later build.
         #expect(slice == 0x7F0E)
@@ -245,5 +242,4 @@ struct RouteSliceSessionTests {
         // Either only slice engines, or only ordinary engines.
         #expect(admitted.allSatisfy { $0 } || !admitted.contains(true))
     }
-#endif
 }

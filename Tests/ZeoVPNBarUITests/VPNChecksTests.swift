@@ -1,5 +1,7 @@
+import Darwin
 import Foundation
 @testable import LocalChecks
+import os
 import PrivilegedIPC
 @testable import ProfileStore
 import Testing
@@ -45,9 +47,9 @@ struct VPNChecksTests {
         let time = Timeline()
         private(set) var counted = 0
 
-        init(_ checks: [CheckDefinition]) async {
+        init(_ checks: [CheckDefinition], route: (@Sendable (IPAddressLiteral) async -> SystemRoute)? = nil) async {
             model = ChecksModel(store: CheckStore(paths: ProfileStorePaths(baseDirectory: UIFixtures.makeBase())), runner: CheckRunner(
-                transport: SampleTransport(), tunnelSockets: { [tunnel] _ in tunnel }, clock: ContinuousClock()
+                transport: SampleTransport(), tunnelSockets: { [tunnel] _ in tunnel }, route: route, clock: ContinuousClock()
             ))
             let time = time
             model.now = { time.now }
@@ -190,6 +192,24 @@ struct VPNChecksTests {
         result.period = nil
         rig.model.show(result, of: check)
         #expect(rig.model.lastRuns.isEmpty)
+    }
+
+    @Test("a check whose address other programs reach another way is skipped, ends a failure without a pass, and runs again later")
+    func routedElsewhere() async throws {
+        let check = try Self.check(1), route = OSAllocatedUnfairLock(initialState: SystemRoute.interface(if_nametoindex("lo0")))
+        let rig = await Rig([check], route: { _ in route.withLock { $0 } })
+        rig.tunnel.answer(.failed, at: Self.host(1))
+        try await rig.connect()
+        for _ in 0..<2 { await rig.round() }
+        #expect(rig.model.failing.count == 1)
+        let tried = rig.tunnel.tried.count
+        route.withLock { $0 = .interface(.max) }
+        await rig.model.run(check)
+        #expect(rig.model.skip(of: check) == .routedElsewhere(nil) && rig.tunnel.tried.count == tried)
+        #expect(rig.model.failing.isEmpty && rig.model.failedChecks.isEmpty && rig.model.lastRuns.isEmpty)
+        route.withLock { $0 = .interface(if_nametoindex("lo0")) }
+        await rig.model.run(check)
+        #expect(rig.model.skip(of: check) == nil && rig.model.lastRuns[check.id]?.result.verdict == .failed)
     }
 
     @Test("an address without a route is skipped, and ends a failure")
@@ -566,6 +586,12 @@ struct VPNChecksTests {
         #expect(row.isSkipped && row.mark == nil && row.result == "Skipped: this VPN is not connected")
         #expect(CheckRowDisplay(check, last: nil, isRunning: false, skip: .localNetwork, now: .now).result
             == "Skipped: an address of this check is in a local network that this VPN leaves out, so other programs may not reach it through the VPN")
+        func elsewhere(_ other: ProfileID?) -> String {
+            CheckRowDisplay(check, last: nil, isRunning: false, skip: .routedElsewhere(other), vpnName: { $0 == Self.other ? "Profile B" : nil }, now: .now).result
+        }
+        #expect(elsewhere(Self.other) == "Skipped: other programs reach an address of this check through “Profile B”, not through this VPN")
+        let unnamed = "Skipped: other programs do not reach an address of this check through this VPN. This VPN may have no route for it, or your local network, another VPN or another program has the way there"
+        #expect(elsewhere(nil) == unnamed && elsewhere(ProfileID()) == unnamed)
         #expect(!CheckRowDisplay(check, last: nil, isRunning: true, skip: .noRoute, now: .now).isSkipped)
         let address = try #require(IPAddressLiteral(rawValue: Self.host(1)))
         let result = CheckResultDisplay(check, observation: .connected(address), elapsed: .milliseconds(21))
@@ -685,7 +711,6 @@ struct VPNChecksTests {
         #expect(checks.profiles.isEmpty && checks.newerCount(of: .thisMac) == 1)
     }
 
-#if ZEOVPN_ROUTE_SLICE
     @Test("a tunnel is usable only when all of it holds, and every break begins a new period")
     func eligibility() async throws {
         let profile = try UIFixtures.profile("Profile A"), h = try await UIHarness.make(profiles: [profile])
@@ -755,17 +780,4 @@ struct VPNChecksTests {
         try show(interface: name)
         #expect(path() == nil)
     }
-#else
-    @Test("a build without routes says so, connected or not")
-    func withoutRoutes() async throws {
-        let profile = try UIFixtures.profile("Profile A"), h = try await UIHarness.make(profiles: [profile])
-        defer { try? FileManager.default.removeItem(at: h.base) }
-        let checks = try #require(h.model.checks), check = try Self.check(1, of: profile.id)
-        #expect(await checks.save(check) == nil)
-        #expect(checks.skip(of: check) == .noRoutesInThisBuild)
-        h.model.runtimeStates[profile.id] = .connected(AttemptID())
-        h.model.readTunnels()
-        #expect(checks.skip(of: check) == .noRoutesInThisBuild)
-    }
-#endif
 }

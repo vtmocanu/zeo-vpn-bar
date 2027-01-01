@@ -15,10 +15,11 @@ struct RuntimeTextCoverageTests {
             .timedOut(.connecting), .timedOut(.disconnecting), .processExited(status: nil), .processExited(status: 7),
             .cleanupFailed, .credentialStoreFailure(status: -25_308), .pinMismatch, .samlRequired,
             .unsupportedForm, .gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .runnerUntrusted,
-            .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed,
+            .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed,
             .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .ipChangedOnReconnect,
             .sessionRejected, .invalidAuthResult, .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld,
-            .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .exclusionUnreadable(range: nil), .serverNotAnswering, .serverLost]
+            .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .serverNotAnswering, .serverLost,
+            .handshakeFailed, .serverEnded, .networkSettingsChanged, .exclusionUnreadable(range: nil)]
         let errors: [RuntimeError] = [.backendNotInstalled(.openConnect), .backendNotInstalled(.openVPN),
             .profileNotFound, .profileDeletionInProgress, .attemptInProgress, .helperRemovalInProgress, .appQuitting,
             .startWithdrawn, .cleanupOwed,
@@ -32,5 +33,8 @@ struct RuntimeTextCoverageTests {
         #expect(UIText.runtime(.staleAttempt).contains("ended"))
         #expect(RuntimeText.failure(.sessionRejected).contains("sign in again"))
         #expect(RuntimeText.failure(.samlRequired).contains("not supported"))
+        // OpenConnect ends this way only for another address, OpenVPN for any other setting too.
+        #expect(!FailureCopy(.ipChangedOnReconnect).explanation.contains("settings"))
+        #expect(FailureCopy(.networkSettingsChanged).explanation.contains("other network settings"))
     }
 }

@@ -30,7 +30,7 @@
 #   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
 #   trade a trustworthy verdict for speed.
 # - One scratch path per build variant: .build (default flags), .build/live-xpc,
-#   .build/route-slice, .build/openvpn and .build/tsan. SwiftPM recompiles everything when the
+#   .build/openvpn and .build/tsan. SwiftPM recompiles everything when the
 #   flags of a scratch path change, so variants that share one path make each
 #   gate rebuild what the last one had built.
 # - Swift is called as Scripts/native-swift/swift, by path. It picks the build
@@ -91,7 +91,6 @@ tasks:
       - task: check:move-only-secrets
       - task: check:forged-removal
       - task: build:live-xpc
-      - task: test:route-slice
       - task: test:tsan
       - task: privileged:self-test:checks
       - task: app:build
@@ -134,7 +133,7 @@ tasks:
       - Scripts/build-openvpn.sh
 
   test:openvpn-runner:
-    desc: Run the tests of the OpenVPN runner, which no app contains yet, against a server on this Mac
+    desc: Run the tests of the OpenVPN runner, which no normal build contains yet, against a server on this Mac
     cmds:
       - task: deps:openvpn
       - |
@@ -151,11 +150,10 @@ tasks:
 
   test:
     desc: Run the unit tests
-    # At most 32 at once by default, here, in test:route-slice and in
-    # test:openvpn. Unbounded,
-    # the test process was seen with descriptor 1046. OpenConnect waits with
-    # select(), which takes none from 1024 on: the suspected cause of tests that
-    # did not reach the local gateway now and then. No failing call was seen.
+    # At most 32 at once by default, here and in test:openvpn. Unbounded, the
+    # test process goes past descriptor 1023. OpenConnect waits with select(),
+    # which takes none from 1024 on: three tests failed with their sockets at
+    # 1381, 1563 and 1582, and passed with the limit.
     cmds:
       - python3 -B Scripts/test-check-test-folders.py
       - task: test:engine-driver
@@ -182,17 +180,11 @@ tasks:
       - task: deps:openconnect
       - Scripts/native-swift/swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
 
-  test:route-slice:
-    desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
-    cmds:
-      - task: test:engine-driver
-      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
-
   test:openvpn:
-    desc: Build with the OpenVPN switch and the route slice it needs, and run the suites that the switch changes
+    desc: Build with the OpenVPN switch, and run the suites that the switch changes
     cmds:
       - task: deps:openconnect
-      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/openvpn -Xswiftc -DZEOVPN_ROUTE_SLICE -Xswiftc -DZEOVPN_OPENVPN --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenVPNEngineTests|OpenVPNImportTests|OpenVPNChannelTests|ZeoVPNBarUITests|AppControlTests'
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/openvpn -Xswiftc -DZEOVPN_OPENVPN --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenVPNEngineTests|OpenVPNImportTests|OpenVPNChannelTests|ZeoVPNBarUITests|AppControlTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
@@ -270,7 +262,7 @@ tasks:
       - Scripts/renew-app-profile.sh {{if eq (.UPDATE | default "0") "1"}}--update{{end}}
 
   app:build-live:
-    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_ROUTE_SLICE=1 for a route-slice run)
+    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_OPENVPN=1 for a test build with the OpenVPN engine)
     cmds:
       - Scripts/build-live-app.sh
 
@@ -302,21 +294,14 @@ tasks:
       - task: deps:openconnect
       - Scripts/build-privileged-lane.sh
 
-  privileged:route-slice:build:
-    desc: Build the standalone route-slice test lane (PRD #4 S7) into its own path as the desktop user
-    cmds:
-      - task: deps:openconnect
-      - Scripts/build-privileged-lane.sh --route-slice
-
   privileged:route-slice:self-test:
-    desc: Verify the route-slice lane and the normal lane refuse each other's entry roles (run app:build first)
+    desc: Check the refusals, arguments and printed commands of the lane's cases with routes (run app:build first)
     cmds:
       - task: privileged:build
-      - task: privileged:route-slice:build
       - Scripts/check-route-slice-lane.sh
 
   privileged:route-slice:command:
-    desc: Print the route-slice lane staging and run commands without executing sudo
+    desc: Print the staging and run commands of the lane's cases with routes without executing sudo
     cmds:
       - Scripts/print-privileged-lane-command.sh --route-slice-cases
 

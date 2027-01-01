@@ -21,21 +21,17 @@ struct ProfileDetailView: View {
 
     private func display(of details: RuntimeConnectionDetails) -> ConnectionDetailsDisplay {
         var display = ConnectionDetailsDisplay(details)
-        #if ZEOVPN_ROUTE_SLICE
         display.cards = details.network.map {
             RouteCardsDisplay($0, metadata: details.metadata, shared: model.sharedAddresses(of: profile.id),
                               largeShare: model.largeShare(of: profile.id)?.text, profileNames: profileNames)
         }
-        #endif
         return display
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     @State private var otherDNS: (question: OtherDNSQuestion, display: OtherDNSDisplay?)?
 
     /// Display names by profile, for a route another profile holds.
     private var profileNames: [ProfileID: String] { RouteOwnerNames.of(model.profiles) }
-    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -57,19 +53,16 @@ struct ProfileDetailView: View {
             if profile.backend == .openVPN {
                 OpenVPNProfileSection(model: model, profileID: profile.id, importAgain: onImport)
             }
-            #if ZEOVPN_ROUTE_SLICE
             if let approval = model.namesApprovals[profile.id], !approval.isEmpty || approval.asksForNewConnection(model.namesNeedNewConnection(for: profile.id)) {
                 NamesApprovalCard(model: model, profile: profile, state: approval) {
                     namesReview = NamesApprovalReview(model: model, profile: profile)
                 }
                 .id(profile.id)
             }
-            #endif
             if let warning = model.noRouteWarning(for: profile) { CertificateWarningView(warning: warning) }
             PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {
                 let display = display(of: details)
-                #if ZEOVPN_ROUTE_SLICE
                 // Without the VPN's names in place there is no question, and
                 // with them this view shows their card, so the task has a view.
                 let question = OtherDNSQuestion(details)
@@ -80,17 +73,12 @@ struct ProfileDetailView: View {
                     otherDNS = (question, answer)
                 }
                 if let otherDNS, otherDNS.question == question, let found = otherDNS.display { RouteCardView(card: found.card) }
-                #else
-                ConnectionDetailsView(details: display)
-                #endif
                 DiagnosticsView(lines: display.diagnostics).pageCard()
             }
-            #if ZEOVPN_ROUTE_SLICE
             // Read from the model: `details` is nil once the attempt ended.
             if let last = model.connectionDetails[profile.id], last.attemptID == nil, let ended = last.endedNetwork {
                 EndedRouteView(ended: EndedRouteDisplay(ended, profileNames: profileNames))
             }
-            #endif
             if let checks = model.checks, checks.profiles.contains(profile.id) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Checks")
@@ -106,13 +94,11 @@ struct ProfileDetailView: View {
                 .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        #if ZEOVPN_ROUTE_SLICE
         .task(id: NamesApprovalMoment(profileID: profile.id, state: state, dns: details?.network?.dns, hold: details?.network?.dnsHold, proposal: details?.network?.dnsProposal,
                                         start: model.namesApprovals[profile.id]?.reconnect.flatMap { model.namesStart($0, for: profile.id) },
                                         isCleanedUp: model.connectionDetails[profile.id]?.endedNetwork?.cleanupConfirmed)) {
             await model.reloadNamesApproval(profile.id)
         }
-        #endif
         .sheet(item: $namesReview) { review in
             NamesApprovalView(review: review)
                 .modifier(QuitQuestionSheet(model: model))
@@ -127,7 +113,7 @@ struct ProfileDetailView: View {
             Button("Delete Profile", role: .destructive) { Task { await model.deleteProfile(profile.id) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Any connection is stopped, then its saved credentials, client certificate copy and helper lease are cleaned up. If a cleanup step fails, the profile stays under Pending deletion until it finishes. The profile's checks are deleted too. This cannot be undone.")
+            Text(verbatim: UIText.deletion(profile.backend))
         }
     }
 
@@ -181,7 +167,6 @@ struct ProfileDetailView: View {
     }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 /// A change of any part can change what waits for an approval.
 private struct NamesApprovalMoment: Equatable {
     let profileID: ProfileID
@@ -193,7 +178,6 @@ private struct NamesApprovalMoment: Equatable {
     let start: NamesStart?
     let isCleanedUp: Bool?
 }
-#endif
 
 /// Whether the menu bar popup lists the profile while it is idle. Saved at once.
 struct PopupSwitch: View {

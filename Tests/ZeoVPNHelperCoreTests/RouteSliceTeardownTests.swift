@@ -52,7 +52,6 @@ private func intent(_ lease: CreatedLease, unit: Int = 257, uid: UInt32 = 34_001
 
 @Suite("Route slice: engine teardown and recovery with protection routes")
 struct RouteSliceTeardownTests {
-    #if ZEOVPN_ROUTE_SLICE
     @Test("at helper start an applied route that still matches is removed and the record cleared")
     func startupRemovesAppliedRoute() throws {
         let harness = EngineHarness()
@@ -93,7 +92,7 @@ struct RouteSliceTeardownTests {
         #expect(coordinator.currentHealth().mode == .quiescing)
     }
 
-    @Test("a sweep that leaves survivors keeps the record and its routes in route-slice builds")
+    @Test("a sweep that leaves survivors keeps the record and its routes")
     func startupHoldsUnsweptIdentity() throws {
         let harness = EngineHarness()
         let request = try #require(protectionRoute().request)
@@ -283,33 +282,8 @@ struct RouteSliceTeardownTests {
         #expect(try queryState(fixture.coordinator, profileA, lease) == .active)
         #expect(fixture.coordinator.reserveEngine(intent(lease, unit: 256, uid: 34_000)) == .leaseUnavailable)
     }
-    #else
-    @Test("other builds keep a v3 or v5 journal's bytes, still sweep the reserved range, and touch no route", arguments: [3, 5])
-    func flagOffPreservesVersionThree(version: Int) throws {
-        let harness = EngineHarness()
-        let text = journal(version: version, routes: [route()])
-        let (sandbox, coordinator) = try start(text, harness)
-        #expect(try sandbox.journalBytes() == Data(text.utf8))
-        #expect(harness.routes.operations.isEmpty && harness.presence.observed.isEmpty)
-        #expect(coordinator.currentHealth().mode == .quiescing)
-        // Unregister refuses to report completion and rewrites nothing.
-        _ = send(coordinator, .lifecycleBeginUnregister, beginPayload())
-        #expect(try sandbox.journalBytes() == Data(text.utf8))
-    }
-
-    @Test("other builds keep today's teardown: a present interface does not hold a v2 record")
-    func flagOffKeepsDefaultTeardown() throws {
-        let harness = EngineHarness()
-        harness.presence.answer { _ in .present }
-        let (sandbox, coordinator) = try start(journal(version: 2, routes: nil), harness)
-        #expect(try journalSnapshot(sandbox).leases.first?.engine == nil)
-        #expect(harness.presence.observed.isEmpty && harness.routes.operations.isEmpty)
-        #expect(coordinator.currentHealth().mode == .active)
-    }
-    #endif
 }
 
-#if ZEOVPN_ROUTE_SLICE
 /// The first lease's engine network as persisted.
 private func storedNetwork(_ sandbox: LeaseStoreSandbox) throws -> LeaseJournalSnapshot.Network? {
     try LeaseJournalCodec.decode(Data(contentsOf: URL(fileURLWithPath: sandbox.journalPath))).leases.first?.engine?.network
@@ -373,4 +347,3 @@ struct RouteSliceDNSRecordTests {
         #expect(fixture.coordinator.clearEngine(leaseID: lease.leaseID, attemptID: attemptID, quarantining: nil))
     }
 }
-#endif

@@ -336,6 +336,9 @@ afterwards. All use stand-in gateways and documentation addresses, over IPv4.
   returning tunnel a new interface number, so a number that is used again was
   not tested. At `c08e414a` the case had been inconclusive, through a fault of the
   case itself.
+  The case has since got a step that has not run yet: the stand-in server
+  answers one name check through the first VPN. That check has to pass, with its
+  question seen in that VPN's tunnel and nowhere else. It is not a website check.
 - **The ordinary root cases: pass**, in the same session, with the lane's normal
   build of `efa9f179`. macOS 14, then still in the
   lane's list, was not run for want of a host. macOS 15, the oldest supported
@@ -368,6 +371,20 @@ must reach the gateway, with the same process, tunnel and routes. It does not
 show that a real gateway still accepts the first sign-in, how the app decides
 that a VPN is frozen, or that data comes back.
 
+### Another router lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases network-router-change`
+runs one case alone (PRD #4 M5), with stand-in gateways and documentation
+addresses. Two VPNs cover one documentation resolver and share its protection
+route; the way out to it is a route of the case over two fixture interfaces.
+The case points that way at a router on the other interface. Within 15 seconds
+the helper must change the protection in place, with one of the two allowed
+routes in every readable dump. Then that interface loses its address. Whether
+macOS removes the routes with it, and how long the address was routed into a
+tunnel, is measured. With a way out again, the protection must name it within
+15 seconds, both VPNs must stay, and none is left at the end. It does not show
+a real change of network or of the default route.
+
 ### Names while connected lane case (not yet run)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases names-while-connected`
@@ -396,11 +413,14 @@ stored approval stay on purpose; the last clean-up removes them.
    the host routes must go and stay away for 31 seconds, on the same
    connection.
 3. Nothing is published, and the VPN asks again.
-4. The profile leaves out the gateway's names and has one of its own. After a
-   yes, the resolver entry holds only that one.
+4. The profile leaves out the gateway's names and routes and has one name and
+   one route of its own. The tunnel has only that route, and the gateway's is in
+   the routing table for no interface, before the yes and after it. After the
+   yes, the resolver entry holds only the profile's own name.
 
 Like the case above, it reads the system's state. A helper that starts again
-between two connections and the switch for the gateway's routes are not tested.
+between two connections is not tested. The run has a helper of its own, so it
+does not show the installed one.
 
 ### What the left-out routes case does
 
@@ -621,6 +641,9 @@ establish macOS 14 coverage, dedicated-account negative controls, notarized
 distribution or any unexecuted acceptance item.
 
 ## Route-slice helper: replace and restore
+
+**For builds from before routes and names were in every build.** Use the scripts
+of the commit that was built: later ones have no build mode.
 
 PRD #4's route-only slice is tested with a signed route-slice run
 (`ZEOVPN_ROUTE_SLICE=1`; see [Signing configurations](../Configurations/README.md)).

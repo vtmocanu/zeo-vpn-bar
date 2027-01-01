@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import PrivilegedIPC
 import Testing
@@ -57,6 +56,9 @@ struct RouteOverlapTests {
         #expect(try #require(try vpn(a, wide, installed: 0, usesRoutes: false).publicShare) == (0, true))
         // Another VPN has one.
         #expect(try #require(try vpn(a, wide, skipped: [.owned(net(wide[0]), by: b)]).publicShare).percent == 4)
+        // A local network has one too. Only a route that the VPN keeps counts.
+        #expect(try #require(try vpn(a, wide, skipped: [skip(wide[0], .localNetworkKept)]).publicShare) == (5, true))
+        #expect(try #require(try vpn(a, wide, skipped: [skip(wide[0], .localNetworkGone)]).publicShare).percent == 4)
         // More was skipped than listed.
         let full = (0..<Report.maximumSkipped).map { skip("192.0.2.\($0)/32", .overCap) }
         #expect(try #require(try vpn(a, wide, skipped: full, overflow: 3).publicShare) == (5, false))
@@ -178,7 +180,16 @@ struct RouteOverlapTests {
         #expect(RouteOverlap.find([wide, try vpn(b, ["198.51.100.0/24"])]).isEmpty)
     }
 
-    @Test("a skipped route is no route, whatever the reason", arguments: Report.SkipReason.allCases.filter { $0 != .ownedByOtherProfile })
+    @Test("a route that a local network has too is shared like any other while the VPN keeps it")
+    func keptBesideLocalNetwork() throws {
+        let kept = try vpn(a, ["198.51.100.0/24"], skipped: [skip("198.51.100.0/24", .localNetworkKept)])
+        #expect(kept.report.installedRouteCount == 1)
+        let overlap = RouteOverlap.find([kept, try vpn(b, ["198.51.0.0/16"])]).first
+        #expect(text(overlap) == ["198.51.100.0/24 a"] && overlap?.isComplete == true)
+    }
+
+    @Test("a skipped route is no route, whatever the reason",
+          arguments: Report.SkipReason.allCases.filter { $0 != .ownedByOtherProfile && $0 != .localNetworkKept })
     private func everyReason(_ reason: Report.SkipReason) throws {
         let overlaps = RouteOverlap.find([
             try vpn(a, ["192.0.2.0/24"], skipped: [skip("192.0.2.0/24", reason)]), try vpn(b, ["192.0.2.0/24"]),
@@ -317,4 +328,3 @@ struct RouteOverlapTests {
         #expect(range("2001:db8::/63").subtracting([range("2001:db8::/64")]) == [range("2001:db8:0:1::/64")])
     }
 }
-#endif

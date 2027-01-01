@@ -3,8 +3,9 @@
 # the OpenVPN 3 Core client, with Asio's headers, from the archives pinned in
 # ThirdParty/openvpn/stack.pins, for arm64 and x86_64, combined with lipo.
 #
-# Nothing in the app uses this stack yet (PRD #125): no other script, task or
-# package target needs it, and the app bundle does not contain it.
+# Only a build with the OpenVPN engine (PRD #125) has it in the app: then
+# Scripts/build-openvpn-runner.sh links the runner against it. The runner's own
+# tests use it, too. The bundle of every other build does not contain it.
 #
 # It has the same shape as Scripts/build-openconnect.sh: a cache for each user
 # under ~/Library/Caches/zeo-vpn-bar/openvpn/stack-<key>, reached through the
@@ -38,6 +39,21 @@ stack_libraries=(openvpn3client ssl crypto lz4)
 # the loop never ends.
 library_defines=(ASIO_STANDALONE USE_ASIO HAVE_LZ4 USE_OPENSSL USE_TUN_BUILDER
     OPENVPN_CORE_API_VISIBILITY_HIDDEN OPENVPN_IO_REQUIRES_STOP)
+# Every text under ThirdParty/openvpn, sorted: one that is gone must not pass.
+legal_texts=(
+    licenses/asio/asio/COPYING
+    licenses/asio/asio/LICENSE_1_0.txt
+    licenses/lz4/lib/LICENSE
+    licenses/openssl/LICENSE.txt
+    licenses/openvpn3/LICENSE.md
+    licenses/openvpn3/LICENSES/LicenseRef-Unicode-CVTUTF.txt
+    licenses/openvpn3/LICENSES/MPL-2.0.txt
+    notices/openssl/crypto/LPdir_unix.c.txt
+    notices/openssl/crypto/seed/seed.c.txt
+    notices/openssl/crypto/x509/v3_pci.c.txt
+    notices/openssl/include/internal/o_dir.h.txt
+    notices/openssl/include/openssl/seed.h.txt
+)
 frameworks=(CoreFoundation IOKit CoreServices SystemConfiguration)
 
 fail() {
@@ -142,7 +158,13 @@ fetch_sources() {
 # Every committed licence text must equal the file at the same path in the
 # pinned archive.
 check_licenses() {
-    local extracted="$1" index component source relative
+    local extracted="$1" index component source relative present
+    # A link would not be compared below.
+    present="$(cd "${licenses%/*}" && find licenses notices ! -type d ! -type f -print)"
+    [[ -z "$present" ]] || fail "a licence text or notice is not a regular file: $present"
+    present="$(cd "${licenses%/*}" && find licenses notices -type f -print | LC_ALL=C sort)"
+    [[ "$present" == "$(printf '%s\n' "${legal_texts[@]}")" ]] \
+        || fail 'the licence texts and notices are not exactly the expected files'
     for index in "${!pin_names[@]}"; do
         component="${pin_names[$index]}"
         source="$extracted/${pin_directories[$index]}"

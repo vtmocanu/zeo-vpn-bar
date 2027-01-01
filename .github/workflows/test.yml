@@ -2,7 +2,8 @@ name: test
 
 # Runs `task gate` split into jobs. The recipes live in Taskfile.yml, not here;
 # Scripts/check-ci-covers-gate.py fails when a gate step runs in no job.
-# The job `gate` is the one to require: it passes only when all others did.
+# The job `gate` is the one to require: it passes only when every job passed that
+# had to run; the comment above it names the exceptions.
 #
 # Every job is skipped while the repository is private, because its minutes
 # are billed; a manual workflow_dispatch runs them either way.
@@ -45,7 +46,8 @@ env:
   XCODE_BUILD: 27B52
 
 jobs:
-  # Never fails the run: without an answer everything runs.
+  # Without an answer everything runs, also when this job itself fails. The job
+  # `gate` does not count that, but GitHub then marks the whole run as failed.
   already-tested:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
@@ -200,11 +202,9 @@ jobs:
       - name: Build modules and tests with the live XPC lane compiled in
         run: task build:live-xpc
 
-  # Two halves on one Mac, because GitHub has few of them. Every step runs also
-  # after a failed one, so that a failure hides no other; the job still fails.
-  # Measured: the app half takes 9 minutes, building the tests 7, building the
-  # stack 7 when none is saved, and Thread Sanitizer's longer test run 7.
-  app-and-route-slice:
+  # Every step runs also after a failed one, so that a failure hides no other;
+  # the job still fails. Measured: 9 minutes.
+  app:
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
     needs: already-tested
     runs-on: xcode-27
@@ -234,7 +234,7 @@ jobs:
       - name: Build unsigned universal app
         if: ${{ !cancelled() }}
         run: Scripts/run-checked-tests.py app:build
-      - name: Check that the lanes refuse each other's roles
+      - name: Check the refusals and commands of the lane's cases with routes
         if: ${{ !cancelled() }}
         run: Scripts/run-checked-tests.py privileged:route-slice:self-test
       - name: Test bundle requirement controls
@@ -243,9 +243,6 @@ jobs:
       - name: Verify app bundle
         if: ${{ !cancelled() }}
         run: Scripts/run-checked-tests.py app:verify
-      - name: Run the route-slice suites with the opt-in slice compiled in
-        if: ${{ !cancelled() }}
-        run: Scripts/run-checked-tests.py test:route-slice
       - name: Show the free disk space
         if: ${{ !cancelled() }}
         run: df -h "$GITHUB_WORKSPACE"
@@ -290,12 +287,12 @@ jobs:
       - name: Self-test the end of a frozen test run
         run: task test:checked-tests
 
-  # The one check to require. A failed, cancelled or skipped job fails it. Only
-  # when already-tested names a run may the 5 long jobs be skipped, and in a pull
-  # request openconnect-stack is.
+  # The one check to require. A failed, cancelled or skipped job fails it, with
+  # three exceptions: already-tested itself does not count; when it names a run,
+  # the 5 long jobs must be skipped; and in a pull request openconnect-stack must.
   gate:
     if: always() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private)
-    needs: [already-tested, openconnect-stack, openvpn-runner, unit-tests, thread-sanitizer, compile-checks, app-and-route-slice, scans]
+    needs: [already-tested, openconnect-stack, openvpn-runner, unit-tests, thread-sanitizer, compile-checks, app, scans]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -313,7 +310,7 @@ jobs:
             skipped='["openconnect-stack"]'
           elif [[ "$TESTED_RUN" =~ ^[1-9][0-9]*$ ]]; then
             echo "These files were tested by run $TESTED_RUN."
-            skipped='["app-and-route-slice", "compile-checks", "openvpn-runner", "thread-sanitizer", "unit-tests"]'
+            skipped='["app", "compile-checks", "openvpn-runner", "thread-sanitizer", "unit-tests"]'
           fi
           jq -e --argjson skipped "$skipped" 'del(.["already-tested"]) | length > 0
             and all(to_entries[]; .value.result == (if .key | IN($skipped[]) then "skipped" else "success" end))' <<<"$RESULTS" >/dev/null

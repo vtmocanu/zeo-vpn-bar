@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
 import SystemConfiguration
@@ -244,4 +243,3 @@ extension DNSInventory {
         return nil
     }
 }
-#endif

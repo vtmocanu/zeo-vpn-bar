@@ -9,9 +9,7 @@ extension EngineFailureReason {
         self = switch failure {
         case .unavailable: .helperStopped
         case .malformedResponse, .requestIDMismatch: .engineCrashed
-        #if ZEOVPN_ROUTE_SLICE
         case .protocolError(.routeSliceBusy) where starting: .routeSliceBusy
-        #endif
         case .protocolError: starting ? .launchFailed : .helperStopped
         }
     }
@@ -34,14 +32,11 @@ extension EngineFailureReason {
         case .engineCrashed: .engineCrashed
         case .engineExited: .engineExited
         case .helperStopped: .helperStopped
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: .networkApplyFailed
-        #endif
         }
     }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 /// The session's route facts, readable without the actor.
 public final class NetworkSnapshotBox: Sendable {
     private let lock = NSLock()
@@ -60,4 +55,3 @@ public final class NetworkSnapshotBox: Sendable {
         lock.withLock { value.report = report }
     }
 }
-#endif

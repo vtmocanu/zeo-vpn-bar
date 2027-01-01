@@ -2,7 +2,7 @@
 
 After you connect a VPN, Zeo can say "Names wait for your approval". This page explains the question and helps you answer it. You do not need to know anything about networks.
 
-Zeo asks only in a [build with routes](build-it-yourself.md#4-build). Other builds never use a VPN's names. This window has not been used with a real VPN yet.
+Until you approve them, Zeo does not use a VPN's names. This window has not been used with a real VPN yet.
 
 ## What Zeo asks
 
@@ -31,6 +31,8 @@ You can hardly tell from looking at them whether DNS servers and keys are right.
 - **These names, at these DNS servers.** While this VPN is connected, your Mac asks them about these names and everything under them. They can see which of these names you look up.
 - **This VPN only,** with the VPN servers and keys in the list. A key is how Zeo recognizes the right server.
 - **Until you take it back.** There is no end date, and you do not have to approve again at each connection.
+
+For a short moment while a VPN connects or drops, one of its names can still go to your normal DNS server. That server then sees the name you looked up.
 
 It does not cover any other name. Those are still looked up the way they were before. It also does not decide which traffic goes through the VPN; that is the job of the VPN's routes.
 
@@ -68,6 +70,8 @@ If the page then shows one of these, it is not finished yet:
 To use the names again, approve them again and reconnect the VPN.
 
 To see what you approved, open **What you approved** in the same place.
+
+**Before you go back to an older version of Zeo:** a version from before this window cannot use an approval that you gave only here, and does not know that you took one back. Your Mac then looks these names up in its normal phone book. If an administrator approved names of this VPN with a command and that version can use such an approval, it can count again there, also if you took it back here: as long as it is still there, has not reached its end date and fits the connection. To end it for that version too, ask the administrator to take it back.
 
 ## What works without it
 
