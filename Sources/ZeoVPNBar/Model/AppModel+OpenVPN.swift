@@ -42,7 +42,7 @@ extension AppModel {
             notices.append(.init(
                 kind: .warning,
                 text: (offered.map { "This server wants to carry \($0). Zeo does not do that yet." }
-                    ?? "This server sends a very wide route. Zeo does not use it yet.")
+                    ?? "This server sent a very wide route. Zeo did not use it.")
                     + (notes.contains(.noOtherRoute) ? " Besides the VPN's own network, it sends no route that Zeo can use." : "")))
         }
         // Not which way the traffic goes: that depends on the kind of route.

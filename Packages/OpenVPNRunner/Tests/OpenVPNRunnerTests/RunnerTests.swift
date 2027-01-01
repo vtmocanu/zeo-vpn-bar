@@ -372,14 +372,14 @@ struct VoiceTests {
         }
         let (first, second) = (try report(halves: ["0.0.0.0", "128.0.0.0"]), try report(halves: ["0.0.0.0"]))
         #expect(first != second && first.hasSameSettings(as: second))
-        #expect(!first.hasSameSettings(as: try report(halves: [])))
+        #expect(first.hasSameSettings(as: try report(halves: [])))
         // It closes its end.
         let listener = Listener(ends[0])
         mine = [ends[1]]
         voice.say(.network(first, OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false)))
         voice.say(.connected)
         voice.say(.reconnecting)
-        voice.say(.offer(second.metadata))
+        voice.say(.offer(second))
         voice.say(.connected)
         shutdown(ends[1], SHUT_WR)
         let events = try listener.all()
@@ -426,10 +426,10 @@ struct VoiceTests {
         voice.say(.network(without, OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false)))
         voice.say(.connected)
         // The same again is nothing to tell.
-        voice.say(.offer(without.metadata))
+        voice.say(.offer(without))
         voice.say(.connected)
         for round in 0..<(Voice.maximumOfferRepairs + 2) {
-            voice.say(.offer(round.isMultiple(of: 2) ? with.metadata : without.metadata))
+            voice.say(.offer(round.isMultiple(of: 2) ? with : without))
             voice.say(.connected)
         }
         shutdown(ends[1], SHUT_WR)

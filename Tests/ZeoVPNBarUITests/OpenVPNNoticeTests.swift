@@ -80,7 +80,7 @@ struct OpenVPNNoticeTests {
         for offer in [AllTrafficOffer.none, .unclear] {
             let notices = AppModel.openVPNNotices(state: .connected(attempt), details: try details([.wideRoute, .noOtherRoute], offer: offer))
             #expect(notices.map(\.text) == [
-                "This server sends a very wide route. Zeo does not use it yet. Besides the VPN's own network, it sends no route that Zeo can use.",
+                "This server sent a very wide route. Zeo did not use it. Besides the VPN's own network, it sends no route that Zeo can use.",
             ])
             #expect(AppModel.openVPNNotices(state: .connected(attempt), details: try details([], offer: offer)).isEmpty)
         }

@@ -232,15 +232,14 @@ final class Voice {
         case .waiting, .answered: break
         case .network(let report, let protection):
             metadata = report.metadata
-            if report.hasWideRoute {
-                try note(.wideRoute)
-                if report.hasOnlyOwnNetworks { try note(.noOtherRoute) }
-            }
+            try noteWideRoute(report)
             if report.unreadableRoutes > 0 { try note(.unreadableRoute) }
             if report.otherOmissions > 0 { try note(.otherSettingsLeftOut) }
             if report.wantsBlocking { try note(.blockingLeftOut) }
             try describe(protection)
-        case .offer(let metadata): self.metadata = metadata
+        case .offer(let report):
+            metadata = report.metadata
+            try noteWideRoute(report)
         case .protection(let protection): try describe(protection)
         case .connected:
             guard let metadata else { return }
@@ -264,6 +263,13 @@ final class Voice {
             try HelperLine.write(.reconnecting, to: socket)
             phase = .reconnecting
         }
+    }
+
+    /// A line cannot be taken back: it says that such a route came at some time.
+    private func noteWideRoute(_ report: OpenVPNNetworkReport) throws {
+        guard report.hasWideRoute else { return }
+        try note(.wideRoute)
+        if report.hasOnlyOwnNetworks { try note(.noOtherRoute) }
     }
 
     private func describe(_ protection: OpenVPNProtection) throws {

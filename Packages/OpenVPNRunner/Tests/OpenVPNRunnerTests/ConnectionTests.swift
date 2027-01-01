@@ -114,7 +114,7 @@ final class Client: @unchecked Sendable {
     }
 
     var newOffers: [EngineNetworkMetadata] {
-        condition.withLock { events.compactMap { if case .offer(let value) = $0 { value } else { nil } } }
+        condition.withLock { events.compactMap { if case .offer(let report) = $0 { report.metadata } else { nil } } }
     }
 
     var networkReports: Int {
