@@ -65,10 +65,15 @@ final class RunnerChannel: @unchecked Sendable {
 extension RunnerChannel {
     /// What a runner that has ended left here. Nil when there is nothing that
     /// can be asked.
-    func question(within limit: Duration) async -> QuestionHolder? {
-        await withCheckedContinuation { continuation in
-            Thread.detachNewThread { [self] in continuation.resume(returning: readQuestion(until: .now + limit)) }
+    func question(within limit: Duration) async -> OpenVPNQuestion? {
+        let handOver = HandOver<OpenVPNQuestion>()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Thread.detachNewThread { [self] in
+                if let question = readQuestion(until: .now + limit) { handOver.put(question) }
+                continuation.resume()
+            }
         }
+        return handOver.take()
     }
 
     /// The range that a runner has named before it ended. Nil when there is none.
@@ -80,25 +85,31 @@ extension RunnerChannel {
         }
     }
 
-    private func readQuestion(until deadline: ContinuousClock.Instant) -> QuestionHolder? {
+    private func readQuestion(until deadline: ContinuousClock.Instant) -> OpenVPNQuestion? {
         guard let cookie = try? OpenVPNChannel.receiveQuestion(from: descriptor, until: deadline) else { return nil }
-        guard let question = OpenVPNQuestion(cookie) else { return nil }
-        return QuestionHolder(question)
+        return OpenVPNQuestion(cookie)
     }
 }
 
-/// Carries a server's question out of the thread that reads it.
-final class QuestionHolder: @unchecked Sendable {
+/// Carries a move-only value out of the thread that makes it. The side that
+/// waits makes this, empty, before the thread starts, so the lock orders both
+/// sides. A value that nobody takes is dropped with this, and a secret in it is
+/// wiped then (``SecretBytes``).
+final class HandOver<Value: ~Copyable & Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var question: OpenVPNQuestion?
+    private var value: Value? = nil
 
-    init(_ question: consuming OpenVPNQuestion) { self.question = consume question }
-
-    /// Once.
-    func take() -> OpenVPNQuestion? {
+    func put(_ value: consuming Value) {
         lock.lock()
         defer { lock.unlock() }
-        return question.take()
+        self.value = consume value
+    }
+
+    /// Once. Nil before there is a value.
+    func take() -> Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value.take()
     }
 }
 
