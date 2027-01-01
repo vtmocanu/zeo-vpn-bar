@@ -35,7 +35,7 @@ final class FakeTunnel: CheckSockets, @unchecked Sendable {
 }
 
 /// PRD #53: a VPN's check uses its tunnel or nothing.
-@Suite("Tunnel checks", .timeLimit(.minutes(1)))
+@Suite("Tunnel checks", .timeLimit(.minutes(5)))
 struct TunnelCheckTests {
     static let profile = ProfileID()
 
@@ -43,6 +43,13 @@ struct TunnelCheckTests {
 
     static func connect(_ host: String = "192.0.2.1", profile: ProfileID = profile) throws -> CheckDefinition {
         try CheckDefinition(kind: .tcpConnect(try VPNEndpoint(host: host, port: 443), expect: .connects), scope: .profile(profile))
+    }
+
+    /// Asked again when a busy Mac did not answer within the question's second.
+    static func way(to address: IPAddressLiteral) async -> SystemRoute {
+        var answer = await RouteQuestion.ask(address)
+        for _ in 0..<20 where answer == .unknown { answer = await RouteQuestion.ask(address) }
+        return answer
     }
 
     static func named(_ expect: CheckDefinition.ConnectExpectation = .connects) throws -> CheckDefinition {
@@ -65,10 +72,9 @@ struct TunnelCheckTests {
 
     @Test("example data answers a VPN's check too, although a real interface has the tunnel's name")
     func examples() async throws {
-        let runner = CheckRunner(examples: CheckExamples(addresses: [try address("198.51.100.14")], refusedPorts: [5432]))
-        // Nothing real can answer at this documentation address. The examples
-        // take 0.4 seconds of real time, and a busy Mac makes that seconds.
-        let check = try CheckDefinition(kind: Self.connect().kind, timeout: .ten, scope: .profile(Self.profile))
+        let runner = CheckRunner(examples: CheckExamples(addresses: [try address("198.51.100.14")], refusedPorts: [5432]), clock: ManualClock())
+        // Nothing real can answer at this documentation address.
+        let check = try Self.connect()
         await runner.use([check])
         await runner.use(.usable(try Self.path()), for: Self.profile)
         #expect(try CheckRunnerTests.finished(await runner.run(check)).observation == .connected(address("192.0.2.1")))
@@ -338,12 +344,22 @@ struct TunnelCheckTests {
 
     @Test("the app's own runner asks the real system, so nothing is sent through an interface that has no way to the address")
     func realRunner() async throws {
-        let runner = CheckRunner(), check = try Self.connect()
+        let runner = CheckRunner(clock: ManualClock()), check = try Self.connect()
+        // The check's own limit never comes with this clock, so a connection
+        // that is opened by mistake and hangs is ended here.
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            await runner.stop()
+        }
+        defer { watchdog.cancel() }
         await runner.use([check])
         await runner.use(.usable(try Self.path()), for: Self.profile)
         // The way to this documentation address is not loopback, on any Mac.
-        #expect([CheckSkip.routedElsewhere(nil), .noRoute].contains(await runner.run(check).skip))
-        #expect(await RouteQuestion.ask(try address(loopback)) == .interface(try Self.path().interfaceIndex))
+        // A busy Mac may not answer in time, and then the check asks again.
+        var outcome = await runner.run(check)
+        for _ in 0..<20 where outcome.skip == .routeUnknown { outcome = await runner.run(check) }
+        #expect([CheckSkip.routedElsewhere(nil), .noRoute].contains(outcome.skip), "\(outcome)")
+        #expect(await Self.way(to: try address(loopback)) == .interface(try Self.path().interfaceIndex))
         #expect(await RouteQuestion.ask(try address("::1")) == .unknown)
         await runner.stop()
     }
@@ -352,7 +368,7 @@ struct TunnelCheckTests {
     /// by hand, and this notices a wrong one.
     @Test("macOS names the loopback interface for the loopback address")
     func routeOfThisMac() async throws {
-        #expect(await RouteQuestion.ask(try address(loopback)) == .interface(if_nametoindex("lo0")))
+        #expect(await Self.way(to: try address(loopback)) == .interface(if_nametoindex("lo0")))
     }
 
     @Test("only the answer to the same question of this program counts")

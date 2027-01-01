@@ -1511,6 +1511,37 @@ struct RouterChangeTests {
         #expect(await eventually { rig.routes.rows == [RouteTableDouble.row(for: defaultRoute)] })
     }
 
+    @Test("an IPv6 protection is not re-pointed by the look: the standing route stays, nothing is written, the VPN stays up")
+    func ipv6Stays() async throws {
+        let resolver = "2001:db8:5::53"
+        let rig = try self.rig([resolver]), a = try rig.member(1, profileA)
+        func way(_ router: String, _ index: UInt32) -> KernelRoute {
+            RouteTableDouble.row(for: RouteRequest(prefix: prefix("::/0"), gateway: .address(address(router)), interfaceIndex: index, scoped: false))
+        }
+        rig.routes.place(way("2001:db8:fffe::1", 4))
+        try await rig.connect(a, v4: [], v6: ["2001:db8:5::/64"])
+        let held = try rig.journaled(a)
+        #expect(held.map(\.destination) == [resolver + "/128"])
+        let standing = RouteRequest(prefix: prefix(resolver + "/128"), gateway: .address(address("2001:db8:fffe::1")), interfaceIndex: 4, scoped: false)
+        #expect(has(rig, standing))
+        let mark = rig.routes.operations.count
+        rig.routes.drop(way("2001:db8:fffe::1", 4))
+        rig.routes.place(way("2001:db8:fffe::2", 5))
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark).isEmpty && has(rig, standing))
+        #expect(try rig.journaled(a) == held && rig.status(a)?.engineState == .up)
+    }
+
+    /// The other tests set their own interval or none that comes.
+    @Test("the helper looks every 5 seconds")
+    func interval() {
+        let harness = EngineHarness()
+        let environment = EngineEnvironment(
+            staging: harness.staging, interfaces: harness.interfaces, addresses: harness.addresses, directory: harness.directory,
+            processes: harness.processes, channels: harness.channels, scheduler: TestScheduler())
+        #expect(environment.routeCheckInterval == .seconds(5))
+    }
+
     @Test("the Mac asks a VPN's own DNS server: the helper's host route into the tunnel is meant, another one in its place is not")
     func ownDNSServer() async throws {
         let rig = try self.rig([]), a = try rig.member(1, profileA)

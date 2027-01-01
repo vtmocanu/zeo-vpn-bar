@@ -17,8 +17,12 @@ extension CheckRunner {
     /// A runner that answers from the examples alone, also for a VPN's checks:
     /// an invented tunnel can have the name of a real interface.
     public init(examples: CheckExamples) {
+        self.init(examples: examples, clock: ContinuousClock())
+    }
+
+    init(examples: CheckExamples, clock: any Clock<Duration>) {
         let transport = ExampleTransport(examples: examples)
-        self.init(transport: transport, tunnelSockets: { _ in transport }, clock: ContinuousClock())
+        self.init(transport: transport, tunnelSockets: { _ in transport }, clock: clock)
     }
 }
 
