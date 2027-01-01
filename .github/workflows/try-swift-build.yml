@@ -1,0 +1,86 @@
+# A trial for #7, on the branch ci/try-swift-build only and never merged: what
+# does Xcode's default build system (Swift Build) still not do here? Every step
+# goes on, so that one run shows all of it.
+name: try-swift-build
+
+on:
+  push:
+    branches: [ci/try-swift-build]
+
+permissions:
+  contents: read
+
+cache-mode: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  XCODE_BUILD: 27B52
+
+jobs:
+  try:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: ./.github/actions/set-up-mac
+      - name: Build the tests
+        run: |
+          code=0
+          /usr/bin/swift build --build-tests >build.log 2>&1 || code=$?
+          tail -150 build.log
+          echo "RESULT build: exit $code"
+          exit "$code"
+      - name: Where the products are
+        if: ${{ !cancelled() }}
+        # A list that is cut off or a missing folder must not end the step.
+        shell: bash --noprofile --norc {0}
+        run: |
+          bin="$(/usr/bin/swift build --show-bin-path)"
+          echo "RESULT bin path: exit $?, '$bin'"
+          for want in "${bin:-none}/Modules" "${bin:-none}/COpenConnect.build/module.modulemap" "${bin:-none}/zeovpn" "${bin:-none}/certificate-check-fixture" .build/debug; do
+            if [[ -e "$want" ]]; then echo "RESULT there   $want"; else echo "RESULT MISSING $want"; fi
+          done
+          find .build -maxdepth 4 | head -100
+          find .build/out -name '*.modulemap' | head -20
+          find .build/out -name 'COpenConnect*' -o -name 'VPNCore.swiftmodule' | head -20
+          find "${bin:-.build}" -maxdepth 1 -name '*.xctest' | while read -r bundle; do
+            basename "$bundle"
+            codesign -dv "$bundle" 2>&1 | grep -E 'Signature|flags|not signed'
+          done
+          exit 0
+      - name: The driver the tests start
+        if: ${{ !cancelled() }}
+        run: |
+          code=0
+          /usr/bin/swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver >driver.log 2>&1 || code=$?
+          tail -40 driver.log
+          echo "RESULT driver build: exit $code"
+          if [[ -x .build/engine-test-driver/debug/OpenConnectEngineTestDriver ]]; then
+            echo 'RESULT driver is where the tests look for it'
+          else
+            echo 'RESULT driver is NOT where the tests look for it'
+            find .build/engine-test-driver -name OpenConnectEngineTestDriver -type f | head -5 || true
+            code=1
+          fi
+          exit "$code"
+      - name: Load and run three test bundles
+        if: ${{ !cancelled() }}
+        env:
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 8
+        run: |
+          failed=0
+          for name in RunnerTrustTests OpenConnectEngineTests IntegrationTests; do
+            code=0
+            /usr/bin/swift test --skip-build --filter "$name" >"$name.log" 2>&1 || code=$?
+            echo "== $name"
+            tail -60 "$name.log"
+            # A filter that matches nothing also ends well: a count is needed.
+            ran="$(grep -E 'Test run with [1-9][0-9]* tests?' "$name.log" | tail -1 || true)"
+            echo "RESULT $name: exit $code, ran: ${ran:-NO TEST SEEN}"
+            [[ "$code" == 0 && -n "$ran" ]] || failed=1
+          done
+          exit "$failed"
