@@ -176,6 +176,8 @@ private final class GoodbyeGateway: @unchecked Sendable {
             gateway.takeConnections(.answered)
         }
     }
+    /// Before the script: it also notes a connection that carried nothing.
+    func watchUnsent() { fake_gateway_watch_unsent(pointer) }
     /// Up, then closes the tunnel when told, and answers the repair's request
     /// when told again.
     func holdRepair() {
@@ -764,7 +766,7 @@ enum StalledAt: CaseIterable, Sendable { case signIn, repair }
 /// The same in a fixed order: the repair's request is at the gateway, the stop
 /// is carried out, and only then the gateway answers.
 @Test(arguments: kinds) func anAnswerAfterTheStopRepairsNothing(kind: OpenConnectProtocol) throws {
-    try withSession(kind, { $0.holdRepair() }) { gateway, runner in
+    try withSession(kind, { $0.watchUnsent(); $0.holdRepair() }) { gateway, runner in
         try runner.waitUp()
         gateway.closeTunnel()
         try gateway.waitReady()

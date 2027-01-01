@@ -28,7 +28,7 @@ struct fake_gateway {
     gnutls_x509_privkey_t ca_key;
     gnutls_x509_crt_t ca;
     int require_client, client_authenticated, client_certificate_seen;
-    int closed_unsent; /* of the last read: its peer closed before a first byte */
+    int watch_unsent, closed_unsent; /* of the last read: its peer closed before a first byte */
     const char *priorities; /* NULL uses the library's default */
     gnutls_x509_privkey_t second_key;
     gnutls_x509_crt_t second_cert;
@@ -215,13 +215,14 @@ int fake_gateway_read_request(fake_gateway *g)
     if (setsockopt(g->client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
         setsockopt(g->client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) ||
         setsockopt(g->client, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on))) return -errno;
-    /* A look that takes nothing: did the peer leave without a single byte? It
-     * waits as long as the handshake would. */
-    char first;
-    ssize_t seen;
-    do { seen = recv(g->client, &first, 1, MSG_PEEK); } while (seen < 0 && errno == EINTR);
-    g->closed_unsent = seen == 0 || (seen < 0 && errno == ECONNRESET);
-    if (seen < 0 && errno != ECONNRESET) return -errno;
+    if (g->watch_unsent) {
+        /* A look that takes nothing: did the peer leave without a single byte?
+         * What comes next is the same either way. */
+        char first;
+        ssize_t seen;
+        do { seen = recv(g->client, &first, 1, MSG_PEEK); } while (seen < 0 && errno == EINTR);
+        g->closed_unsent = seen == 0 || (seen < 0 && errno == ECONNRESET);
+    }
     if ((r = gnutls_init(&g->session, GNUTLS_SERVER)) < 0) return r;
     r = g->priorities ? gnutls_priority_set_direct(g->session, g->priorities, NULL) : gnutls_set_default_priority(g->session);
     if (r < 0) return r;
@@ -264,6 +265,7 @@ int fake_gateway_read_request(fake_gateway *g)
     return -EMSGSIZE;
 }
 
+void fake_gateway_watch_unsent(fake_gateway *g) { g->watch_unsent = 1; }
 int fake_gateway_closed_without_a_byte(const fake_gateway *g) { return g->closed_unsent; }
 
 int fake_gateway_wait_next_client(fake_gateway *g, int timeout_ms)
