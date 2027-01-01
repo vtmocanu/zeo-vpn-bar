@@ -39,8 +39,8 @@ swift_args=(build)
 if [[ "${ZEOVPN_DISABLE_SWIFT_SANDBOX:-0}" == 1 ]]; then
     swift_args+=(--disable-sandbox)
 fi
-Scripts/native-swift/swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
+swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
     --scratch-path "$root/.build/privileged-gateway-fixture" --product ZeoVPNPrivilegedGatewayFixture >&2
-bin="$(Scripts/native-swift/swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
+bin="$(swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
     --scratch-path "$root/.build/privileged-gateway-fixture" --show-bin-path)"
 exec "$bin/ZeoVPNPrivilegedGatewayFixture" --setup-live --zeovpn "$zeovpn" "$state"

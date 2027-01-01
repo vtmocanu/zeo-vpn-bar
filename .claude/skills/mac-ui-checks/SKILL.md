@@ -12,7 +12,7 @@ Practise on its stand-in, which it starts itself, before touching an installed
 app. The folder is optional, private (mode 0700) and outside the repository:
 
 ```bash
-Scripts/native-swift/swift build --scratch-path .build/accessibility-lane --product ZeoVPNAccessibilityLane
+swift build --scratch-path .build/accessibility-lane --product ZeoVPNAccessibilityLane
 .build/accessibility-lane/debug/ZeoVPNAccessibilityLane --live-permissions
 .build/accessibility-lane/debug/ZeoVPNAccessibilityLane --live-rehearsal /absolute/private/folder
 ```

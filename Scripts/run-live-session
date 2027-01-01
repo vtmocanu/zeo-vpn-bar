@@ -2345,7 +2345,7 @@ class Runner:
         app = host.run("task app:build", ["task", "--dir", str(self.repo), "app:build"], 3600)
         if not app.ok:
             raise Stop(EXIT_STOP, "building the Development app, whose runner the lane uses, failed")
-        bin_path = host.run("lane bin path", [str(self.repo / "Scripts/native-swift/swift"), "build", "--package-path", str(self.repo), "--scratch-path",
+        bin_path = host.run("lane bin path", ["swift", "build", "--package-path", str(self.repo), "--scratch-path",
                                               str(self.repo / ".build/privileged-lane"), "--show-bin-path"], 300)
         lane_bin = bin_path.stdout.decode(errors="replace").strip() if bin_path.ok else ""
         if not lane_bin.startswith(str(self.repo / ".build/privileged-lane") + "/") or "\n" in lane_bin:
