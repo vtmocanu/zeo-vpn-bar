@@ -267,7 +267,9 @@ func rootRouteSliceRefusedRemoval(_ lane: RootRouteSliceMulti, scene: RefusedRem
         // Only a route that the kernel took from us is ours. The one error that
         // is tried again wrote nothing: its network is not there yet.
         guard try wait(.seconds(5), {
-            do { try kernel.add(like) } catch RouteTableError.unavailable(errno: ENETUNREACH) { return false } catch {
+            do { try kernel.add(like) } catch RouteTableError.unavailable(errno: ENETUNREACH) { return false } catch RouteTableError.unavailable(let code) {
+                throw test.end(.inconclusive, "route-refused-with-errno-\(code)")
+            } catch {
                 throw test.end(.inconclusive, "route-refused-or-not-proven")
             }
             trialRow.add(like)
