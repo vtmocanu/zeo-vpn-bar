@@ -8,7 +8,7 @@ struct OfferedNamesDisplay: Equatable, Sendable {
     static let title = "Also sent by the gateway, not used"
     static let meaning = "Tick only names that belong to the organization that runs this VPN. "
         + "If something under a name stops working, take the name out again and reconnect."
-    static let counts = "The next connection asks for the ticked names. If your approval does not have them yet, approve them then on this VPN's page."
+    static let counts = "After you save, the next connection asks for the ticked names. If your approval does not have them yet, approve them then on this VPN's page."
     static let sharedEnding = "Many organizations can share this ending. Tick it only if all of it belongs to this VPN."
     static let notAdded = "Zeo cannot add this name."
 
@@ -73,7 +73,7 @@ struct OfferedNamesDisplay: Equatable, Sendable {
             if let theirs = other.names.first(where: { covers($0, name) || covers(name, $0) }) {
                 warnings.append((theirs == name ? "\(other.name) has this name too."
                         : "\(other.name) has " + UnusedNamesDisplay.text(theirs) + ", which is \(covers(theirs, name) ? "above" : "below") this name.")
-                    + " While both are connected, names of the later one can be left out.")
+                    + " While both are connected, the VPN that connected later might not use all of its names.")
             }
             if other.gatewayHosts.contains(where: { covers(name.rawValue, $0) }) {
                 warnings.append("The server of \(other.name) is under this name. Its address could then be looked up through this VPN.")

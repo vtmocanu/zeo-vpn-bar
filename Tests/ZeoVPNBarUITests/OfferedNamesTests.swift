@@ -74,7 +74,7 @@ struct OfferedNamesTests {
             #expect(row.canChange && shown.selectable.isEmpty == !row.warnings.isEmpty)
             return row.warnings
         }
-        let later = " While both are connected, names of the later one can be left out."
+        let later = " While both are connected, the VPN that connected later might not use all of its names."
         #expect(try warnings("lab.example") == ["Lab has this name too." + later])
         #expect(try warnings("a.lab.example") == ["Lab has lab.example, which is above this name." + later])
         #expect(try Self.display(["sub.example"], others: [.init(name: "Lab", names: [Self.name("a.sub.example")], gatewayHosts: [])]).rows.first?.warnings
