@@ -30,8 +30,8 @@ You can hardly tell from looking at them whether DNS servers and keys are right.
 
 A name belongs to one VPN at a time. If another connected VPN already has a name, or one above or below it, the VPN that connects later leaves out that name and uses its others. Its page names each one that was left out. Names have an order: `example.com` is above `a.example.com`.
 
-- **The first VPN has `example.com`, the later one wants `a.example.com`:** the first VPN's DNS servers are asked for both.
-- **The first VPN has `a.example.com`, the later one wants `example.com`:** all of `example.com` is left out of the later one. Your Mac looks up `b.example.com` in its normal phone book then, and may not find it.
+- **The first VPN has `example.com`, the later one wants `a.example.com`:** the first VPN's `example.com` already covers `a.example.com`, so the later one adds nothing for it.
+- **The first VPN has `a.example.com`, the later one wants `example.com`:** all of `example.com` is left out of the later one, so neither VPN answers for `b.example.com`. Your Mac's other DNS settings decide where it looks that name up, and it may not find it.
 
 If a name is missing, disconnect the other VPN and reconnect this one. The name does not come back by itself when the other VPN disconnects. If you connect two VPNs at the same time, the one that is ready first keeps the name, and that can be a different one each time. To decide it yourself, wait until the first one is connected.
 

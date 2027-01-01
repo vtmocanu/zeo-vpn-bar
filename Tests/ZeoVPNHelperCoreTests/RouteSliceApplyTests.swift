@@ -2112,8 +2112,13 @@ struct RouteSliceScopedDNSTests {
         let own = try #require(rig.store.keys.first { $0 != first }), entry = rig.store.value(own)
         _ = rig.fixture.stop(a, profileA, attempt(1))
         #expect(await eventually { rig.status(a)?.engineState == .exited && rig.store.keys == [own] })
-        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
-        #expect(await eventually { later(2)?.dns == .configured })
+        // Two whole checks: with the first VPN gone, only B reads its key. The second read comes after the first check has ended.
+        for check in 1...2 {
+            let before = rig.store.reads
+            rig.clockOffset.set((DNSDriver.revalidationInterval + .seconds(1)) * check)
+            #expect(await eventually { rig.store.reads > before }, "check \(check)")
+        }
+        #expect(later(2)?.dns == .configured && rig.store.keys == [own])
         #expect(rig.store.value(own) == entry && later(2)?.dnsSkippedDomains.map(\.domain.rawValue) == ["lab.test"])
 
         let metadata = try #require(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.metadata)
@@ -2142,7 +2147,11 @@ struct RouteSliceScopedDNSTests {
         #expect(await eventually { rig.status(lease)?.engineState == .reconnecting })
         runner.push(.metadata(after))
         #expect(await eventually { rig.status(lease)?.metadata == after && rig.status(lease)?.engineState == .up })
-        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
+        for check in 1...2 {
+            let before = rig.store.reads
+            rig.clockOffset.set((DNSDriver.revalidationInterval + .seconds(1)) * check)
+            #expect(await eventually { rig.store.reads > before }, "check \(check)")
+        }
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
         #expect(rig.store.keys == [key] && rig.store.value(key) == entry && rig.status(lease)?.network?.dnsChangedSinceConnect == false)
         // Another first name still ends them.
