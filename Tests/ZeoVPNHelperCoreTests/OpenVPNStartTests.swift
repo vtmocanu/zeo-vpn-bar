@@ -861,6 +861,33 @@ struct OpenVPNStartConnectionTests {
         #expect(await eventually(timeout: .seconds(50)) { isFree(requests) && fixture.engines.supervisor.isIdle })
     }
 
+    /// The whole last question of the helper, as `HelperUpdateWatch` asks it.
+    @Test("an app that goes away during the check: the helper ends only once the check is over", .timeLimit(.minutes(1)))
+    func theAppGoesAwayDuringTheCheck() async throws {
+        let check = Gate(), requests = OpenRequestGate()
+        let fixture = try StartFixture(before: { check.wait() })
+        let coordinator = fixture.engines.coordinator
+        // The lease is the fixture's own; without this its owner would count.
+        coordinator.connectionEnded(fixtureConnection)
+        #expect(coordinator.hasNothingToLose(), "control")
+        let server = ChannelListener(fixture.router, gate: requests)
+        defer { server.listener.invalidate() }
+        let client = NSXPCConnection(listenerEndpoint: server.listener.endpoint)
+        client.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCChannelService.self)
+        client.resume()
+        let ends = try Ends(SOCK_DGRAM)
+        let proxy = try #require(client.remoteObjectProxyWithErrorHandler { _ in } as? PrivilegedIPCChannelService)
+        proxy.perform(try startFrame(fixture.lease, attempt(1)), channel: ends.runner) { _, _ in }
+        let isChecked = await eventually(timeout: .seconds(50)) { check.hasWaiter }
+        client.invalidate()
+        // The router has replied and nobody waits: only the check is left.
+        let isUnanswered = await eventually(timeout: .seconds(50)) { isFree(requests) }
+        let endedEarly = requests.endIfIdle(mayEnd: { coordinator.hasNothingToLose() }, end: {})
+        check.open()
+        #expect(isChecked && isUnanswered && !endedEarly)
+        #expect(await eventually(timeout: .seconds(50)) { requests.endIfIdle(mayEnd: { coordinator.hasNothingToLose() }, end: {}) })
+    }
+
     /// The router refuses the start, but the check itself cannot be ended.
     @Test("a check that hangs after its app is gone still keeps the helper from ending")
     func aHangingCheckWithoutItsApp() async throws {

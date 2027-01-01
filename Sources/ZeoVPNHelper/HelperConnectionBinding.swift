@@ -34,8 +34,8 @@ public enum HelperConnectionBinding {
             connection.exportedObject = HelperConnectionExport(router: router, requests: requests)
         }
         connection.invalidationHandler = {
-            router.connectionInvalidated()
-            requests?.connectionEnded()
+            guard let requests else { return router.connectionInvalidated() }
+            requests.connectionEnded { router.connectionInvalidated() }
         }
         connection.resume()
     }

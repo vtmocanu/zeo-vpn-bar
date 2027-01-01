@@ -31,9 +31,16 @@ final class ConnectionRequests: @unchecked Sendable {
         entry.leave()
     }
 
+    /// `work` is what the end of the connection asks of the helper. It counts
+    /// like a request, so the helper never ends during it. Once the helper is
+    /// ending there is nothing left that it could do.
+    ///
     /// A request that is still being handled goes on counting until it is
     /// answered.
-    func connectionEnded() {
+    func connectionEnded(_ work: () -> Void = {}) {
+        guard let end = gate.enter() else { return }
+        defer { end.leave() }
+        work()
         let left = lock.withLock {
             hasEnded = true
             defer { unsent = [:] }

@@ -3026,6 +3026,9 @@ struct RouteSliceNamesWhileConnectedTests {
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.engineState == .up })
         let isInside = Locked(false), release = DispatchSemaphore(value: 0)
+        // Also when the test ends early: the look would wait for good.
+        defer { release.signal() }
+        // The double runs this once, so the teardown's own reads do not wait.
         rig.fixture.harness.snapshot.afterAttachedRead = {
             isInside.set(true)
             release.wait()

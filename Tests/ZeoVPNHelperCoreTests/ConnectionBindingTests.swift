@@ -483,6 +483,17 @@ struct CountedRequestTests {
         #expect(!hasOpenRequest(gate))
     }
 
+    @Test("what the end of a connection asks of the helper counts until it is done, and is not begun once the helper is ending")
+    func endCounts() {
+        let gate = OpenRequestGate(), requests = ConnectionRequests(gate: gate)
+        var counted: [Bool] = []
+        requests.connectionEnded { counted.append(hasOpenRequest(gate)) }
+        #expect(counted == [true] && !hasOpenRequest(gate))
+        #expect(gate.endIfIdle(mayEnd: { true }, end: {}))
+        requests.connectionEnded { counted.append(false) }
+        #expect(counted == [true])
+    }
+
     @Test("the end of the connection does not count down a request that is being handled")
     func endedWhileHandled() throws {
         let gate = OpenRequestGate(), requests = ConnectionRequests(gate: gate)
