@@ -1093,7 +1093,7 @@ struct RouteSliceScopedDNSTests {
         let rig = try DNSFixture()
         var metadata = pushed
         switch variant {
-        case 1: try rig.approve(pin: "pin-sha256:" + String(repeating: "B", count: 43) + "=")
+        case 1: try rig.approve(pin: "pin-sha256:" + String(repeating: "B", count: 42) + "A=")
         case 2: try rig.approve(servers: ["198.51.100.54"])
         case 3:
             // Approved, but outside 198.51.100.0/25: it would need a server host route.
