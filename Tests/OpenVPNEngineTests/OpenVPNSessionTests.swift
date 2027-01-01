@@ -836,13 +836,30 @@ struct OpenVPNSessionTests {
             await world.session.stop()
             hasStopped.withLock { $0 = true }
         }
-        #expect(await eventually { world.helper.stops == 1 })
-        try? await Task.sleep(for: .milliseconds(200))
+        let clock = ContinuousClock.now
+        while await !world.session.isStopWaitingForReading, ContinuousClock.now - clock < .seconds(20) {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await world.session.isStopWaitingForReading)
         #expect(!hasStopped.withLock { $0 })
         gate.open()
         await stop.value
         #expect(await !world.session.mayHoldQuestion)
         #expect(Self.questions(world) == 0)
+        await world.finish()
+    }
+
+    /// The second runner never greets, so the thread that sends has the answer
+    /// and the cookie when the stop comes, and the stop waits for it.
+    @Test func aStopEndsTheSendingOfAnAnswer() async throws {
+        let world = try await askedWorld { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+        let delivery = try await world.session.submitChallengeResponse(answer("blue"))
+        #expect(delivery == .accepted)
+        #expect(await eventually { world.helper.starts.count == 2 })
+        let clock = ContinuousClock.now
+        await world.session.stop()
+        #expect(ContinuousClock.now - clock < .seconds(20))
+        #expect(await !world.session.mayHoldQuestion)
         await world.finish()
     }
 
@@ -861,11 +878,17 @@ struct OpenVPNSessionTests {
         try Self.leave(Self.cookie, on: runner)
         world.helper.say(Self.asked)
         #expect(await eventually { wasRead.withLock { $0 } })
+        // Ends a test that fails.
+        let deadline = Task {
+            try? await Task.sleep(for: .seconds(20))
+            gate.open()
+        }
         let clock = ContinuousClock.now
         await world.session.stop()
         #expect(ContinuousClock.now - clock < .seconds(20))
         #expect(await world.session.mayHoldQuestion)
         gate.open()
+        deadline.cancel()
         await world.session.untilPollingEnded()
         #expect(await !world.session.mayHoldQuestion)
         #expect(Self.questions(world) == 0)

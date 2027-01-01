@@ -96,7 +96,9 @@ actor OpenVPNSession: EngineSession {
     private var isReadingQuestion = false
     private var readingWaiters: [CheckedContinuation<Void, Never>] = []
     /// For tests: something of a question may be in memory.
-    var mayHoldQuestion: Bool { isReadingQuestion || signIn.cookie != nil }
+    var mayHoldQuestion: Bool { isReadingQuestion || signIn.cookie != nil || signIn.question != nil || unsent != nil }
+    /// For tests: a stop has come as far as waiting for the reading.
+    var isStopWaitingForReading: Bool { !readingWaiters.isEmpty }
     /// The helper has an engine for this attempt, or may have one because its
     /// answer was lost.
     private var mayHaveEngine = false

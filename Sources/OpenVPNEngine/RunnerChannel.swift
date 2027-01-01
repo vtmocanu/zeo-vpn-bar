@@ -48,15 +48,18 @@ final class RunnerChannel: @unchecked Sendable {
     private var isOpen: Bool { lock.withLock { !isOver } }
 
     /// Waits for the greeting and sends the start, on a thread of its own. Nil
-    /// when all of it is out.
+    /// when all of it is out. The start is gone from memory when this returns.
     func send(_ start: StartHolder, expecting greeting: OpenVPNGreeting, within limit: Duration) async -> OpenVPNChannelError? {
         await withCheckedContinuation { continuation in
             Thread.detachNewThread { [self] in
-                do throws(OpenVPNChannelError) {
-                    try OpenVPNChannel.start(
-                        start.message, on: descriptor, expecting: greeting, until: .now + limit, isCurrent: { isOpen })
-                    continuation.resume(returning: nil)
-                } catch { continuation.resume(returning: error) }
+                let failure = start.use { message -> OpenVPNChannelError? in
+                    do throws(OpenVPNChannelError) {
+                        try OpenVPNChannel.start(
+                            message, on: descriptor, expecting: greeting, until: .now + limit, isCurrent: { isOpen })
+                        return nil
+                    } catch { return error }
+                }
+                continuation.resume(returning: failure)
             }
         }
     }
@@ -115,8 +118,22 @@ final class HandOver<Value: ~Copyable & Sendable>: @unchecked Sendable {
 
 /// Carries the move-only start into the thread that sends it. The keys are
 /// wiped with it.
-final class StartHolder: Sendable {
-    let message: OpenVPNStartMessage
+final class StartHolder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var message: OpenVPNStartMessage?
 
-    init(_ message: consuming OpenVPNStartMessage) { self.message = message }
+    init(_ message: consuming OpenVPNStartMessage) { self.message = consume message }
+
+    /// Lends the start once and drops it before this returns. A second time
+    /// there is nothing that could be sent.
+    func use(_ body: (borrowing OpenVPNStartMessage) -> OpenVPNChannelError?) -> OpenVPNChannelError? {
+        guard let message = take() else { return .notSendable }
+        return body(message)
+    }
+
+    private func take() -> OpenVPNStartMessage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return message.take()
+    }
 }
