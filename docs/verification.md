@@ -219,6 +219,13 @@ and R remains observable except on link-layer neighbours off any tunnel. This hi
 other flag-only changes on foreign host-cache rows. Their destination, gateway
 and interface remain observable. Additions/removals and every change to the test interface,
 protected destinations or default routes still fail, with planted controls.
+This Mac's own IPv6 addresses on an `en`, `awdl`, `llw` or `nan` card are the other
+exception: macOS adds and drops them by itself. Such a row is on lo0 with only the
+flags UHL or UHLI (a small `i` is ignored), no expiry and the card's hardware address,
+and `getifaddrs` shows that address on that card before or after the table is read. If
+it cannot be read, the row counts. Documentation addresses and those of any other
+interface never count as such. A changed one fails nothing and is named in a
+`route-delta` record whose site ends in `-own-addresses`.
 The optional desktop route probe calls this exact normalization. A 2026-10-05
 sample (120 snapshots, 60 seconds) recorded zero non-tunnel changed snapshots
 and one other-tunnel changed snapshot; no spurious non-tunnel change remained.
@@ -805,7 +812,11 @@ which a person presses when the terminal asks for it, and Mission Control. Someb
 the check does not recognise it on this macOS, it does not touch it again, says so,
 and ends with `2`. `--sign-in-check away` runs Command-Tab while nobody is there: it sends
 the keys itself, after its own other app was used last, and ends if macOS goes to
-another app instead. Mission Control always needs somebody. `--sign-in-check question` runs the ways of the first command on a question
+another app instead. `--sign-in-check mission` opens Mission Control while nobody is
+there, first without the popover and then over the prompt, and closes it with Escape.
+Nobody may use the Mac during that run. If the Dock does not show its own element for
+Mission Control, or after any input that is not the check's, it sends nothing more, says
+that Mission Control may be open, and ends with `2`. `--sign-in-check question` runs the ways of the first command on a question
 of the server, where also opening, leaving and using a list of choices must keep the
 prompt and what is typed, and Return must send nothing. All need Accessibility, an untouched Mac and a visible menu
 bar icon, and use the exit statuses above. Neither touches the installed app, the

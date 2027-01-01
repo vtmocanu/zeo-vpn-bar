@@ -10,7 +10,7 @@ What was tried, on 30 December 2026: steps 1 to 4 in a fresh copy of the source,
 - **The app is for the Mac that built it.** Do not pass it on to others.
 - **One Zeo per Mac.** The helper's name, the profile folder and the folder for the `zeovpn` tool are the same in every build. Do not run two copies.
 - **The app applies the VPN's routes that pass its checks. It uses the VPN's names only after you have approved them:** connect the VPN and choose Review… on its page. Zeo asks again when the names, the DNS servers, the VPN server or its key change. See [Approve a VPN's names](approve-names.md). Until then names are looked up with the DNS that your Mac already uses, which may not know the VPN's internal names. Routes and DNS servers of your own are in the editor; see [Usage](usage.md#profiles).
-- **Not fully tested yet:** the code that installs a VPN's routes and uses its names is now in every build. The tests of this version that need administrator rights have not run yet.
+- **Not fully tested yet:** the code that installs a VPN's routes and uses its names is now in every build. The root tests of this version have not run yet, and nobody has approved a real VPN's names in the app yet.
 - **The helper runs as root.** Read what you build, and build only commits from this repository's `main` branch.
 
 ## What you need
@@ -136,7 +136,7 @@ This follows from the code and has not been tried. Do steps 1 to 4 while the **n
 4. Disconnect every VPN and [remove the helper](#remove-the-helper). If the app says that a cleanup is not finished, finish it first: while records of a connection are left, an older helper can refuse all of its records.
 5. Build the older version as in step 4 above, and install it as in step 5.
 
-If the older version was built without split routing, the settings for routes and names that it can read are kept and have no effect there.
+If the older version was built without the code for routes and names, the settings for them that it can read are kept and have no effect there.
 
 ## When you change the identifier or the team
 

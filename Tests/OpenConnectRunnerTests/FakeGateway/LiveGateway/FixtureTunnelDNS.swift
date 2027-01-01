@@ -3,8 +3,9 @@ import Foundation
 /// Measurement 18: the lane's synthetic gateway answering the scoped DNS it
 /// pushed, from inside the tunnel. One owner reads CSTP frames through
 /// `receive`, answers DPD, and passes data frames to the slot responder,
-/// whose receipt follows only a fully sent reply. Pure: the caller supplies
-/// the clock, the stoppable receive and the send.
+/// whose receipt follows only a fully sent reply. A case with pages gives them
+/// too: they see every data frame first. Pure: the caller supplies the clock,
+/// the stoppable receive and the send.
 public enum FixtureTunnelDNS {
     public enum Received: Equatable, Sendable {
         case bytes([UInt8])
@@ -55,7 +56,8 @@ public enum FixtureTunnelDNS {
 
     public static func run(slot: LiveSlotConfiguration, limits: Limits, now: () -> Int64,
                            receive: (_ count: Int, _ timeoutMilliseconds: Int64) -> Received,
-                           send: ([UInt8]) -> Sent, event: (Event) -> Bool) -> End {
+                           send: ([UInt8]) -> Sent, event: (Event) -> Bool,
+                           pages: LiveTunnelPages? = nil, seen: (LiveTunnelPages.Report) -> Bool = { _ in true }) -> End {
         var replies = LiveSlotServer.Replies()
         var reportedExhausted = false
         /// Exactly `count` bytes: the first by `firstBy`, the rest by the
@@ -111,6 +113,17 @@ public enum FixtureTunnelDNS {
             case .disconnect:
                 return .disconnected
             case .data:
+                if let answer = pages?.receive(payload) {
+                    for packet in answer.packets {
+                        switch send(LiveCSTPHeader.encode(.data, length: packet.count) + packet) {
+                        case .sent: break
+                        case .stopped: return .stopped
+                        case .failed: return .sendFailed
+                        }
+                    }
+                    guard answer.reports.allSatisfy(seen) else { return .receiptFailed }
+                    continue
+                }
                 if replies.answered >= LiveSlotServer.maximumAnswersPerTunnel {
                     if !reportedExhausted, let dns = slot.dns, let client = LiveDNSResponder.address(slot.address),
                        case .answered = LiveDNSResponder.answer(payload, client: client, dns: dns) {

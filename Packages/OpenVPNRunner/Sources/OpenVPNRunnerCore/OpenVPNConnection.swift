@@ -76,14 +76,16 @@ public final class OpenVPNConnection: @unchecked Sendable {
         let host: String?
         let allowsCBC: Bool
         let allowsCompression: Bool
+        let usesServerRoutes: Bool
     }
 
     /// `tunnel` stays the caller's: the library gets a copy for each use.
     /// Every packet on it has the four-byte header of a macOS utun. `onEvent`
-    /// is called on the thread of `run`.
-    public init?(gateway: IPAddressLiteral, host: String? = nil, allowsCBC: Bool, allowsCompression: Bool, tunnel: Int32,
-                 onEvent: @escaping (OpenVPNConnectionEvent) -> Void) {
-        start = Limits(gateway: gateway, host: host, allowsCBC: allowsCBC, allowsCompression: allowsCompression)
+    /// is called on the thread of `run`. Without `usesServerRoutes` the helper applies
+    /// none of them, and an exclusion that cannot be read is no reason to end.
+    public init?(gateway: IPAddressLiteral, host: String? = nil, allowsCBC: Bool, allowsCompression: Bool, usesServerRoutes: Bool = true,
+                 tunnel: Int32, onEvent: @escaping (OpenVPNConnectionEvent) -> Void) {
+        start = Limits(gateway: gateway, host: host, allowsCBC: allowsCBC, allowsCompression: allowsCompression, usesServerRoutes: usesServerRoutes)
         self.tunnel = tunnel
         self.onEvent = onEvent
         collector = NetworkCollector(gateway: gateway, host: host)
@@ -265,7 +267,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
     /// a reconnect or a later message of the server brings others, the attempt
     /// ends, and a new start gets them through all checks again.
     private func establish() -> Int32 {
-        if let range = collector.unreadableExclusion {
+        if start.usesServerRoutes, let range = collector.unreadableExclusion {
             unreadableExclusion = range
             return COPENVPN_UNREAD_EXCLUSION
         }

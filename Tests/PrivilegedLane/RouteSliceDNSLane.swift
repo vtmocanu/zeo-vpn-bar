@@ -223,31 +223,39 @@ final class RootDNSEvidence {
         }
     }
 
-    /// Whether no rendered resolver names the fixture domain or server; nil
-    /// when the rendering could not be read.
-    static func renderingClean() -> Bool? {
-        guard case .success(let dump) = ResolverRenderingReader.production().read(until: .now.advanced(by: .seconds(10))) else {
-            return nil
-        }
+    /// Whether no rendered resolver names a fixture domain or server, the
+    /// gateway's or the profile's own; nil when the rendering could not be
+    /// read. Whoever makes the reader also proves that no child of it is left.
+    static func renderingClean(_ reader: ResolverRenderingReader) -> Bool? {
+        guard case .success(let dump) = reader.read(until: .now.advanced(by: .seconds(10))) else { return nil }
         return renderingClean(dump)
     }
 
     static func renderingClean(_ dump: ResolverDump) -> Bool {
-        dump.resolvers.allSatisfy { resolver in
-            var domain = resolver.domain?.lowercased() ?? ""
-            if domain.hasSuffix(".") { domain.removeLast() }
-            return domain != RootDNSFixture.domain && !resolver.nameservers.contains(.ipv4(RootDNSFixture.server))
+        !names(dump, RootDNSFixture.domain, or: RootDNSFixture.server) && !names(dump, AuthAgentSetup.ownName, or: AuthAgentSetup.ownServer)
+    }
+
+    /// Whether a resolver, in any section, is for `domain` or asks `server`.
+    static func names(_ dump: ResolverDump, _ domain: String, or server: String) -> Bool {
+        dump.resolvers.contains { resolver in
+            var name = resolver.domain?.lowercased() ?? ""
+            if name.hasSuffix(".") { name.removeLast() }
+            return name == domain || resolver.nameservers.contains(.ipv4(server))
         }
     }
 
     /// No rendered resolver within `window`: the rendering may trail the
-    /// store briefly, so a clean read inside the window counts.
+    /// store briefly, so a clean read inside the window counts. One reader
+    /// serves the whole wait, and a child of it that stays is a residue too.
     static func requireNoRendering(within window: Duration = .seconds(10)) throws {
-        let deadline = ContinuousClock.now.advanced(by: window)
-        while renderingClean() != true {
-            guard ContinuousClock.now < deadline else { throw rootDNSFailure(.residue) }
+        let reader = ResolverRenderingReader.production(), deadline = ContinuousClock.now.advanced(by: window)
+        var isClean = renderingClean(reader) == true
+        while !isClean, ContinuousClock.now < deadline {
             Thread.sleep(forTimeInterval: 0.25)
+            isClean = renderingClean(reader) == true
         }
+        let isReaped = reap(reader)
+        guard isClean, isReaped else { throw rootDNSFailure(.residue) }
     }
 
     /// No helper key and no row for the guard, the include or the own route, read once;
@@ -328,9 +336,11 @@ final class RootDNSEvidence {
     /// must leave unchanged.
     func requireBaseline() throws -> [String] {
         let routes = try RootRouteSliceEvidence.routes()
-        guard try helperKeys().isEmpty, Self.fixtureRows(routes).isEmpty, Self.renderingClean() == true else {
-            throw rootDNSFailure(.baseline)
-        }
+        // Before the rendering, which takes a moment: a key may go meanwhile.
+        guard try helperKeys().isEmpty, Self.fixtureRows(routes).isEmpty else { throw rootDNSFailure(.baseline) }
+        let reader = ResolverRenderingReader.production()
+        let isClean = Self.renderingClean(reader) == true, isReaped = Self.reap(reader)
+        guard isClean, isReaped else { throw rootDNSFailure(.baseline) }
         return RootRouteSliceEvidence.protected(routes)
     }
 }
@@ -639,11 +649,17 @@ extension RootDNSEvidence {
     func awaitConfigured(_ recorder: RouteSliceStatusRecorder, root: String, interface: String, pid: Int32, uid: UInt32) throws {
         let reader = ResolverRenderingReader.production()
         let configured = lookUntilConfigured(recorder, reader: reader, root: root, interface: interface, pid: pid, uid: uid)
+        let isReaped = Self.reap(reader)
+        guard configured else { throw rootDNSFailure(.notConfigured) }
+        guard isReaped else { throw rootDNSFailure(.residue) }
+    }
+
+    /// Whether no rendering child of `reader` is left, after up to 5 s.
+    static func reap(_ reader: ResolverRenderingReader) -> Bool {
         let limit = ContinuousClock.now.advanced(by: .seconds(5))
         while !reader.reapPending(), ContinuousClock.now < limit { usleep(5_000) }
         if reader.hasPendingChild { report("dns-step", "observed", "rendering-child-not-reaped") }
-        guard configured else { throw rootDNSFailure(.notConfigured) }
-        guard !reader.hasPendingChild else { throw rootDNSFailure(.residue) }
+        return !reader.hasPendingChild
     }
 
     private func lookUntilConfigured(_ recorder: RouteSliceStatusRecorder, reader: ResolverRenderingReader, root: String,

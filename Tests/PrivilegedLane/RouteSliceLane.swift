@@ -26,6 +26,7 @@ enum RouteSliceLaneControls {
         try RouteSliceDriftFault.selfTest()
         try RouteSlicePilotBatch.selfTest()
         try BoundCheckPlan.selfTest()
+        try WebsiteCheckScene.selfTest()
         try LeaveOutTable.selfTest()
         try LeaveOutOutcome.selfTest()
         try LaterLocalNetwork.selfTest()
@@ -690,6 +691,8 @@ enum RouteSliceOptIn {
     case pilot(RouteSlicePilotBatch)
     /// PRD #53: whether a check's sockets stay in their VPN's tunnel.
     case boundCheck
+    /// PRD #138: a request for a page through one VPN's tunnel.
+    case websiteCheck
     /// PRD #4 M4: the routes a profile leaves out.
     case leaveOut
     /// PRD #4 M5: a local network that takes a range of a connected VPN.
@@ -785,6 +788,25 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             }
             try cleanup()
             report("route-slice-cases", "pass", "network-bound-check-and-owned-resource-cleanup")
+            return
+        }
+        if case .websiteCheck? = selection {
+            try run("network-website-check") {
+                let before = RouteSliceQuiescence.check(policy)
+                guard before != nil else {
+                    report("network-website-check", "inconclusive", "interception-blocked")
+                    throw RouteSliceMultiFailure.inconclusive
+                }
+                let scene = WebsiteCheckScene()
+                try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                    identity: identity, cancellation: cancellation, members: scene.members) { lane in
+                    try rootRouteSliceWebsiteCheck(lane, scene: scene, invoking: invoking, source: source, cancellation: cancellation, difference: {
+                        RouteSliceQuiescence.difference(before: before, policy: policy)
+                    })
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", "network-website-check-and-owned-resource-cleanup")
             return
         }
         if case .leaveOut? = selection {

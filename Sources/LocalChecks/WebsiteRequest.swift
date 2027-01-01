@@ -45,7 +45,7 @@ final class WebsiteRequest: @unchecked Sendable {
         await WebsiteRequest(site, to: .unix(path: relay.path), relay: relay, anchors: anchors, proxies: proxies).answer()
     }
 
-    private func answer() async -> AttemptOutcome {
+    func answer() async -> AttemptOutcome {
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 queue.async { [self] in

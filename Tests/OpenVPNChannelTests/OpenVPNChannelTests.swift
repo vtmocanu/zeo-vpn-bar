@@ -93,6 +93,25 @@ import VPNCore
         #expect(await end == nil)
     }
 
+    /// Nothing said means that they are used.
+    @Test(arguments: [nil, true, false] as [Bool?])
+    func theUseOfTheServersRoutesArrives(isOn: Bool?) async throws {
+        let pair = try Pair()
+        let record = try record()
+        async let sent = failure {
+            let server = record.settings.servers[0]
+            let message = if let isOn {
+                try OpenVPNStartMessage(
+                    record, server: server, clientKey: secret("key"), controlKey: secret("key"), usesServerRoutes: isOn)
+            } else { try OpenVPNStartMessage(record, server: server, clientKey: secret("key"), controlKey: secret("key")) }
+            try OpenVPNChannel.start(message, on: pair.app, expecting: greeting(), until: soon, isCurrent: { true })
+        }
+        try OpenVPNChannel.greet(greeting(), on: pair.runner, until: soon)
+        let uses = try OpenVPNChannel.receiveStart(from: pair.runner, until: soon).usesServerRoutes
+        #expect(await sent == nil)
+        #expect(uses == (isOn ?? true))
+    }
+
     /// Two servers with the same authority: a start for the one is no start for
     /// the other, and neither is one with another check of the server.
     @Test func aStartIsForItsServerAndItsTrustOnly() throws {
@@ -192,25 +211,61 @@ import VPNCore
     @Test func aSilentRunnerEndsAtTheTimeLimitAndOneThatLeavesAtOnce() async throws {
         let pair = try Pair()
         let record = try record()
-        // A part of a greeting does not start the time again: that would end
-        // after 6.5 seconds.
+        endLater(pair)
         let begin = ContinuousClock.now
-        async let silent = failure {
+        let silent = await failure {
             try OpenVPNChannel.start(
-                message(record), on: pair.app, expecting: greeting(), until: begin + .seconds(4), isCurrent: { true })
+                message(record), on: pair.app, expecting: greeting(), until: begin + .seconds(1), isCurrent: { true })
         }
-        try await Task.sleep(until: begin + .milliseconds(2_500))
-        pair.write([0, 0, 0, 2], to: pair.runner)
-        // On a Mac that is too busy for this, the test would show nothing.
-        try #require(ContinuousClock.now - begin < .seconds(4), "the part of the greeting came too late")
-        #expect(await silent == .timedOut)
-        let took = ContinuousClock.now - begin
-        #expect(took >= .seconds(4) && took < .seconds(6))
+        #expect(silent == .timedOut)
+        #expect(ContinuousClock.now - begin >= .seconds(1))
         pair.hangUp(pair.runner)
         let gone = await failure {
             try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: soon, isCurrent: { true })
         }
         #expect(gone == .closed)
+    }
+
+    /// The whole greeting is there, but the time that the caller gave is over. A
+    /// start that took more time than it was given would accept it.
+    @Test func aStartTakesNoMoreTimeThanItWasGiven() async throws {
+        let pair = try Pair()
+        let record = try record()
+        try OpenVPNChannel.greet(greeting(), on: pair.runner, until: soon)
+        let over = ContinuousClock.now
+        let late = await failure {
+            try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: over, isCurrent: { true })
+        }
+        #expect(late == .timedOut)
+        #expect(pair.waiting(at: pair.runner) == 0)
+    }
+
+    /// The test's own clock passes the limit at the moment when the part is
+    /// read, so the speed of the Mac does not matter. It stands at 2 seconds
+    /// before that: a wait that starts again when the part is only seen would
+    /// last until 6. Both sides read with the same code.
+    @Test func aPartDoesNotStartTheTimeAgain() async throws {
+        let pair = try Pair()
+        pair.write([0, 0, 0, 1], to: pair.app)
+        endLater(pair)
+        let begin = ContinuousClock.now
+        let limit = OpenVPNChannel.Limit(deadline: begin + .seconds(4)) {
+            pair.waiting(at: pair.runner) > 0 ? begin + .seconds(2) : begin + .seconds(5)
+        }
+        let end = await failure { _ = try OpenVPNChannel.receiveStart(from: pair.runner, within: limit) }
+        #expect(end == .timedOut)
+        #expect(pair.waiting(at: pair.runner) == 0)
+        // And the system is asked to wait for what is left, rounded up.
+        let left = try OpenVPNChannel.Limit(deadline: begin + .seconds(4)) { begin }.milliseconds()
+        #expect(left == 4_001)
+    }
+
+    /// So that a wait without an end fails its test instead of holding it. A
+    /// test that is over does not keep its sockets for this.
+    private func endLater(_ pair: Pair) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 120) { [weak pair] in
+            if let pair { pair.hangUp(pair.app) }
+        }
     }
 
     /// The start is larger than what the system holds for a side that does not
@@ -394,6 +449,11 @@ import VPNCore
         }
         #expect(try await received(Array(whole.dropLast()), closes: false) == .timedOut)
         #expect(try await received([0, 0, 0, 1] + whole.dropFirst(4)) == .otherVersion)
+        #expect(try await received([0, 0, 0, 2] + whole.dropFirst(4)) == .otherVersion)
+        // The last word of the header is a yes or a no, and nothing else.
+        for other: [UInt8] in [[0, 0, 0, 2], [1, 0, 0, 1], [255, 255, 255, 255]] {
+            #expect(try await received(Array(whole.prefix(header - 4)) + other + whole.dropFirst(header)) == .malformed)
+        }
         // A key that the settings do not ask for, one too few, more than one
         // server, and settings that are none.
         let keys = Array("keykey".utf8)

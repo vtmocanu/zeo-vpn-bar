@@ -100,7 +100,8 @@ enum AppComposition {
         )
         let openConnect = OpenConnectAdapter(profileStore: store, paths: profileStorePaths)
         #if ZEOVPN_OPENVPN
-        let adapters: [any EngineAdapter] = [openConnect, OpenVPNAdapter(profiles: store, credentials: credentials)]
+        let openVPN = OpenVPNAdapter(profiles: store, credentials: credentials, lookUp: SystemAddressLookup.ipv4Addresses(of:))
+        let adapters: [any EngineAdapter] = [openConnect, openVPN]
         #else
         let adapters: [any EngineAdapter] = [openConnect]
         #endif

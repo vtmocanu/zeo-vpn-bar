@@ -305,6 +305,7 @@ func selfTest() async throws {
     try await control("only-host-rows-controls") { try LaneRoutes.onlyHostRowsControls() }
     try await control("network-seam-controls") { try RootRuntimeEnvironment.selfTest() }
     try await control("neighbour-controls") { try LaneRoutes.neighbourControls() }
+    try await control("own-address-controls") { try LaneRoutes.ownAddressControls() }
     try await control("reject-flag-controls") { try LaneRoutes.rejectFlagControls() }
     try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
     try await control("agent-status-sampler-controls") { try await AgentStatusSampler.selfTest() }
@@ -496,6 +497,7 @@ do {
         if CommandLine.arguments.count == 3, let batch = RouteSlicePilotBatch(rawValue: CommandLine.arguments[2]) { selection = .pilot(batch) }
         else if let readiness { selection = .readiness(readiness) }
         else if CommandLine.arguments[2] == "network-bound-check" { selection = .boundCheck }
+        else if CommandLine.arguments[2] == "network-website-check" { selection = .websiteCheck }
         // It sends nothing, so it takes no quiescence policy.
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-leave-out" { selection = .leaveOut }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-local-range" { selection = .localRange }
