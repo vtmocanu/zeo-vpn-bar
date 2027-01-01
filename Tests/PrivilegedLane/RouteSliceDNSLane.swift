@@ -335,11 +335,12 @@ final class RootDNSEvidence {
     /// The baseline every D3c case starts from, and the protected rows it
     /// must leave unchanged.
     func requireBaseline() throws -> [String] {
-        let routes = try RootRouteSliceEvidence.routes(), reader = ResolverRenderingReader.production()
+        let routes = try RootRouteSliceEvidence.routes()
+        // Before the rendering, which takes a moment: a key may go meanwhile.
+        guard try helperKeys().isEmpty, Self.fixtureRows(routes).isEmpty else { throw rootDNSFailure(.baseline) }
+        let reader = ResolverRenderingReader.production()
         let isClean = Self.renderingClean(reader) == true, isReaped = Self.reap(reader)
-        guard try helperKeys().isEmpty, Self.fixtureRows(routes).isEmpty, isClean, isReaped else {
-            throw rootDNSFailure(.baseline)
-        }
+        guard isClean, isReaped else { throw rootDNSFailure(.baseline) }
         return RootRouteSliceEvidence.protected(routes)
     }
 }
