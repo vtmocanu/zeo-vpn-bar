@@ -805,7 +805,11 @@ which a person presses when the terminal asks for it, and Mission Control. Someb
 the check does not recognise it on this macOS, it does not touch it again, says so,
 and ends with `2`. `--sign-in-check away` runs Command-Tab while nobody is there: it sends
 the keys itself, after its own other app was used last, and ends if macOS goes to
-another app instead. Mission Control always needs somebody. `--sign-in-check question` runs the ways of the first command on a question
+another app instead. `--sign-in-check mission` opens Mission Control while nobody is
+there, first without the popover and then over the prompt, and closes it with Escape.
+Nobody may use the Mac during that run. If the Dock does not show its own element for
+Mission Control, or after any input that is not the check's, it sends nothing more, says
+that Mission Control may be open, and ends with `2`. `--sign-in-check question` runs the ways of the first command on a question
 of the server, where also opening, leaving and using a list of choices must keep the
 prompt and what is typed, and Return must send nothing. All need Accessibility, an untouched Mac and a visible menu
 bar icon, and use the exit statuses above. Neither touches the installed app, the
