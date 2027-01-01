@@ -234,11 +234,15 @@ final class RootDNSEvidence {
     }
 
     static func renderingClean(_ dump: ResolverDump) -> Bool {
-        dump.resolvers.allSatisfy { resolver in
-            var domain = resolver.domain?.lowercased() ?? ""
-            if domain.hasSuffix(".") { domain.removeLast() }
-            return ![RootDNSFixture.domain, AuthAgentSetup.ownName].contains(domain)
-                && ![RootDNSFixture.server, AuthAgentSetup.ownServer].contains { resolver.nameservers.contains(.ipv4($0)) }
+        !names(dump, RootDNSFixture.domain, or: RootDNSFixture.server) && !names(dump, AuthAgentSetup.ownName, or: AuthAgentSetup.ownServer)
+    }
+
+    /// Whether a resolver, in any section, is for `domain` or asks `server`.
+    static func names(_ dump: ResolverDump, _ domain: String, or server: String) -> Bool {
+        dump.resolvers.contains { resolver in
+            var name = resolver.domain?.lowercased() ?? ""
+            if name.hasSuffix(".") { name.removeLast() }
+            return name == domain || resolver.nameservers.contains(.ipv4(server))
         }
     }
 

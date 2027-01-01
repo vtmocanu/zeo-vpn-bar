@@ -417,7 +417,8 @@ stored approval stay on purpose; the last clean-up removes them.
    route and one DNS server of its own. The tunnel has only that route, and the gateway's is in
    the routing table for no interface, before the yes and after it. After the
    yes, the resolver entry holds only the profile's own name, at the profile's own DNS
-   server and not at the gateway's.
+   server and not at the gateway's, and macOS shows one resolver for that name
+   with that server alone, and none for the gateway's name or server.
 
 Like the case above, it reads the system's state. A helper that starts again
 between two connections is not tested. The run has a helper of its own, so it

@@ -40,20 +40,44 @@ enum NamesCaseOutcome {
         for (network, isFree) in [("192.0.2.0/26", false), ("192.0.2.48/28", false), ("192.0.2.56/29", false), ("192.0.2.64/26", true)] {
             guard let network = IPPrefix(rawValue: network), RootPilotBaseline.isRangeFree([network]) == isFree else { throw GuardFailure.executableUnsafe }
         }
+        // The rendered resolver of the profile's own name and server.
+        guard let server = IPAddressLiteral(rawValue: AuthAgentSetup.ownServer), let name = DNSDomain(rawValue: AuthAgentSetup.ownName) else {
+            throw GuardFailure.executableUnsafe
+        }
+        let expected = try ResolverEntry(servers: [server], matchDomains: [name], interfaceName: nil)
+        typealias Block = (domain: String, servers: [String])
+        let own: Block = (AuthAgentSetup.ownName, [AuthAgentSetup.ownServer]), gateway: Block = (RootDNSFixture.domain, [RootDNSFixture.server])
+        let cases: [(blocks: [Block], isRight: Bool)] = [
+            ([own], true), ([], false), ([gateway], false), ([own, gateway], false), ([own, own], false),
+            ([(own.domain, gateway.servers)], false), ([(own.domain, own.servers + gateway.servers)], false),
+            ([own, ("other.test", gateway.servers)], false), ([own, ("other.test", own.servers)], false),
+        ]
+        for (blocks, isRight) in cases {
+            var text = "DNS configuration\n"
+            let other: Block = ("example.test", ["198.51.100.1"])
+            for (index, block) in ([other] + blocks).enumerated() {
+                text += "\nresolver #\(index + 1)\n  domain   : \(block.domain)\n"
+                for (place, address) in block.servers.enumerated() { text += "  nameserver[\(place)] : \(address)\n" }
+                text += "  flags    : Supplemental, Request A records\n  reach    : 0x00000002 (Reachable)\n"
+            }
+            guard case .success(let dump) = ResolverDump.parse(Array(text.utf8)),
+                  RootPilotBaseline.isOwnRendered(.success(dump), expected, tunnel: 9) == isRight else { throw GuardFailure.executableUnsafe }
+        }
+        guard !RootPilotBaseline.isOwnRendered(.failure(.timedOut), expected, tunnel: 9) else { throw GuardFailure.executableUnsafe }
         func ends(_ error: any Error, clean: Bool = true, left: Bool = false, interrupted: Bool = false) -> String {
             laneFailureLabel(ending(error, isClean: clean, look: { if left { throw RootDNSFailure.residue } }, isInterrupted: { interrupted }))
         }
-        let own = RootDNSFailure.notConfigured, stop = RootRunFailure.interrupted
-        guard ends(own) == "RouteSliceMultiFailure.caseFailed", ends(RootDNSFailure.store) == "RouteSliceMultiFailure.inconclusive",
-              ends(stop) == "RootRunFailure.interrupted", ends(own, interrupted: true) == "RootRunFailure.interrupted",
-              ends(own, clean: false) == "RootDNSFailure.notConfigured", ends(own, clean: false, interrupted: true) == "RootDNSFailure.notConfigured",
-              ends(stop, clean: false) == "RootDNSFailure.residue", ends(own, left: true) == "RootDNSFailure.residue",
-              ends(stop, left: true) == "RootDNSFailure.residue", ends(own, left: true, interrupted: true) == "RootDNSFailure.residue",
+        let failed = RootDNSFailure.notConfigured, stop = RootRunFailure.interrupted
+        guard ends(failed) == "RouteSliceMultiFailure.caseFailed", ends(RootDNSFailure.store) == "RouteSliceMultiFailure.inconclusive",
+              ends(stop) == "RootRunFailure.interrupted", ends(failed, interrupted: true) == "RootRunFailure.interrupted",
+              ends(failed, clean: false) == "RootDNSFailure.notConfigured", ends(failed, clean: false, interrupted: true) == "RootDNSFailure.notConfigured",
+              ends(stop, clean: false) == "RootDNSFailure.residue", ends(failed, left: true) == "RootDNSFailure.residue",
+              ends(stop, left: true) == "RootDNSFailure.residue", ends(failed, left: true, interrupted: true) == "RootDNSFailure.residue",
               routeSliceCleanEnding(RootDNSFailure.residue) == nil else { throw GuardFailure.executableUnsafe }
         // One that is graded already, with an unproven clean-up or from the look itself.
         for graded in [RouteSliceMultiFailure.caseFailed, .inconclusive, .exposed] {
             for ended in [ending(graded, isClean: false, look: {}, isInterrupted: { false }),
-                          ending(own, isClean: true, look: { throw graded }, isInterrupted: { false })] {
+                          ending(failed, isClean: true, look: { throw graded }, isInterrupted: { false })] {
                 guard laneFailureLabel(ended) == "RootDNSFailure.residue", routeSliceCleanEnding(ended) == nil else { throw GuardFailure.executableUnsafe }
             }
         }
@@ -158,8 +182,22 @@ extension RootPilotBaseline {
         guard (try RootRouteSliceEvidence.routes()).contains(where: { $0.prefix == RootDNSEvidence.guardPrefix }) else { throw rootDNSFailure(.guardMismatch) }
         guard RootPilotEvidence.standing(tunnel) else { throw rootDNSFailure(.hostRoute) }
         guard !configured.usesGatewayNames else { throw rootDNSFailure(.wrongReason) }
+        // What macOS made of the entry, which may trail the store briefly.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !Self.isOwnRendered(ResolverRenderingReader.production().read(until: deadline), expected, tunnel: tunnel) {
+            guard ContinuousClock.now < deadline else { throw rootDNSFailure(.publication) }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
         // Again: the names may not have brought the gateway's route along.
         try requireOwnRouteAndServer(configured, interface: interface)
+    }
+
+    /// macOS has one resolver for the profile's own name, with its own server
+    /// alone, and none that names the gateway's domain or server.
+    static func isOwnRendered(_ read: Result<ResolverDump, ResolverRenderingReader.Failure>, _ expected: ResolverEntry, tunnel: UInt32) -> Bool {
+        guard case .success(let dump) = read else { return false }
+        return RootPilotWakeWatch.rendered(read, tunnel: tunnel, expected: expected) == .exact
+            && !RootDNSEvidence.names(dump, RootDNSFixture.domain, or: RootDNSFixture.server)
     }
 }
 
