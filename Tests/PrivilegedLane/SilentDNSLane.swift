@@ -38,7 +38,9 @@ enum SilentDNSJudge {
     /// What a name that is not the VPN's showed: no answer in time is wrong,
     /// while an answer whose question nobody saw proves nothing.
     static func otherName(_ outcome: NetworkSpikeLookupOutcome, isQuick: Bool, hasLeft: Bool) -> Verdict {
-        guard isAnswered(outcome), isQuick else { return .wrong("other-name-without-a-quick-answer") }
+        // The other name exists nowhere, and for such a name the system's lookup says "no data": an answer
+        // that came back. A server that says nothing ends as a temporary failure, after seconds.
+        guard isAnswered(outcome) || outcome == .noAnswer, isQuick else { return .wrong("other-name-without-a-quick-answer") }
         return hasLeft ? .asExpected : .notShown("other-name-question-not-seen-outside-the-tunnel")
     }
 
@@ -83,6 +85,8 @@ enum SilentDNSJudge {
               silence([early, round(.silent, after: grace)]) == .wrong("app-would-not-warn"),
               silence([round(.silent, degraded: true, after: grace - 1), late]) == .wrong("app-would-warn-too-early"),
               otherName(.noSuchHost, isQuick: true, hasLeft: true) == .asExpected,
+              otherName(.noAnswer, isQuick: true, hasLeft: true) == .asExpected,
+              otherName(.noAnswer, isQuick: false, hasLeft: true) == .wrong("other-name-without-a-quick-answer"),
               otherName(.noSuchHost, isQuick: true, hasLeft: false) == .notShown("other-name-question-not-seen-outside-the-tunnel"),
               otherName(.noSuchHost, isQuick: false, hasLeft: true) == .wrong("other-name-without-a-quick-answer"),
               otherName(.temporaryFailure, isQuick: true, hasLeft: false) == .wrong("other-name-without-a-quick-answer"),
