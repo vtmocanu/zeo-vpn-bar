@@ -19,11 +19,13 @@ struct UnusedNamesDisplay: Equatable, Sendable {
     let notes: [String]
 
     /// Nil when the gateway sent none. `saved` are the names that the profile
-    /// has now, which the present connection need not use yet.
-    init?(_ metadata: EngineNetworkMetadata, report: EngineNetworkReport, saved: [DNSDomain]) {
+    /// has now, which the present connection need not use yet, and `asksGateway`
+    /// its switch for the gateway's names as it is saved.
+    init?(_ metadata: EngineNetworkMetadata, report: EngineNetworkReport, saved: [DNSDomain], asksGateway: Bool) {
         guard !metadata.unusedSearchDomains.isEmpty else { return nil }
         let skipped = Dictionary(report.dnsSkippedDomains.map { ($0.domain, $0.reason) }, uniquingKeysWith: { first, _ in first })
-        let sent = report.usesGatewayNames ? metadata.splitDNSDomains + [metadata.defaultDomain].compactMap(\.self) : []
+        // Switched off since this connect, they cover nothing at the next one.
+        let sent = report.usesGatewayNames && asksGateway ? metadata.splitDNSDomains + [metadata.defaultDomain].compactMap(\.self) : []
         // A name that the user has taken out again is still in the report.
         let asked = sent + report.addedDomains.filter(saved.contains)
         // The helper leaves nothing unnamed that is not in use, but only once
