@@ -641,7 +641,8 @@ umask 077
 KEYS="$(mktemp -d)"
 /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=client.example.com \
     -keyout "$KEYS/client-key.pem" -out "$KEYS/client.pem"
-/usr/bin/openssl pkcs12 -export -inkey "$KEYS/client-key.pem" -in "$KEYS/client.pem" -out "$KEYS/client.p12"
+/usr/bin/openssl pkcs12 -export -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES \
+    -inkey "$KEYS/client-key.pem" -in "$KEYS/client.pem" -out "$KEYS/client.p12"
 cp "$KEYS/client.pem" DIR/slot-e-client.pem
 ```
 

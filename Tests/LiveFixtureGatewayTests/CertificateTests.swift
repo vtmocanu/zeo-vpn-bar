@@ -2,6 +2,7 @@ import Darwin
 import EngineRunnerProtocol
 import Foundation
 import LiveFixtureGateway
+import OpenConnectRunnerTestSupport
 import Testing
 import VPNCore
 
@@ -131,13 +132,21 @@ struct LiveCertificateTests {
         #expect(events.allSatisfy { $0 == .certificateRefused })
     }
 
-    @Test func aClientWithoutACertificateGetsNoAnswer() throws {
+    /// The two versions of TLS refuse at different points.
+    @Test(arguments: [Int32(2), 3]) func aClientWithoutACertificateGetsNoAnswer(tlsMinor: Int32) throws {
         let certificate = try ClientCertificate()
         let harness = try LiveHarness(slot: .slotE, prepare: certificate.install)
         defer { harness.run.requestStop() }
+        var error: Int32 = 0
         // With TLS 1.3 the client can finish its part before the slot refuses.
-        let answer = try? exchange(harness.port, post(initBody))
-        #expect(answer == nil)
+        if let client = live_gateway_client_connect_tls(harness.port, tlsMinor, 5_000, &error) {
+            defer { live_gateway_client_free(client) }
+            #expect(tlsMinor == 3)
+            let request = Array(post(initBody).utf8)
+            _ = live_gateway_client_send(client, request, request.count, 5_000)
+            var answer = [UInt8](repeating: 0, count: 64)
+            #expect(live_gateway_client_recv(client, &answer, answer.count, 5_000) <= 0)
+        }
         #expect(eventually(seconds: 5) { !harness.log.events.isEmpty })
         #expect(harness.stop() == .requested)
         #expect(harness.log.events == [.certificateMissing])

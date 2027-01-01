@@ -488,7 +488,7 @@ void live_gateway_client_free(live_gateway_client *client)
     free(client);
 }
 
-live_gateway_client *live_gateway_client_connect(uint16_t port, int timeout_ms, int *error)
+static live_gateway_client *client_connect(uint16_t port, const char *priorities, int timeout_ms, int *error)
 {
     live_gateway_client *client = calloc(1, sizeof(*client));
     if (!client) { *error = -ENOMEM; return NULL; }
@@ -499,7 +499,8 @@ live_gateway_client *live_gateway_client_connect(uint16_t port, int timeout_ms, 
     *error = -EPROTO;
     if (gnutls_certificate_allocate_credentials(&client->credentials) < 0 ||
         gnutls_init(&client->session, GNUTLS_CLIENT | GNUTLS_NONBLOCK) < 0 ||
-        gnutls_set_default_priority(client->session) < 0 ||
+        (priorities ? gnutls_priority_set_direct(client->session, priorities, NULL)
+                    : gnutls_set_default_priority(client->session)) < 0 ||
         gnutls_credentials_set(client->session, GNUTLS_CRD_CERTIFICATE, client->credentials) < 0) goto failed;
     gnutls_transport_set_int(client->session, client->descriptor);
     int result = tls_handshake(client->session, client->descriptor, timeout_ms, -1, -1, 0, NULL);
@@ -520,6 +521,18 @@ live_gateway_client *live_gateway_client_connect(uint16_t port, int timeout_ms, 
 failed:
     live_gateway_client_free(client);
     return NULL;
+}
+
+live_gateway_client *live_gateway_client_connect(uint16_t port, int timeout_ms, int *error)
+{
+    return client_connect(port, NULL, timeout_ms, error);
+}
+
+live_gateway_client *live_gateway_client_connect_tls(uint16_t port, int minor, int timeout_ms, int *error)
+{
+    if (minor != 2 && minor != 3) { *error = -EINVAL; return NULL; }
+    return client_connect(port, minor == 2 ? "NORMAL:-VERS-ALL:+VERS-TLS1.2" : "NORMAL:-VERS-ALL:+VERS-TLS1.3",
+                          timeout_ms, error);
 }
 
 const char *live_gateway_client_peer_pin(const live_gateway_client *client) { return client->pin; }

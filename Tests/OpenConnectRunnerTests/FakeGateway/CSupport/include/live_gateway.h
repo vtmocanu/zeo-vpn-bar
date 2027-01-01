@@ -73,6 +73,8 @@ void live_gateway_conn_free(live_gateway_conn *conn);
  * server certificate and reports the server's SPKI pin. */
 int live_gateway_tcp_connect(uint16_t port, int timeout_ms);
 live_gateway_client *live_gateway_client_connect(uint16_t port, int timeout_ms, int *error);
+/* The same with only TLS 1.2 or 1.3; `minor` is 2 or 3. */
+live_gateway_client *live_gateway_client_connect_tls(uint16_t port, int minor, int timeout_ms, int *error);
 const char *live_gateway_client_peer_pin(const live_gateway_client *client);
 int live_gateway_client_send(live_gateway_client *client, const void *buffer, size_t size, int timeout_ms);
 ssize_t live_gateway_client_recv(live_gateway_client *client, void *buffer, size_t size, int timeout_ms);
