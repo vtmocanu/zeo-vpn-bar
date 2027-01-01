@@ -27,6 +27,7 @@ enum OpenVPNLane {
     private static let marker = "ZEOVPN-OPENVPN-PROOF-BUILD-v1"
 
     static func run(_ arguments: [String]) -> Never {
+        if arguments.count == 3, arguments[1] == "--check-runners", geteuid() != 0 { checkRunners(in: arguments[2]) }
         guard arguments.count == 3, arguments[1] == "--openvpn-proof", geteuid() != 0, let folder = privateFolder(arguments[2]) else { exit(EX_USAGE) }
         // It must check a runner as the installed app does, not by hash alone.
         guard RunnerVerifier.path == .signed else { exit(EX_CONFIG) }
@@ -49,6 +50,29 @@ enum OpenVPNLane {
             exit(EX_OK)
         }
         dispatchMain()
+    }
+
+    /// Each signed program is taken for what it is and refused as the other one,
+    /// by the check and the identities that the app and the helper use. It only
+    /// reads: nothing is started and no helper is asked. Ends with 0 only if all
+    /// four answers are right.
+    private static func checkRunners(in folder: String) -> Never {
+        guard folder.hasPrefix("/"), RunnerVerifier.path == .signed else { exit(EX_CONFIG) }
+        var isRight = true
+        for kind in RunnerKind.allCases {
+            for offered in RunnerKind.allCases {
+                let file = URL(filePath: folder, directoryHint: .isDirectory).appending(path: offered.identifier)
+                var refusal: RunnerVerificationFailure?
+                do { try RunnerVerifier.installed(kind).verifyStagedExecutable(at: file) } catch {
+                    refusal = error as? RunnerVerificationFailure ?? .requirementInvalid
+                }
+                // Any other refusal, such as a file that is not there, proves nothing.
+                let isExpected = kind == offered ? refusal == nil : refusal == .codeInvalid(status: errSecCSReqFailed)
+                isRight = isRight && isExpected
+                print("\(isExpected ? "PASS" : "FAIL"): \(offered) offered as \(kind): \(refusal.map { "\($0)" } ?? "accepted")")
+            }
+        }
+        exit(isRight ? EX_OK : EX_SOFTWARE)
     }
 
     /// Nil unless it is a folder of this user that nobody else can open, and

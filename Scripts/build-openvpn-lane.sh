@@ -4,8 +4,13 @@
 # and nothing is registered or started here.
 #
 #   Scripts/build-openvpn-lane.sh compile             compiles the program
+#   Scripts/build-openvpn-lane.sh check-runners       offers each runner as the other
 #   Scripts/build-openvpn-lane.sh try-signing FOLDER  signs a small file
 #   Scripts/build-openvpn-lane.sh assemble FOLDER     makes FOLDER/lane.noindex/ZeoVPNBar.app
+#
+# check-runners asks the compiled program, which has the app's own check and its
+# identities of the two signed runners: each must be accepted as itself and
+# refused as the other. It only reads the build.
 #
 # try-signing shows, before any VPN is ended, that macOS signs without asking.
 # Its file has another identifier than the app, and is deleted at once.
@@ -29,10 +34,10 @@ fail() { printf 'openvpn lane failed: %s\n' "$1" >&2; exit 1; }
 [[ "$run" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || fail 'ZEOVPN_LIVE_RUN must be a simple run name'
 mode="${1:-}"
 case "$mode" in
-    compile) [[ "$#" -eq 1 ]] || fail 'compile takes no arguments' ;;
+    compile|check-runners) [[ "$#" -eq 1 ]] || fail "$mode takes no arguments" ;;
     assemble) [[ "$#" -eq 2 && "$2" == /* ]] || fail 'assemble takes the absolute path of a folder' ;;
     try-signing) [[ "$#" -eq 2 && "$2" == /* ]] || fail 'try-signing takes the absolute path of a folder' ;;
-    *) fail 'expected compile, try-signing FOLDER or assemble FOLDER' ;;
+    *) fail 'expected compile, check-runners, try-signing FOLDER or assemble FOLDER' ;;
 esac
 
 name='io.github.vtmocanu.zeo-vpn-bar'
@@ -126,6 +131,21 @@ if [[ "$mode" == compile ]]; then
     exit 0
 fi
 
+# The program is the compiled one, for exactly this app and its nested programs.
+check_program() {
+    [[ -f "$output/$program" && -f "$output/program.sha256" && -f "$output/nested.sha256" && -f "$output/app.cdhash" ]] \
+        || fail 'the program is not compiled'
+    [[ "$(cat "$output/app.cdhash")" == "$app_hash" ]] || fail 'the app is not the one that the program was compiled for'
+    (cd "$output" && shasum -a 256 -c program.sha256) >/dev/null 2>&1 || fail 'the compiled program was changed'
+    hashes "$app" >"$temporary/now.sha256"
+    cmp -s "$output/nested.sha256" "$temporary/now.sha256" || fail 'the program was compiled for other runners or another helper'
+}
+if [[ "$mode" == check-runners ]]; then
+    check_program
+    "$output/$program" --check-runners "$app/Contents/Helpers" || fail 'a runner was not accepted as itself, or not refused as the other'
+    exit 0
+fi
+
 folder="$2"
 [[ -d "$folder" && ! -L "$folder" ]] || fail 'the folder is not there'
 [[ "$(stat -f '%u %Lp' "$folder")" == "$(id -u) 700" ]] || fail 'the folder must belong to you, with mode 0700'
@@ -144,12 +164,7 @@ if [[ "$mode" == try-signing ]]; then
     exit 0
 fi
 
-[[ -f "$output/$program" && -f "$output/program.sha256" && -f "$output/nested.sha256" && -f "$output/app.cdhash" ]] \
-    || fail 'the program is not compiled'
-[[ "$(cat "$output/app.cdhash")" == "$app_hash" ]] || fail 'the app is not the one that the program was compiled for'
-(cd "$output" && shasum -a 256 -c program.sha256) >/dev/null 2>&1 || fail 'the compiled program was changed'
-hashes "$app" >"$temporary/now.sha256"
-cmp -s "$output/nested.sha256" "$temporary/now.sha256" || fail 'the program was compiled for other runners or another helper'
+check_program
 
 place="$folder/lane.noindex"
 [[ ! -e "$place" && ! -L "$place" && ! -e "$folder/keychain-group" ]] || fail 'the folder has a copy already'
