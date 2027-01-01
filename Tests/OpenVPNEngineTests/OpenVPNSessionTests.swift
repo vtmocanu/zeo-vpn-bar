@@ -856,7 +856,13 @@ struct OpenVPNSessionTests {
         let delivery = try await world.session.submitChallengeResponse(answer("blue"))
         #expect(delivery == .accepted)
         #expect(await eventually { world.helper.starts.count == 2 })
-        let clock = ContinuousClock.now
+        // The holder of the first start is no longer looked at by now.
+        var clock = ContinuousClock.now
+        while await !world.session.isSendingStart, ContinuousClock.now - clock < .seconds(20) {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await world.session.isSendingStart)
+        clock = .now
         await world.session.stop()
         #expect(ContinuousClock.now - clock < .seconds(20))
         #expect(await !world.session.mayHoldQuestion)

@@ -121,12 +121,23 @@ final class HandOver<Value: ~Copyable & Sendable>: @unchecked Sendable {
 final class StartHolder: @unchecked Sendable {
     private let lock = NSLock()
     private var message: OpenVPNStartMessage?
+    private var wasTaken = false, wasDropped = false
 
     init(_ message: consuming OpenVPNStartMessage) { self.message = consume message }
+
+    /// The thread that sends has the start now.
+    var isInUse: Bool { lock.withLock { wasTaken && !wasDropped } }
 
     /// Lends the start once and drops it before this returns. A second time
     /// there is nothing that could be sent.
     func use(_ body: (borrowing OpenVPNStartMessage) -> OpenVPNChannelError?) -> OpenVPNChannelError? {
+        let failure = lend(body)
+        lock.withLock { wasDropped = true }
+        return failure
+    }
+
+    /// The start ends with this function.
+    private func lend(_ body: (borrowing OpenVPNStartMessage) -> OpenVPNChannelError?) -> OpenVPNChannelError? {
         guard let message = take() else { return .notSendable }
         return body(message)
     }
@@ -134,6 +145,7 @@ final class StartHolder: @unchecked Sendable {
     private func take() -> OpenVPNStartMessage? {
         lock.lock()
         defer { lock.unlock() }
+        wasTaken = true
         return message.take()
     }
 }

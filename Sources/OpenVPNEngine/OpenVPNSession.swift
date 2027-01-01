@@ -82,6 +82,8 @@ actor OpenVPNSession: EngineSession {
     /// With the keys, until a runner has been started for it. A stop drops it,
     /// however long the helper takes to answer.
     private var unsent: StartHolder?
+    /// The one that the channel got last. It is empty once it was sent.
+    private var handedOver: StartHolder?
     private var turns = ServerTurns([])
     private var target: Target?
     /// What the user entered, as long as another start may need it. The answer
@@ -96,7 +98,9 @@ actor OpenVPNSession: EngineSession {
     private var isReadingQuestion = false
     private var readingWaiters: [CheckedContinuation<Void, Never>] = []
     /// For tests: something of a question may be in memory.
-    var mayHoldQuestion: Bool { isReadingQuestion || signIn.cookie != nil || signIn.question != nil || unsent != nil }
+    var mayHoldQuestion: Bool { isReadingQuestion || signIn.cookie != nil || signIn.question != nil || unsent != nil || isSendingStart }
+    /// For tests: the thread that sends has a start.
+    var isSendingStart: Bool { handedOver?.isInUse == true }
     /// For tests: a stop has come as far as waiting for the reading.
     var isStopWaitingForReading: Bool { !readingWaiters.isEmpty }
     /// The helper has an engine for this attempt, or may have one because its
@@ -233,6 +237,7 @@ actor OpenVPNSession: EngineSession {
     /// Has the helper start a runner and gives it the settings and `signIn`.
     private func launch(_ record: OpenVPNRecord, _ target: Target) async throws {
         let (server, address, trust) = (target.server, target.address, target.trust)
+        handedOver = nil
         unsent = try await startHolder(record, server)
         guard !isStopping else { return unsent = nil }
         guard let (channel, runnerEnd) = RunnerChannel.pair() else { throw Failure(reason: .launchFailed) }
@@ -265,6 +270,7 @@ actor OpenVPNSession: EngineSession {
         }
         guard !isStopping, let start = unsent else { return }
         unsent = nil
+        handedOver = start
         polling = Task { await self.poll() }
         guard let greeting = OpenVPNGreeting(lease: lease.leaseID, attempt: lease.attemptID, number: number) else {
             throw Failure(reason: .engineCrashed)
