@@ -1,11 +1,12 @@
 import Darwin
 import Foundation
 
-/// The activation-file layouts that the helper's reader (in the lease store)
-/// and the broker's reader (in its record store) must treat alike (PRD #4
-/// M3 D2c-3). Each test target maps its own reader's result to `Outcome`
-/// and runs every case. Unprivileged: the expected owner is the test user,
-/// so a wrong owner is out of reach here and each target tests it its own way.
+/// The layouts of a private folder with one record that the helper's reader
+/// (in the lease store) must read alike for every kind of record it has, and
+/// the broker's reader (in its record store) too (PRD #4 M3 D2c-3). Each test
+/// target maps its own reader's result to `Outcome` and runs every case.
+/// Unprivileged: the expected owner is the test user, so a wrong owner is out
+/// of reach here and each target tests it its own way.
 public enum FixtureRecordFileCase: String, CaseIterable, Sendable {
     case missingDirectory
     case missingFile
@@ -51,34 +52,34 @@ public enum FixtureRecordFileCase: String, CaseIterable, Sendable {
         + "\"unusedPartners\":[\"192.0.2.52\"]}]}"
 
     public static let recordName = "activation.json"
-    /// One byte past the record bound the readers enforce (4096).
+    /// One byte past the activation file's bound (4096).
     public static let oversizeBytes = 4097
 
     public struct LayoutFailure: Error, CustomStringConvertible {
         public let description: String
     }
 
-    /// Lays the case out at `directory`, the fixture directory's path, which
-    /// must not exist yet.
-    public func lay(at directory: String) throws {
-        let record = directory + "/" + Self.recordName
+    /// Lays the case out at `directory`, the folder's path, which must not
+    /// exist yet, for a record `name` whose reader refuses `oversize` bytes.
+    public func lay(at directory: String, name: String = Self.recordName, oversize: Int = Self.oversizeBytes) throws {
+        let record = directory + "/" + name
         switch self {
         case .missingDirectory:
             return
         case .missingFile:
             try Self.check(mkdir(directory, 0o700), "mkdir")
         case .validRecord:
-            try Self.write(directory, Data(Self.recordText.utf8), mode: 0o600)
+            try Self.write(directory, name, Data(Self.recordText.utf8), mode: 0o600)
         case .directorySymlink:
-            try Self.write(directory + "-real", Data(Self.recordText.utf8), mode: 0o600)
+            try Self.write(directory + "-real", name, Data(Self.recordText.utf8), mode: 0o600)
             try Self.check(symlink(directory + "-real", directory), "symlink")
         case .directoryIsAFile:
             guard FileManager.default.createFile(atPath: directory, contents: Data()) else { throw LayoutFailure(description: "create") }
         case .directoryOpenToGroup:
-            try Self.write(directory, Data(Self.recordText.utf8), mode: 0o600)
+            try Self.write(directory, name, Data(Self.recordText.utf8), mode: 0o600)
             try Self.check(chmod(directory, 0o750), "chmod")
         case .directoryOpenToOthers:
-            try Self.write(directory, Data(Self.recordText.utf8), mode: 0o600)
+            try Self.write(directory, name, Data(Self.recordText.utf8), mode: 0o600)
             try Self.check(chmod(directory, 0o701), "chmod")
         case .fileSymlink:
             try Self.check(mkdir(directory, 0o700), "mkdir")
@@ -91,22 +92,22 @@ public enum FixtureRecordFileCase: String, CaseIterable, Sendable {
             try Self.check(mkdir(directory, 0o700), "mkdir")
             try Self.check(mkdir(record, 0o700), "mkdir")
         case .fileReadableByGroup:
-            try Self.write(directory, Data(Self.recordText.utf8), mode: 0o640)
+            try Self.write(directory, name, Data(Self.recordText.utf8), mode: 0o640)
         case .fileReadOnly:
-            try Self.write(directory, Data(Self.recordText.utf8), mode: 0o400)
+            try Self.write(directory, name, Data(Self.recordText.utf8), mode: 0o400)
         case .fileExecutable:
-            try Self.write(directory, Data(Self.recordText.utf8), mode: 0o700)
+            try Self.write(directory, name, Data(Self.recordText.utf8), mode: 0o700)
         case .secondHardLink:
-            try Self.write(directory, Data(Self.recordText.utf8), mode: 0o600)
+            try Self.write(directory, name, Data(Self.recordText.utf8), mode: 0o600)
             try Self.check(link(record, directory + "/second.json"), "link")
         case .oversize:
-            try Self.write(directory, Data(repeating: UInt8(ascii: " "), count: Self.oversizeBytes), mode: 0o600)
+            try Self.write(directory, name, Data(repeating: UInt8(ascii: " "), count: oversize), mode: 0o600)
         }
     }
 
-    private static func write(_ directory: String, _ bytes: Data, mode: mode_t) throws {
+    private static func write(_ directory: String, _ name: String, _ bytes: Data, mode: mode_t) throws {
         try check(mkdir(directory, 0o700), "mkdir")
-        try writeFile(directory + "/" + recordName, bytes, mode: mode)
+        try writeFile(directory + "/" + name, bytes, mode: mode)
     }
 
     private static func writeFile(_ path: String, _ bytes: Data, mode: mode_t) throws {

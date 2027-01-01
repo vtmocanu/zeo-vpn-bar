@@ -751,31 +751,73 @@ struct RouteSliceApplyTests {
 
 // MARK: - Scoped DNS through the supervisor (M3 D2c-2)
 
-/// Answers alive unless `answer` says otherwise; `answer` gets the call's
-/// number (from 1) and may act, for example stop the engine.
-private final class ScriptedOwnerProbe: FixtureOwnerProbe, @unchecked Sendable {
+/// The owner of a planted activation file is always there.
+private struct LivingOwnerProbe: FixtureOwnerProbe {
+    func isAlive(_ owner: FixtureDNSActivation.Owner) -> Bool { true }
+}
+
+/// The fixture's own ledger, which also counts how often the approvals are
+/// read. `onRead` gets the number of the read (from 1), runs before it and
+/// outside every lock, and may act: take the approval back, or stop the engine.
+private final class CountedApprovalReads: EngineLeaseLedger, @unchecked Sendable {
+    private let base: LeaseCoordinator
     private let lock = NSLock()
     private var calls = 0
-    var answer: (@Sendable (Int) -> Bool)? {
+    private var stored: (@Sendable (Int) -> Void)?
+    var onRead: (@Sendable (Int) -> Void)? {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
     }
-    private var stored: (@Sendable (Int) -> Bool)?
-    func isAlive(_ owner: FixtureDNSActivation.Owner) -> Bool {
-        let (call, answer) = lock.withLock { calls += 1; return (calls, stored) }
-        return answer?(call) ?? true
+
+    init(_ base: LeaseCoordinator) { self.base = base }
+
+    func checkLease(profileID: ProfileID, leaseID: LeaseID, capability: UnsafeRawBufferPointer) -> EngineLeaseCheck { base.checkLease(profileID: profileID, leaseID: leaseID, capability: capability) }
+    func claimLease(profileID: ProfileID, leaseID: LeaseID, for connection: EngineConnectionToken) -> Bool { base.claimLease(profileID: profileID, leaseID: leaseID, for: connection) }
+    func occupiedEngineResources() -> (units: Set<Int>, identities: Set<UInt32>) { base.occupiedEngineResources() }
+    func reserveEngine(_ intent: EngineIntent) -> EngineReservation { base.reserveEngine(intent) }
+    func recordEngineProcess(leaseID: LeaseID, attemptID: AttemptID, process: EngineProcessIdentity) -> Bool { base.recordEngineProcess(leaseID: leaseID, attemptID: attemptID, process: process) }
+    func writeEngineIdentityFile(leaseID: LeaseID, bytes: UnsafeRawBufferPointer, uid: UInt32, gid: UInt32) throws -> Int32 { try base.writeEngineIdentityFile(leaseID: leaseID, bytes: bytes, uid: uid, gid: gid) }
+    func removeEngineIdentityFile(leaseID: LeaseID) -> Bool { base.removeEngineIdentityFile(leaseID: leaseID) }
+    func updateProtectionRoutes(leaseID: LeaseID, attemptID: AttemptID, routes: [LeaseJournalSnapshot.ProtectionRoute]) -> Bool { base.updateProtectionRoutes(leaseID: leaseID, attemptID: attemptID, routes: routes) }
+    func transferProtectionRoute(key: String, from source: LeaseID, attempt sourceAttempt: AttemptID, to target: LeaseID, attempt targetAttempt: AttemptID) -> Bool { base.transferProtectionRoute(key: key, from: source, attempt: sourceAttempt, to: target, attempt: targetAttempt) }
+    func dnsRecords(leaseID: LeaseID, attemptID: AttemptID) -> DNSRecordsRead { base.dnsRecords(leaseID: leaseID, attemptID: attemptID) }
+    func fixtureActivation(now: Int64, probe: any FixtureOwnerProbe) -> FixtureActivationRead { base.fixtureActivation(now: now, probe: probe) }
+    func dnsApprovals(uid: UInt32?, profileID: ProfileID, now: Int64) -> DNSApprovals {
+        let (count, hook) = lock.withLock { calls += 1; return (calls, stored) }
+        hook?(count)
+        return base.dnsApprovals(uid: uid, profileID: profileID, now: now)
     }
+    func saveDNSApproval(_ approval: DNSApproval) -> LeaseStore.ApprovalWrite { base.saveDNSApproval(approval) }
+    func narrowDNSApproval(uid: UInt32, profileID: ProfileID, to gateways: ProfileGateways) -> Bool { base.narrowDNSApproval(uid: uid, profileID: profileID, to: gateways) }
+    func takeBackDNSApproval(uid: UInt32, profileID: ProfileID, now: Int64) -> LeaseStore.TakingBack { base.takeBackDNSApproval(uid: uid, profileID: profileID, now: now) }
+    func hasDNSResolver(profileID: ProfileID) -> Bool { base.hasDNSResolver(profileID: profileID) }
+    func proposePilot(_ proposal: DNSPilotProposal) -> Bool { base.proposePilot(proposal) }
+    func withdrawPilotProposal(uid: UInt32, profileID: ProfileID) { base.withdrawPilotProposal(uid: uid, profileID: profileID) }
+    func dnsGuardPrefixes(excludingLease leaseID: LeaseID) -> [IPPrefix] { base.dnsGuardPrefixes(excludingLease: leaseID) }
+    func dnsResolverLeases(excludingLease leaseID: LeaseID) -> [LeaseID: AttemptID] { base.dnsResolverLeases(excludingLease: leaseID) }
+    func updateDNSRecords(leaseID: LeaseID, attemptID: AttemptID, resolvers: [LeaseJournalSnapshot.Resolver]?, guards: [LeaseJournalSnapshot.Guard]?) -> Bool { base.updateDNSRecords(leaseID: leaseID, attemptID: attemptID, resolvers: resolvers, guards: guards) }
+    func clearEngine(leaseID: LeaseID, attemptID: AttemptID, quarantining uid: UInt32?) -> Bool { base.clearEngine(leaseID: leaseID, attemptID: attemptID, quarantining: uid) }
+    func protectionRoutes(leaseID: LeaseID, attemptID: AttemptID) -> [LeaseJournalSnapshot.ProtectionRoute] { base.protectionRoutes(leaseID: leaseID, attemptID: attemptID) }
+    func allProtectionRoutes() -> [LeaseJournalSnapshot.ProtectionRoute] { base.allProtectionRoutes() }
+    func journaledAttempt(leaseID: LeaseID) -> AttemptID? { base.journaledAttempt(leaseID: leaseID) }
+    func journaledEngines() -> [(leaseID: LeaseID, attemptID: AttemptID, interfaceUnit: Int)] { base.journaledEngines() }
+    func markCleanupPending(leaseID: LeaseID, attemptID: AttemptID) { base.markCleanupPending(leaseID: leaseID, attemptID: attemptID) }
+    func isQuarantined(_ uid: UInt32) -> Bool { base.isQuarantined(uid) }
+    func quarantine(_ uid: UInt32) -> Bool { base.quarantine(uid) }
+    func journaledEngineIdentities() -> [UInt32] { base.journaledEngineIdentities() }
+    func releaseQuarantine(_ uid: UInt32) -> Bool { base.releaseQuarantine(uid) }
 }
 
 /// A route-slice fixture whose engine can publish scoped DNS: store and
-/// guard doubles, an owner probe that always answers alive, a fixed wall
+/// guard doubles, a count of the approval reads, a fixed wall
 /// clock, and a rendering script (`body` over its directory, or a dump that
 /// renders the entry).
 private final class DNSFixture: @unchecked Sendable {
     static let wall: Int64 = 1_800_000_000
     let store = ResolverStoreDouble()
     let table = GuardTableDouble()
-    let probe = ScriptedOwnerProbe()
+    /// Kept here: the supervisor holds its ledger weakly.
+    let approvalReads: CountedApprovalReads
     /// Every session the engine opened, in order.
     let sessions = Locked<[ResolverStoreDouble.Session]>([])
     /// Runs on each new session before the engine uses it.
@@ -846,7 +888,7 @@ private final class DNSFixture: @unchecked Sendable {
         let text = body?(directory.path) ?? "exec /bin/cat '\(directory.path)/dump'"
         try ("#!/bin/sh\n" + text + "\n").write(toFile: script, atomically: false, encoding: .utf8)
         guard chmod(script, 0o755) == 0 else { throw POSIXError(.EPERM) }
-        let store = self.store, table = self.table, probe = self.probe, sessions = self.sessions, hook = self.hook
+        let store = self.store, table = self.table, sessions = self.sessions, hook = self.hook
         let offset = clockOffset, onNow = self.onNow, wallOffset = self.wallOffset
         fixture = try EngineFixture(configure: { environment in
             if let routeCheckInterval { environment.routeCheckInterval = routeCheckInterval }
@@ -861,7 +903,7 @@ private final class DNSFixture: @unchecked Sendable {
                 return session
             }
             environment.guardTable = table
-            environment.fixtureOwnerProbe = probe
+            environment.fixtureOwnerProbe = LivingOwnerProbe()
             environment.wallSeconds = { DNSFixture.wall + wallOffset.value }
             environment.renderingReader = {
                 guard withholdKill else { return ResolverRenderingReader(executable: script) }
@@ -870,6 +912,8 @@ private final class DNSFixture: @unchecked Sendable {
             environment.reapTimeout = reapTimeout
             if let networkApplyTimeout { environment.networkApplyTimeout = networkApplyTimeout }
         })
+        approvalReads = CountedApprovalReads(fixture.coordinator)
+        fixture.supervisor.attach(ledger: approvalReads)
         try fixture.harness.routes.add(defaultRoute)
         // Lookups select the longest prefix over the routes and the guards,
         // so an installed guard takes every address no longer route covers.
@@ -882,15 +926,31 @@ private final class DNSFixture: @unchecked Sendable {
         }
     }
 
+    /// The user's yes in the app to `servers` and the gateway's name, at the
+    /// fixture's start request; `pin` and `servers` can be made not to match.
+    /// It has no end: a test of an expiry takes a `grant`.
+    func approve(pin: String = "pin-sha256:" + String(repeating: "A", count: 43) + "=", servers: [String] = ["198.51.100.53"]) throws {
+        let endpoint = try VPNEndpoint(host: "vpn.example.com", port: 443), pin = try #require(ServerPin(rawValue: pin))
+        let subject = try #require(DNSPilotSubject(profileID: profileA, endpoint: endpoint, serverPin: pin, servers: servers.map(address),
+                                                   domains: [DNSDomain(rawValue: "corp.test")!]))
+        let gateways = try #require(ProfileGateways(endpoints: [endpoint], keys: [pin]))
+        let yes = try #require(DNSApproval.Yes(subject, gateways: gateways, approvedAt: Self.wall))
+        let approval = try #require(DNSApproval(uid: 501, profileID: profileA, decidedAt: Self.wall, decision: .approved([yes])))
+        #expect(fixture.coordinator.saveDNSApproval(approval) == .saved)
+    }
+
+    /// The user takes that yes back: on disk only, as a running attempt reads it.
+    func takeBack() {
+        #expect(fixture.coordinator.takeBackDNSApproval(uid: 501, profileID: profileA, now: Self.wall) == .takenBack)
+    }
+
     /// Plants `<root>/fixture-dns/activation.json` for the fixture's start
-    /// request; `pin` and `servers` can be made not to match.
-    func activate(pin: String = "pin-sha256:" + String(repeating: "A", count: 43) + "=", servers: [String] = ["198.51.100.53"],
-                  partners: [String] = ["198.51.100.52"], expiresIn: Int64 = 600) throws {
-        func list(_ items: [String]) -> String { "[" + items.map { "\"\($0)\"" }.joined(separator: ",") + "]" }
+    /// request, for the two tests of what only that file can do.
+    func activate() throws {
         let entry = "{\"profileID\":\"\(profileA.rawValue)\",\"endpoint\":{\"host\":\"vpn.example.com\",\"port\":443},"
-            + "\"serverPin\":\"\(pin)\",\"servers\":\(list(servers)),\"domains\":[\"corp.test\"],\"unusedPartners\":\(list(partners))}"
+            + "\"serverPin\":\"pin-sha256:\(String(repeating: "A", count: 43))=\",\"servers\":[\"198.51.100.53\"],\"domains\":[\"corp.test\"],\"unusedPartners\":[\"198.51.100.52\"]}"
         let owner = "{\"runID\":\"0000feed-0000-4000-8000-0000000000d2\",\"pid\":4242,\"startSeconds\":1700000000,\"startMicroseconds\":7}"
-        let text = "{\"version\":2,\"expiresAt\":\(Self.wall + expiresIn),\"owner\":\(owner),\"entries\":[\(entry)]}"
+        let text = "{\"version\":2,\"expiresAt\":\(Self.wall + 600),\"owner\":\(owner),\"entries\":[\(entry)]}"
         let folder = fixture.sandbox.root + "/fixture-dns"
         guard mkdir(folder, 0o700) == 0, FileManager.default.createFile(atPath: folder + "/activation.json", contents: Data(text.utf8)),
               chmod(folder + "/activation.json", 0o600) == 0 else { throw POSIXError(.EIO) }
@@ -931,10 +991,10 @@ struct RouteSliceScopedDNSTests {
 
     init() throws { pushed = try routedMetadata(split: ["corp.test"]) }
 
-    @Test("a matching activation: guards and resolver are added before up, readiness reports configured, a stop removes both")
+    @Test("a matching approval: guards and resolver are added before up, readiness reports configured, a stop removes both")
     func configured() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         // What the app would have been told at each write; nil without a
         // supervisor, which is a failure below.
         let fixture = rig.fixture, lease = try fixture.lease(profileA, 1)
@@ -960,9 +1020,9 @@ struct RouteSliceScopedDNSTests {
         let plan = rig.status(lease)?.network?.dnsPlan
         #expect(plan?.servers.map(\.rawValue) == ["198.51.100.53"] && plan?.matchDomainCount == 1 && plan?.skippedServers == [])
         #expect(rig.store.keys.count == 1 && rig.table.rows.count == 1)
-        // The server's own host route is counted with the two pushed ones.
-        #expect(rig.fixture.harness.routes.rows.contains(RouteTableDouble.row(for: serverHost)))
-        #expect(rig.status(lease)?.network?.installedRouteCount == 3)
+        // The host routes of the server and its neighbour are counted with the two pushed ones.
+        for route in [serverHost, partnerHost] { #expect(rig.fixture.harness.routes.rows.contains(RouteTableDouble.row(for: route))) }
+        #expect(rig.status(lease)?.network?.installedRouteCount == 4)
         let journaled = try rig.fixture.journalEngine(lease)?.network
         #expect(journaled?.resolvers?.count == 1 && journaled?.guards?.count == 1)
         _ = rig.fixture.stop(lease, profileA, attempt(1))
@@ -978,7 +1038,7 @@ struct RouteSliceScopedDNSTests {
         // As the kernel does: an interface that goes away takes its routes with it.
         let routes = rig.fixture.harness.routes
         rig.fixture.harness.interfaces.onClose = { _ in routes.purge(interfaceIndex: gatewayNet.interfaceIndex) }
-        try rig.activate()
+        try rig.approve()
         let (lease, runner) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
         runner.push(.reconnecting)
@@ -995,21 +1055,21 @@ struct RouteSliceScopedDNSTests {
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == nil })
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
         let rows = rig.fixture.harness.routes.rows
-        for route in [protection, gatewayNet, otherNet, serverHost] { #expect(!rows.contains(RouteTableDouble.row(for: route))) }
+        for route in [protection, gatewayNet, otherNet, serverHost, partnerHost] { #expect(!rows.contains(RouteTableDouble.row(for: route))) }
     }
 
-    @Test("no activation, one that does not match, or a server no tunnel route covers: publication held, nothing written",
+    @Test("no approval, one that does not match, or a server no tunnel route covers: publication held, nothing written",
           arguments: [0, 1, 2, 3])
     func held(variant: Int) async throws {
         let rig = try DNSFixture()
         var metadata = pushed
         switch variant {
-        case 1: try rig.activate(pin: "pin-sha256:" + String(repeating: "B", count: 43) + "=")
-        case 2: try rig.activate(servers: ["198.51.100.54"])
+        case 1: try rig.approve(pin: "pin-sha256:" + String(repeating: "B", count: 43) + "=")
+        case 2: try rig.approve(servers: ["198.51.100.54"])
         case 3:
-            // Authorized, but outside 198.51.100.0/25: it would need a server host route.
+            // Approved, but outside 198.51.100.0/25: it would need a server host route.
             metadata = try routedMetadata(dns: ["198.51.100.153"], split: ["corp.test"])
-            try rig.activate(servers: ["198.51.100.153"], partners: ["198.51.100.152"])
+            try rig.approve(servers: ["198.51.100.153"])
         default: break
         }
         let (lease, _) = try await startSlice(rig.fixture, metadata: metadata)
@@ -1370,10 +1430,10 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
     }
 
-    @Test("a reconnect that changes the authorized DNS metadata withdraws scoped DNS; the attempt stays up", arguments: [0, 1, 2, 3])
+    @Test("a reconnect that changes the approved DNS metadata withdraws scoped DNS; the attempt stays up", arguments: [0, 1, 2, 3])
     func reconnectDNS(change: Int) async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         let (lease, runner) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
         let next: EngineNetworkMetadata = switch change {
@@ -1400,7 +1460,7 @@ struct RouteSliceScopedDNSTests {
     func reconnectHoldsReadiness() async throws {
         // Renderings wait for a go file, created only once the reconnect is under way.
         let rig = try DNSFixture(body: { dir in "while [ ! -f '\(dir)/go' ]; do /bin/sleep 0.02; done\nexec /bin/cat '\(dir)/dump'" })
-        try rig.activate()
+        try rig.approve()
         let (lease, runner) = try await startSlice(rig.fixture, metadata: pushed)
         runner.push(.reconnecting)
         #expect(await eventually { rig.status(lease)?.engineState == .reconnecting })
@@ -1418,7 +1478,7 @@ struct RouteSliceScopedDNSTests {
     @Test("configd restarts and takes the split routes: the attempt ends as routesLost, and the release clears key, guard and journal")
     func configdRestartFlushesRoutes() async throws {
         let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
-        try rig.activate()
+        try rig.approve()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
         rig.store.restartConfigd()
@@ -1441,7 +1501,7 @@ struct RouteSliceScopedDNSTests {
     @Test("a new local network holds the DNS server's range: the VPN keeps the route and its DNS, and says so")
     func localNetworkHoldsServer() async throws {
         let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
-        try rig.activate()
+        try rig.approve()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
         let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot
@@ -1478,7 +1538,7 @@ struct RouteSliceScopedDNSTests {
     @Test("the system itself replaced the route the DNS server needs: that is a loss, so the VPN ends and takes its DNS with it")
     func systemReplacedServerRoute() async throws {
         let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
-        try rig.activate()
+        try rig.approve()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
         let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot, range = prefix("198.51.100.0/25")
@@ -1493,23 +1553,23 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.status(lease)?.network?.failure == .routesLost && routes.rows.contains(system))
     }
 
-    @Test("configd restarts while configured: the attempt stays up, DNS failed, nothing re-added; teardown still clears")
+    @Test("configd restarts while configured: the attempt stays up, DNS failed, the guard goes, nothing re-added; a stop still clears")
     func configdRestart() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
         let opened = rig.sessions.value.count
         rig.store.restartConfigd()
         rig.clockOffset.set(.seconds(16))
         #expect(await eventually { rig.status(lease)?.network?.dns == .failed })
-        // The restart's fresh session proved the key gone; the guard waits for teardown.
-        #expect(await eventually { rig.sessions.value.count > opened })
+        // The restart's fresh session proved the key gone, and the guard went with it.
+        #expect(await eventually { rig.sessions.value.count > opened && rig.table.rows.isEmpty })
         try await Task.sleep(for: .milliseconds(1_500))
         rig.clockOffset.set(.seconds(18))
         try await Task.sleep(for: .milliseconds(300))
         #expect(rig.store.keys.isEmpty && rig.sessions.value.allSatisfy { $0.adds <= 1 })
-        #expect(rig.status(lease)?.engineState == .up && rig.table.rows.count == 1)
+        #expect(rig.status(lease)?.engineState == .up)
         _ = rig.fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
         #expect(rig.table.rows.isEmpty)
@@ -1518,7 +1578,7 @@ struct RouteSliceScopedDNSTests {
     @Test("a teardown that cannot confirm the resolver's removal keeps the attempt journaled, cleanup pending")
     func teardownUnconfirmed() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
         // The configured driver is idle: the next store call is teardown's removal.
@@ -1553,7 +1613,7 @@ struct RouteSliceScopedDNSTests {
     @Test("a retry claim never verifies while the fenced driver's reader child is unreaped")
     func retryWaitsForReaderChild() async throws {
         let rig = try DNSFixture(body: { dir in "echo $$ > '\(dir)/pid'\nexec /bin/sleep 60" }, reapTimeout: .milliseconds(500), withholdKill: true)
-        try rig.activate()
+        try rig.approve()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         let pidPath = rig.directory.appendingPathComponent("pid").path
         #expect(await eventually { FileManager.default.fileExists(atPath: pidPath) })
@@ -1577,15 +1637,14 @@ struct RouteSliceScopedDNSTests {
     @Test("a stop seen before the first guard write: nothing is written, the attempt ends cleanly")
     func stoppedBeforeGuards() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         let lease = try rig.fixture.lease(profileA, 1)
         let supervisor = rig.fixture.supervisor, leaseID = lease.leaseID, bytes = lease.capabilityBytes
-        // Call 2 is the binding read, before the check that guards the first write.
-        rig.probe.answer = { call in
-            if call == 2 {
+        // Read 2 is the binding, before the check that guards the first write.
+        rig.approvalReads.onRead = { read in
+            if read == 2 {
                 _ = bytes.withUnsafeBytes { supervisor.stop(profileID: profileA, leaseID: leaseID, attemptID: attempt(1), capability: $0) }
             }
-            return true
         }
         guard case .success = supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1)),
                                                connection: rig.fixture.connection, routeSlice: true) else { Issue.record("refused"); return }
@@ -1598,34 +1657,36 @@ struct RouteSliceScopedDNSTests {
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
     }
 
-    @Test("authorization lost before the host route, a guard write or the add: a deliberate skip, anything written rolls back",
-          arguments: [3, 4, 5])
-    func revokedBeforeWrite(lostAt call: Int) async throws {
+    @Test("an approval taken back before a host route, a guard write or the add: a deliberate skip, anything written rolls back",
+          arguments: [3, 4, 5, 6])
+    func revokedBeforeWrite(lostAt read: Int) async throws {
         let rig = try DNSFixture()
-        try rig.activate()
-        // Calls 1 and 2 (the first read and the binding) answer alive; call
-        // 3 is the check before the server's host route, call 4 the one
-        // before the one guard write, call 5 the one before the add.
-        rig.probe.answer = { $0 < call }
+        try rig.approve()
+        // Reads 1 and 2 (the first look and the binding) find it. Read 3 is
+        // the check before the server's host route, 4 the one before its
+        // neighbour's, 5 the one before the one guard write, 6 before the add.
+        rig.approvalReads.onRead = { [unowned rig] in if $0 == read { rig.takeBack() } }
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(rig.status(lease)?.engineState == .up)
-        #expect(rig.status(lease)?.network?.dns == .publicationHeld)
-        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && rig.table.installs == max(0, call - 4))
-        #expect(rig.serverHostAdds == min(1, call - 3) && !rig.fixture.harness.routes.rows.contains(RouteTableDouble.row(for: serverHost)))
+        #expect(rig.status(lease)?.network?.dns == .publicationHeld && rig.status(lease)?.network?.dnsHold == .notApproved)
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && rig.table.installs == max(0, read - 5))
+        let routes = rig.fixture.harness.routes
+        #expect(rig.serverHostAdds == min(1, read - 3) && routes.operations.filter { $0 == .add(partnerHost) }.count == (read > 4 ? 1 : 0))
+        for route in [serverHost, partnerHost] { #expect(!routes.rows.contains(RouteTableDouble.row(for: route))) }
         #expect(rig.status(lease)?.network?.installedRouteCount == 2)
         #expect(try rig.fixture.journalEngine(lease)?.network?.guards?.isEmpty ?? true)
     }
 
-    @Test("authorization lost during the final guard dump before the add: zero adds, rolled back")
+    @Test("an approval taken back during the final guard dump before the add: zero adds, rolled back")
     func revokedDuringFinalDump() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         // After the one install: dump 1 reads it back, dump 2 is the final one before the add.
-        let dumps = Locked(0), table = rig.table, probe = rig.probe
-        table.onDump = {
+        let dumps = Locked(0), table = rig.table
+        table.onDump = { [unowned rig] in
             guard table.installs == 1 else { return }
             dumps.set(dumps.value + 1)
-            if dumps.value == 2 { probe.answer = { _ in false } }
+            if dumps.value == 2 { rig.takeBack() }
         }
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(dumps.value >= 2)
@@ -1637,26 +1698,23 @@ struct RouteSliceScopedDNSTests {
     func expiryAnchoredAtBinding() async throws {
         let rig = try DNSFixture()
         // Expires 3 s after binding; the apply deadline is 10 s.
-        try rig.activate(expiresIn: 3)
-        // During the read before the first write (call 3, after the
+        try rig.grant(expiresIn: 3)
+        // During the read before the first write (read 3, after the
         // binding): monotonic time passes the expiry while the wall clock
         // stays at the binding's reading.
         let offset = rig.clockOffset
-        rig.probe.answer = { call in
-            if call == 3 { offset.set(.seconds(4)) }
-            return true
-        }
+        rig.approvalReads.onRead = { if $0 == 3 { offset.set(.seconds(4)) } }
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(rig.status(lease)?.network?.dns == .publicationHeld)
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && rig.sessions.value.allSatisfy { $0.adds == 0 })
     }
 
-    @Test("expiry reached during the journal read after the activation read: the write is still refused")
-    func expiryAfterActivationRead() async throws {
+    @Test("expiry reached during the journal read after the read of the grant: the write is still refused")
+    func expiryAfterGrantRead() async throws {
         let rig = try DNSFixture()
-        try rig.activate(expiresIn: 3)
+        try rig.grant(expiresIn: 3)
         // On the start's thread, from the read before the first guard write
-        // (probe call 4): the next monotonic reading is the activation
+        // (read 5): the next monotonic reading is the grant's own
         // check's, the one after it follows the journal read. Time passes the
         // expiry between them, still inside the 10 s apply deadline.
         let offset = rig.clockOffset, thread = Locked<pthread_t?>(nil), readings = Locked(0)
@@ -1665,10 +1723,7 @@ struct RouteSliceScopedDNSTests {
             readings.set(readings.value + 1)
             if readings.value == 2 { offset.set(.seconds(4)) }
         }
-        rig.probe.answer = { call in
-            if call == 4 { thread.set(pthread_self()) }
-            return true
-        }
+        rig.approvalReads.onRead = { if $0 == 5 { thread.set(pthread_self()) } }
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(readings.value >= 2)
         #expect(rig.status(lease)?.network?.dns == .publicationHeld)
@@ -1680,7 +1735,7 @@ struct RouteSliceScopedDNSTests {
     @Test("a proven-clean hard guard failure rolls back and ends the attempt networkApplyFailed")
     func hardFailureEnds() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         rig.table.failEveryInstall = .refused
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.exitReason == .networkApplyFailed })
@@ -1691,27 +1746,29 @@ struct RouteSliceScopedDNSTests {
         #expect(!rig.fixture.harness.routes.rows.contains(RouteTableDouble.row(for: protection)))
     }
 
-    @Test("the server's host route stands before the first guard write")
+    @Test("the host routes of the server and its neighbour stand before the first guard write")
     func hostRouteBeforeGuard() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         let routes = rig.fixture.harness.routes, table = rig.table, seen = Locked<[Bool]>([]), chained = table.onWrite
+        let hosts = [serverHost, partnerHost].map(RouteTableDouble.row(for:))
         table.onWrite = {
             chained?()
-            if table.installs == 0 { seen.set(seen.value + [routes.rows.contains(RouteTableDouble.row(for: serverHost))]) }
+            if table.installs == 0 { seen.set(seen.value + hosts.map { routes.rows.contains($0) }) }
         }
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
-        #expect(seen.value == [true])
+        #expect(seen.value == [true, true])
     }
 
     @Test("a server pushed as its own /32 needs no second route")
     func pushedHostRoute() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
-        let (lease, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.53/32"], split: ["corp.test"]))
+        try rig.approve()
+        // The wider range carries its neighbour, which has a route of its own.
+        let (lease, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.53/32", "198.51.100.0/25"], split: ["corp.test"]))
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
-        #expect(rig.serverHostAdds == 1 && rig.status(lease)?.network?.installedRouteCount == 1)
+        #expect(rig.serverHostAdds == 1 && rig.status(lease)?.network?.installedRouteCount == 3)
     }
 
     /// How the server's host route fails to come into place.
@@ -1721,7 +1778,7 @@ struct RouteSliceScopedDNSTests {
           arguments: HostRouteFault.allCases)
     func hostRouteFails(fault: HostRouteFault) async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot
         switch fault {
         case .exists: routes.failures[.add(serverHost)] = .exists
@@ -1736,7 +1793,7 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.status(lease)?.network?.dns == .failed && rig.status(lease)?.network?.failure == nil)
         #expect(rig.status(lease)?.network?.installedRouteCount == 2)
         #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.serverHostAdds == 1)
-        #expect(!routes.rows.contains(RouteTableDouble.row(for: serverHost)) && routes.rows.contains(RouteTableDouble.row(for: otherNet)))
+        #expect(!routes.rows.contains(RouteTableDouble.row(for: serverHost)) && !routes.rows.contains(RouteTableDouble.row(for: partnerHost)) && routes.rows.contains(RouteTableDouble.row(for: otherNet)))
         _ = rig.fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
     }
@@ -1748,7 +1805,7 @@ struct RouteSliceScopedDNSTests {
           arguments: HostRouteLoss.allCases)
     func hostRouteLostBeforeAdd(loss: HostRouteLoss) async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         let routes = rig.fixture.harness.routes, table = rig.table
         let foreign = KernelRoute(prefix: serverHost.prefix, gateway: .link(index: 4), interfaceIndex: 4, flags: UInt32(RTF_UP | RTF_HOST))
         // The guard-row dumps after the install: the last one precedes the add.
@@ -1772,12 +1829,12 @@ struct RouteSliceScopedDNSTests {
     @Test("a later lease whose gateway is the first lease's DNS server is refused; the first keeps its host route and its DNS")
     func laterGatewayIsServer() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         twoProfiles(rig)
         let a = try await startSecond(rig, launch: 0)
         #expect(await eventually { rig.status(a)?.network?.dns == .configured })
         let network = rig.fixture.supervisor.network, routes = rig.fixture.harness.routes
-        let host = try #require(network.snapshot.view.tunnelRoutes.first { $0.dnsServer })
+        let host = try #require(network.snapshot.view.tunnelRoutes.first { $0.dnsServer && $0.route.prefix == serverHost.prefix })
         let b = try rig.fixture.lease(profileB, 2)
         _ = rig.fixture.supervisor.start(try startRequest(b, profile: profileB, attempt: attempt(2), gateway: address("198.51.100.53")),
                                          connection: rig.fixture.connection, routeSlice: true)
@@ -1793,7 +1850,7 @@ struct RouteSliceScopedDNSTests {
     @Test("a rollback that cannot prove the host route gone ends the attempt, the route tracked and never reported as a clean skip")
     func hostRouteRollbackUnconfirmed() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         let routes = rig.fixture.harness.routes
         routes.selections[.init(prefix: serverHost.prefix, scope: nil)] = RouteTableDouble.row(for: defaultRoute)
         routes.failures[.delete(serverHost)] = .timedOut
@@ -2143,24 +2200,25 @@ struct RouteSliceScopedDNSTests {
         }
     }
 
-    @Test("a takeover keeps the DNS server's host route, adds the freed prefix, and DNS stays configured")
+    @Test("a takeover keeps the host routes of the DNS server and its neighbour, adds the freed prefix, and DNS stays configured")
     func takeoverKeepsHostRoute() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         twoProfiles(rig)
         let b = try await startOther(rig, includes: ["203.0.113.0/24"])
         let a = try await startSecond(rig)
         #expect(await eventually { rig.status(a)?.network?.dns == .configured })
         let routes = rig.fixture.harness.routes, network = rig.fixture.supervisor.network
-        #expect(rig.status(a)?.network?.installedRouteCount == 2)
-        let host = try #require(network.snapshot.view.tunnelRoutes.first { $0.dnsServer })
-        #expect(host.owner == a.leaseID && host.route.prefix == serverHost.prefix && routes.rows.contains(RouteTableDouble.row(for: host.route)))
+        #expect(rig.status(a)?.network?.installedRouteCount == 3)
+        let hosts = network.snapshot.view.tunnelRoutes.filter(\.dnsServer)
+        #expect(hosts.allSatisfy { $0.owner == a.leaseID && routes.rows.contains(RouteTableDouble.row(for: $0.route)) })
+        #expect(hosts.map(\.route.prefix) == [serverHost.prefix, partnerHost.prefix])
         _ = rig.fixture.stop(b, profileB, attempt(2))
-        #expect(await eventually { rig.status(a)?.network?.installedRouteCount == 3 })
+        #expect(await eventually { rig.status(a)?.network?.installedRouteCount == 4 })
         #expect(rig.status(a)?.network?.failure == nil && rig.status(a)?.network?.skipped == [])
-        #expect(rig.status(a)?.network?.dns == .configured && routes.rows.contains(RouteTableDouble.row(for: host.route)))
+        #expect(rig.status(a)?.network?.dns == .configured && hosts.allSatisfy { routes.rows.contains(RouteTableDouble.row(for: $0.route)) })
         let kept = network.snapshot.view.tunnelRoutes.filter { $0.owner == a.leaseID }
-        #expect(kept.count == 3 && kept.filter(\.dnsServer) == [host])
+        #expect(kept.count == 4 && kept.filter(\.dnsServer) == hosts)
         _ = rig.fixture.stop(a, profileA, attempt(1))
         #expect(await eventually { (try? rig.fixture.journalEngine(a)) == .some(nil) })
         #expect(routes.rows == [RouteTableDouble.row(for: defaultRoute)] && network.snapshot.view == .empty)
@@ -2169,7 +2227,7 @@ struct RouteSliceScopedDNSTests {
     @Test("another lease already holds the server's exact key: DNS failed, its route is neither adopted nor removed")
     func serverKeyHeldByAnotherLease() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         twoProfiles(rig)
         let b = try await startOther(rig, includes: ["198.51.100.53/32"])
         let network = rig.fixture.supervisor.network, routes = rig.fixture.harness.routes
@@ -2189,7 +2247,7 @@ struct RouteSliceScopedDNSTests {
     @Test("a stop during the apply refuses up after DNS was added: the unlaunched driver hands its cleanup to teardown")
     func stoppedBeforeUp() async throws {
         let rig = try DNSFixture()
-        try rig.activate()
+        try rig.approve()
         let lease = try rig.fixture.lease(profileA, 1)
         let supervisor = rig.fixture.supervisor, leaseID = lease.leaseID, bytes = lease.capabilityBytes
         // The stop lands right after the add, inside the apply section.
@@ -2215,7 +2273,7 @@ struct RouteSliceScopedDNSTests {
         // The reader keeps the real time, so on a busy Mac its limit does not
         // come before the test kills the child.
         rig.clockOffset.set(.seconds(3_600))
-        try rig.activate()
+        try rig.approve()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         let pidPath = rig.directory.appendingPathComponent("pid").path
         #expect(await eventually { FileManager.default.fileExists(atPath: pidPath) })
