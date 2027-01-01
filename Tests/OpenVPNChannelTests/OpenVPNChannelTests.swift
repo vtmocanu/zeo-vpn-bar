@@ -208,36 +208,46 @@ import VPNCore
         #expect(pair.waiting(at: pair.runner) == 0)
     }
 
-    /// A part of a greeting does not start the time again. A wait that did so
-    /// would last its whole time from that part on, on any Mac. On a busy Mac a
-    /// right wait can end as late as that, or never see the part: such a try
-    /// shows nothing, and there is another one.
     @Test func aSilentRunnerEndsAtTheTimeLimitAndOneThatLeavesAtOnce() async throws {
-        let record = try record()
-        let limit = Duration.seconds(4)
-        var endedInTime = false
-        for _ in 0..<10 where !endedInTime {
-            let pair = try Pair()
-            let begin = ContinuousClock.now
-            async let silent = failure {
-                try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: begin + limit, isCurrent: { true })
-            }
-            try await Task.sleep(until: begin + .milliseconds(2_500))
-            let part = ContinuousClock.now
-            pair.write([0, 0, 0, 2], to: pair.runner)
-            #expect(await silent == .timedOut)
-            let end = ContinuousClock.now
-            #expect(end - begin >= limit)
-            endedInTime = pair.waiting(at: pair.app) == 0 && end - part < limit
-        }
-        #expect(endedInTime)
-
         let pair = try Pair()
+        let record = try record()
+        endLater(pair)
+        let begin = ContinuousClock.now
+        let silent = await failure {
+            try OpenVPNChannel.start(
+                message(record), on: pair.app, expecting: greeting(), until: begin + .seconds(1), isCurrent: { true })
+        }
+        #expect(silent == .timedOut)
+        #expect(ContinuousClock.now - begin >= .seconds(1))
         pair.hangUp(pair.runner)
         let gone = await failure {
             try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: soon, isCurrent: { true })
         }
         #expect(gone == .closed)
+    }
+
+    /// The test's own clock passes the limit at the moment when the part is
+    /// read, so the speed of the Mac does not matter. Both sides read with the
+    /// same code.
+    @Test func aPartDoesNotStartTheTimeAgain() async throws {
+        let pair = try Pair()
+        pair.write([0, 0, 0, 1], to: pair.app)
+        endLater(pair)
+        let begin = ContinuousClock.now
+        let limit = OpenVPNChannel.Limit(deadline: begin + .seconds(4)) {
+            pair.waiting(at: pair.runner) > 0 ? begin : begin + .seconds(5)
+        }
+        let end = await failure { _ = try OpenVPNChannel.receiveStart(from: pair.runner, within: limit) }
+        #expect(end == .timedOut)
+        #expect(pair.waiting(at: pair.runner) == 0)
+        // And the system is asked to wait for what is left, rounded up.
+        let left = try OpenVPNChannel.Limit(deadline: begin + .seconds(4)) { begin }.milliseconds()
+        #expect(left == 4_001)
+    }
+
+    /// So that a wait without an end fails its test instead of holding it.
+    private func endLater(_ pair: Pair) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 120) { pair.hangUp(pair.app) }
     }
 
     /// The start is larger than what the system holds for a side that does not
