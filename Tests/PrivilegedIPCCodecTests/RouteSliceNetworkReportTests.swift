@@ -623,7 +623,10 @@ struct RouteSliceNetworkReportTests {
                 servers: [address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff1")], matchDomainCount: 1,
                 skippedServers: [.init(server: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff2"), reason: .routedElsewhere),
                                  .init(server: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"), reason: .noUsableRoute)]),
-            dnsSkippedDomains: (domains + own).map { .init(domain: $0, reason: .requiresVPNWideDNS) },
+            // All that the helper can be asked for: the gateway's split names,
+            // its default domain and the profile's own. The plan's one name is
+            // then one that only the approval holds.
+            dnsSkippedDomains: (domains + [longDomain] + own).map { .init(domain: $0, reason: .requiresVPNWideDNS) },
             // M3 D3c: the longest diagnosis, every reason and count at its bound.
             dnsDiagnosis: try diagnosis(.activationRevoked, graded: 1_024, misses: 1_024, ungraded: 1_024,
                                         lastPoll: .failed(EngineNetworkReport.DNSDiagnosis.ReadinessReason.allCases)),
@@ -644,6 +647,7 @@ struct RouteSliceNetworkReportTests {
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
         let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: slice, operation: .engineStatus,
                                                           body: .success(PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)))
+        #expect(network.dnsSkippedDomains.count == EngineNetworkReport.maximumDNSDomains)
         print("Maximal engine.status frame: \(frame.count) bytes, \(nodes(PayloadEncoders.engineStatusResultPayload(result, routeSlice: true))) nodes")
         #expect(frame.count <= PrivilegedIPCWireContract.maximumFrameBytes)
         let payload = PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)
