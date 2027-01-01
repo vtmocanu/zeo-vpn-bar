@@ -99,6 +99,20 @@ extension PrivilegedHelperClient {
         return try Self.engineResult(body, ResultPayloadDecoders.decodeEngineReconnect)
     }
 
+    /// Only a route-slice session has it.
+    public func setInternet(_ request: consuming EngineInternetRequest) async throws -> EngineInternetResult {
+        try requireVersion(for: .engineInternet)
+        let requestID = RequestID()
+        let frame = try Self.encoded {
+            try WireEnvelopeCodec.encodeEngineInternetRequest(
+                requestID: requestID, protocolVersion: selectedProtocolVersion, request: request
+            )
+        }
+        _ = consume request
+        let body = try await sendSecretFrame(frame, requestID: requestID, operation: .engineInternet)
+        return try Self.engineResult(body, ResultPayloadDecoders.decodeEngineInternet)
+    }
+
     // MARK: Approving a VPN's names. Only a route-slice session has these.
 
     public func approveDNS(_ request: consuming DNSApproveRequest) async throws -> DNSApproveResult {
