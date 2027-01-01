@@ -52,6 +52,8 @@ func engineOperationKeyListsAreExact() {
     #expect(PrivilegedIPCOperation.engineStop.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
     #expect(PrivilegedIPCOperation.engineReconnect.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
     #expect(PrivilegedIPCOperation.engineReconnect.successResultKeys == ["outcome"])
+    #expect(PrivilegedIPCOperation.engineInternet.requestPayloadKeys == ["action", "attemptID", "capability", "leaseID", "number", "profileID"])
+    #expect(PrivilegedIPCOperation.engineInternet.successResultKeys == ["outcome", "reason"])
     #expect(PrivilegedIPCOperation.dnsApprove.requestPayloadKeys == ["attemptID", "capability", "digest", "leaseID", "profileID", "questionVersion"])
     #expect(PrivilegedIPCOperation.dnsApproval.requestPayloadKeys == ["profileID"])
     #expect(PrivilegedIPCOperation.dnsWithdraw.requestPayloadKeys == ["profileID"])
@@ -69,9 +71,9 @@ func engineOperationKeyListsAreExact() {
     ])
 }
 
-@Test("engine.reconnect and the approval of names exist only in a route-slice session, engine.startOpenVPN only in one with OpenVPN; every other operation is as its version says")
+@Test("engine.reconnect, engine.internet and the approval of names exist only in a route-slice session, engine.startOpenVPN only in one with OpenVPN; every other operation is as its version says")
 func routeSliceOnlyOperations() {
-    let only: Set<PrivilegedIPCOperation> = [.engineReconnect, .engineStartOpenVPN, .dnsApproval, .dnsApprove, .dnsWithdraw]
+    let only: Set<PrivilegedIPCOperation> = [.engineReconnect, .engineInternet, .engineStartOpenVPN, .dnsApproval, .dnsApprove, .dnsWithdraw]
     let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
     for operation in PrivilegedIPCOperation.allCases {
         #expect(operation.isAvailable(in: PrivilegedIPCWireContract.openVPNProtocolVersion))
@@ -205,10 +207,17 @@ func openVPNStart() throws {
     #expect(throws: EngineResultError.invalidEngineState) { _ = try EngineStartOpenVPNResult(engineState: .up, number: number) }
 }
 
+@Test("engine.internet is refused in every session of an older number")
+func internetNeedsItsOwnNumber() {
+    let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion, openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
+    #expect((0...UInt16.max).filter(PrivilegedIPCOperation.engineInternet.isAvailable) == [slice, openVPN])
+    #expect(slice == 0x7F11)
+}
+
 @Test
 func eachOperationRecordsItsIntroducingVersion() {
     for operation in PrivilegedIPCOperation.allCases {
-        let expected: UInt16 = [.engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw].contains(operation) ? 2 : 1
+        let expected: UInt16 = [.engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect, .engineInternet, .dnsApproval, .dnsApprove, .dnsWithdraw].contains(operation) ? 2 : 1
         #expect(operation.introducedInProtocolVersion == expected, "\(operation.rawValue)")
     }
     #expect(PrivilegedIPCOperation.allCases.allSatisfy {

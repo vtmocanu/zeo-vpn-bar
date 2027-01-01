@@ -11,15 +11,15 @@ private let canonicalUUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 func wireContractFreezesEnvelopeAndLimits() {
     #expect(PrivilegedIPCWireContract.wireEnvelopeVersion == 1)
     #expect(PrivilegedIPCWireContract.negotiationProtocolVersion == 0)
-    // Routes and names have a provisional version, 0x7F10 since the
-    // status says whether the server offered to carry all traffic. v1 and v2 are for older apps and helpers.
+    // Routes and names have a provisional version, 0x7F11 since a
+    // VPN can be asked to take this Mac's internet traffic. v1 and v2 are for older apps and helpers.
     // A build with OpenVPN offers a flavour of its own beside its base.
-    #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F10)
-    #expect(PrivilegedIPCWireContract.openVPNProtocolVersion == 0x7F90)
+    #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F11)
+    #expect(PrivilegedIPCWireContract.openVPNProtocolVersion == 0x7F91)
     #if ZEOVPN_OPENVPN
-    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F10, 0x7F90])
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F11, 0x7F91])
     #else
-    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F10])
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F11])
     #endif
     #expect(PrivilegedIPCWireContract.maximumFrameBytes == 65_536)
     #expect(PrivilegedIPCWireContract.maximumNestingDepth == 8)
@@ -77,6 +77,7 @@ func operationAndErrorAllowlistsAreExact() {
         "engine.status",
         "engine.stop",
         "engine.reconnect",
+        "engine.internet",
         "dns.approval",
         "dns.approve",
         "dns.withdraw",
@@ -97,6 +98,7 @@ func operationAndErrorAllowlistsAreExact() {
         "engine.status",
         "engine.stop",
         "engine.reconnect",
+        "engine.internet",
         "dns.approval",
         "dns.approve",
         "dns.withdraw",

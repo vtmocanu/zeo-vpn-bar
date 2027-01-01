@@ -132,8 +132,10 @@ struct RouteSliceNetworkReportTests {
         var spelling = members
         spelling["skipped"] = .array([.object(["prefix": .string("2001:DB8::/32"), "reason": .string("localNetwork")])])
         var extra = members; extra["gateway"] = .string("192.0.2.1")
+        var noInternet = members; noInternet["internet"] = nil // the 0x7F10 shape
+        var badInternet = members; badInternet["internet"] = .null
         members.removeValue(forKey: "failure")
-        for bad in [tokens, reasons, spelling, extra, members] { #expect(EngineNetworkReportCodec.decode(.object(bad)) == nil) }
+        for bad in [tokens, reasons, spelling, extra, noInternet, badInternet, members] { #expect(EngineNetworkReportCodec.decode(.object(bad)) == nil) }
     }
 
     @Test("golden bytes: an owner skip carries the owner's profile ID; any other skip (takeoverFailed included) has no owner member; takeoverFailed is also a failure token")
@@ -144,7 +146,7 @@ struct RouteSliceNetworkReportTests {
                       .init(prefix: prefix("198.51.100.128/25"), reason: .takeoverFailed)],
             skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: .takeoverFailed, requestedReconnects: 2)
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
-        #expect(bytes == #"{"addedDomains":[],"addedRoutes":[],"dns":null,"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"leftOutRoutes":[],"ownDNSServers":[],"#
+        #expect(bytes == #"{"addedDomains":[],"addedRoutes":[],"dns":null,"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"internet":{"givenBack":null,"last":null,"running":null,"state":"none"},"leftOutRoutes":[],"ownDNSServers":[],"#
             + #""protectionRouteCount":0,"requestedReconnects":2,"retainedProtectionCount":0,"reusedHostRouteCount":0,"#
             + #""skipped":[{"owner":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","prefix":"198.51.100.0/24","reason":"ownedByOtherProfile"},"#
             + #"{"prefix":"203.0.113.0/24","reason":"foreignRoute"},{"prefix":"198.51.100.128/25","reason":"takeoverFailed"}],"#
@@ -657,7 +659,7 @@ struct RouteSliceNetworkReportTests {
                 prefix("2001:db8:ffff:ffff:ffff:ffff:fffe:\(String(0xff00 + $0, radix: 16))/128")
             },
             addedDomains: own, ownDNSServers: [address("198.51.100.201"), address("198.51.100.202"), address("198.51.100.203")],
-            usesGatewayNames: false, usesGatewayRoutes: false, requestedReconnects: Int(UInt16.max))
+            usesGatewayNames: false, usesGatewayRoutes: false, requestedReconnects: Int(UInt16.max), internet: try longestInternet())
         let result = try EngineStatusResult(engineState: .exited, interfaceName: TunnelInterfaceName(rawValue: "utun1023"), metadata: metadata,
                                             exitReason: longest(), diagnostics: diagnostics,
                                             diagnosticsAppended: EngineWireLimits.diagnosticsMaximumCount, network: network)

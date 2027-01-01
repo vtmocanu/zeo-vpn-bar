@@ -308,6 +308,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// How many reconnects this attempt has begun because the app asked for
     /// them (`engine.reconnect`). The engine's own ones do not count.
     public let requestedReconnects: UInt16
+    /// Whether this VPN carries the Mac's internet traffic (PRD #5).
+    public let internet: EngineInternetReport
 
     public init(installedRouteCount: Int, protectionRouteCount: Int, reusedHostRouteCount: Int, retainedProtectionCount: Int,
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
@@ -315,7 +317,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
                 dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, dnsProposal: DNSProposalDigest? = nil, dnsChangedSinceConnect: Bool = false,
                 dnsStarting: DNSProposalDigest? = nil, dnsLastStart: DNSLastStart? = nil, leftOutRoutes: [IPPrefix] = [], addedRoutes: [IPPrefix] = [],
                 addedDomains: [DNSDomain] = [], ownDNSServers: [IPAddressLiteral] = [],
-                usesGatewayNames: Bool = true, usesGatewayRoutes: Bool = true, requestedReconnects: Int = 0) throws {
+                usesGatewayNames: Bool = true, usesGatewayRoutes: Bool = true, requestedReconnects: Int = 0,
+                internet: EngineInternetReport = .none) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
@@ -354,6 +357,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.dnsStarting = dnsStarting
         self.dnsLastStart = dnsLastStart
         self.requestedReconnects = requestedReconnects
+        self.internet = internet
     }
 
     static func diagnosisConsistent(_ state: DNSState?, _ diagnosis: DNSDiagnosis?) -> Bool {

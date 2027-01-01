@@ -31,14 +31,16 @@ public enum PrivilegedIPCWireContract {
     /// (`overflow` as a list, `unusedSearchDomains`,
     /// `moreUnusedSearchDomains`), and from 0x7F0F when the metadata said for
     /// each family whether the server offered to carry all traffic
-    /// (`allTrafficIPv4`, `allTrafficIPv6`; PRD #5). 0x7F09 was M5 alone and
+    /// (`allTrafficIPv4`, `allTrafficIPv6`; PRD #5), and from 0x7F10 when a
+    /// VPN could take this Mac's internet traffic (`engine.internet`, the
+    /// report's `internet`; PRD #5, M2b). 0x7F09 was M5 alone and
     /// is in no installed build. Mismatched versions so
     /// refuse at negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and a helper with different ones negotiate v2.
     /// The helper then serves an ordinary v2 session (no `network`, the
     /// status of an engine with routes is a conflict, v2 stop still cleans
     /// up), and the app does not fall back: it starts no engine on it.
-    public static let routeSliceProtocolVersion: UInt16 = 0x7F10
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F11
     /// The route-slice version of a build that has OpenVPN (PRD #125). It adds
     /// `engine.startOpenVPN`, the method that carries its descriptor and
     /// `cleanupComplete` in the status, and changes nothing else. Such a build
@@ -113,6 +115,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     case engineStatus = "engine.status"
     case engineStop = "engine.stop"
     case engineReconnect = "engine.reconnect"
+    case engineInternet = "engine.internet"
     case dnsApproval = "dns.approval"
     case dnsApprove = "dns.approve"
     case dnsWithdraw = "dns.withdraw"
@@ -125,7 +128,8 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     /// exactly as an older helper answers an unknown token.
     public var introducedInProtocolVersion: UInt16 {
         switch self {
-        case .engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw:
+        case .engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect, .engineInternet,
+             .dnsApproval, .dnsApprove, .dnsWithdraw:
             2
         case .negotiate, .health, .leaseCreate, .leaseQuery, .leaseRemove, .leaseRecover,
              .lifecycleBeginUnregister, .lifecycleCancelUnregister, .error:
@@ -144,7 +148,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     /// Operations that exist only on route-slice sessions.
     public var isRouteSliceOnly: Bool {
         switch self {
-        case .engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw: true
+        case .engineReconnect, .engineInternet, .dnsApproval, .dnsApprove, .dnsWithdraw: true
         default: false
         }
     }
@@ -174,6 +178,8 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
             ]
         case .engineStatus, .engineStop, .engineReconnect:
             ["attemptID", "capability", "leaseID", "profileID"]
+        case .engineInternet:
+            ["action", "attemptID", "capability", "leaseID", "number", "profileID"]
         case .dnsApproval, .dnsWithdraw:
             ["profileID"]
         case .dnsApprove:
@@ -215,6 +221,8 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
             ["state"]
         case .leaseRemove, .leaseRecover, .lifecycleCancelUnregister, .engineReconnect, .dnsApprove, .dnsWithdraw:
             ["outcome"]
+        case .engineInternet:
+            ["outcome", "reason"]
         case .dnsApproval:
             ["approvals", "proposal"]
         case .lifecycleBeginUnregister:
