@@ -183,7 +183,7 @@ struct StatusCardDisplay: Equatable, Sendable {
                 return Content(
                     tone: .needsUser, title: CleanupHold.title,
                     body: ["A route or a DNS setting of this VPN may still be in place."]
-                        + (control == .connect ? [CleanupHold.own] : reason(control)),
+                        + Self.cleanupSteps(control),
                     actions: ordinary(control)
                 )
             case .profileDeletion:
@@ -235,6 +235,14 @@ struct StatusCardDisplay: Equatable, Sendable {
     }
 
     /// Why Connect is not offered.
+    private static func cleanupSteps(_ control: ConnectControl) -> [String] {
+        switch control {
+        case .connect: [CleanupHold.onPage]
+        case .unavailable(.ownCleanupOpen): [CleanupHold.onPage + " " + CleanupHold.thenConnect]
+        default: reason(control)
+        }
+    }
+
     private static func reason(_ control: ConnectControl) -> [String] {
         switch control {
         case .notInstalled(let backend):

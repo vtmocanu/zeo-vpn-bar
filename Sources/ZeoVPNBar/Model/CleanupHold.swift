@@ -21,9 +21,13 @@ struct CleanupHold: Equatable, Sendable {
     static let rereads: [Duration] = [.seconds(1), .seconds(3), .seconds(10)]
 
     static let title = "Cleanup not finished"
-    /// For the VPN whose own cleanup is open.
+    /// On the page of the VPN whose own cleanup is open, above the button.
+    static let onPage = "Wait a few seconds. If nothing changes, choose Retry Cleanup."
+    /// Follows `onPage` while Connect is not offered.
+    static let thenConnect = "Once the cleanup has succeeded, you can try to connect again."
+    /// The same for every other place, such as the popover and the command.
     static let own = "This VPN's last connection is not cleaned up yet. Wait a few seconds. If nothing changes, choose Retry Cleanup on this VPN's page. "
-        + "Once the cleanup has succeeded, you can try to connect again."
+        + thenConnect
 
     /// For every other VPN and the Helper page.
     static func text(_ names: [String]) -> String {

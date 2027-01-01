@@ -52,13 +52,22 @@ struct InfoButton: View {
                 .help("More about this")
                 .accessibilityLabel(Text(verbatim: "More about: \(subject)"))
                 .popover(isPresented: $isShown, arrowEdge: .trailing) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(paragraphs, id: \.self) { Text(verbatim: $0).fixedSize(horizontal: false, vertical: true) }
-                    }
-                    .padding(16)
-                    .frame(width: 340, alignment: .leading)
+                    InfoText(paragraphs: paragraphs)
                 }
         }
+    }
+}
+
+/// What an `InfoButton` opens.
+struct InfoText: View {
+    let paragraphs: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(paragraphs, id: \.self) { Text(verbatim: $0).fixedSize(horizontal: false, vertical: true) }
+        }
+        .padding(16)
+        .frame(width: 340, alignment: .leading)
     }
 }
 
