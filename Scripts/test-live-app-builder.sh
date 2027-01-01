@@ -32,7 +32,7 @@ cat >"$fixture/Scripts/verify-signed-artifacts.sh" <<'STUB'
 #!/bin/bash
 set -euo pipefail
 [[ "$1" == --live && -d "$2" && -f "$3" && "$#" -eq 6 ]]
-[[ "$6" == normal || "$6" == openvpn || "$6" == openvpn-proof ]]
+[[ "$6" == normal || "$6" == openvpn ]]
 printf '%s\n' "$6" >"$ZEO_TEST_VERIFIER_MODE"
 [[ "$(cat "$(dirname "$0")/../snapshot-control")" == reviewed ]]
 printf '%s\n' "$(cd "$(dirname "$0")" && pwd -P)" >"$ZEO_TEST_VERIFIER_PATH"
@@ -43,9 +43,7 @@ set -euo pipefail
 # The defines, and the setting that puts the OpenVPN runner in, are passed
 # exactly when the run asks for them.
 flags='OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
-if [[ "${ZEOVPN_OPENVPN:-0}" == proof ]]; then
-    [[ " $* " == *" $flags -DZEOVPN_OPENVPN -DZEOVPN_OPENVPN_PROOF ZEO_OPENVPN_ENGINE=YES "* ]]
-elif [[ "${ZEOVPN_OPENVPN:-0}" == 1 ]]; then
+if [[ "${ZEOVPN_OPENVPN:-0}" == 1 ]]; then
     [[ " $* " == *" $flags -DZEOVPN_OPENVPN ZEO_OPENVPN_ENGINE=YES "* ]]
 else
     [[ " $* " == *" $flags "* && " $* " != *OPENVPN* ]]
@@ -160,7 +158,10 @@ expect_failure() {
 }
 # The build mode: recorded, sealed with the compiler log, and never taken from
 # the environment on reverification.
-expect_failure 'ZEOVPN_OPENVPN must be 0, 1 or proof' env ZEOVPN_LIVE_RUN=bad-mode ZEOVPN_OPENVPN=yes "$builder"
+for value in yes proof; do
+    expect_failure 'ZEOVPN_OPENVPN must be 0 or 1' env ZEOVPN_LIVE_RUN=bad-mode ZEOVPN_OPENVPN="$value" "$builder"
+done
+[[ ! -e "$fixture/.build/live-app/$ZEOVPN_LIVE_SHA/bad-mode" ]]
 expect_failure 'requested openvpn mode, but this run was built in normal mode' env ZEOVPN_OPENVPN=1 "$builder" --verify
 env ZEOVPN_OPENVPN=0 "$builder" --verify >>"$temp_dir/output.log" 2>&1
 printf 'openvpn\n' >"$output/build-mode"
@@ -180,10 +181,10 @@ expect_failure 'differs from its receipt' "$builder" --verify
 cp "$temp_dir/build-log.original" "$output/build.log"
 "$builder" --verify >>"$temp_dir/output.log" 2>&1
 
-# No run so far has built the OpenVPN runner; these two do, and seal it.
+# No run so far has built the OpenVPN runner; this one does, and seals it.
 [[ ! -e "$ZEO_TEST_OPENVPN_RUNNER" && ! -e "$ZEO_TEST_RUNNER_CHECK" ]]
 [[ "$(grep -c openvpn "$output/artifact-seal.txt" || true)" == 0 ]]
-for request in 1:openvpn proof:openvpn-proof; do
+for request in 1:openvpn; do
     value="${request%%:*}"; name="${request#*:}"
     env ZEOVPN_LIVE_RUN="$name" ZEOVPN_OPENVPN="$value" "$builder" >"$temp_dir/$name.log" 2>&1
     [[ "$(cat "$ZEO_TEST_OPENVPN_RUNNER")" == built ]]
