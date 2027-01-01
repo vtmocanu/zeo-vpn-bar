@@ -11,7 +11,13 @@ import VPNRuntime
 actor OpenVPNSession: EngineSession {
     /// The helper ends a start that is not connected after this time.
     private static let startLimit = Duration.seconds(60)
-    private static let lookupLimit = Duration.seconds(10)
+
+    /// How long one name may take. With several servers the others may still
+    /// have time.
+    struct LookupLimits {
+        var oneServer = Duration.seconds(30)
+        var severalServers = Duration.seconds(10)
+    }
 
     /// How many questions of the server one attempt shows.
     private static let maximumQuestions: UInt32 = 8
@@ -52,14 +58,18 @@ actor OpenVPNSession: EngineSession {
     private var lease: EngineLeaseHandle
     private let profiles: ProfileStore
     private let credentials: CredentialStore
-    private let lookUp: @Sendable (String) async -> [IPAddressLiteral]
+    /// Nil when it was cancelled before there was an answer.
+    private let lookUp: @Sendable (String) async -> [IPAddressLiteral]?
+    private let lookupLimits: LookupLimits
     private let shuffle: @Sendable ([OpenVPNSettings.Server]) -> [OpenVPNSettings.Server]
 
     private var isStopping = false
     private var hasStarted = false
     private var startEnded = false
     private var startWaiters: [CheckedContinuation<Void, Never>] = []
-    private var lookup: Task<[IPAddressLiteral], Never>?
+    private var lookup: Task<[IPAddressLiteral]?, Never>?
+    /// The lookup of some name took too long.
+    private var hadSilentLookup = false
     private var channel: RunnerChannel?
     /// With the keys, until a runner has been started for it. A stop drops it,
     /// however long the helper takes to answer.
@@ -93,7 +103,8 @@ actor OpenVPNSession: EngineSession {
 
     init(
         profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle, profiles: ProfileStore, credentials: CredentialStore,
-        lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral] = NameLookup.addresses(of:),
+        lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral]?,
+        lookupLimits: LookupLimits = LookupLimits(),
         shuffle: @escaping @Sendable ([OpenVPNSettings.Server]) -> [OpenVPNSettings.Server] = { $0.shuffled() }
     ) {
         self.profile = profile
@@ -102,6 +113,7 @@ actor OpenVPNSession: EngineSession {
         self.profiles = profiles
         self.credentials = credentials
         self.lookUp = lookUp
+        self.lookupLimits = lookupLimits
         self.shuffle = shuffle
         (events, output) = AsyncStream.makeStream(of: EngineEvent.self)
     }
@@ -130,7 +142,7 @@ actor OpenVPNSession: EngineSession {
         turns = ServerTurns(record.settings.shufflesServers ? shuffle(servers) : servers)
         guard let (server, address) = await nextServer() else {
             guard !isStopping else { return }
-            throw Failure(reason: .gatewayUnreachable)
+            throw Failure(reason: hadSilentLookup ? .nameNotAnswered : .gatewayUnreachable)
         }
         let target = Target(server: server, address: address, trust: trust, binding: credentials.binding, importID: record.importID,
             hasPassword: record.settings.asksForPassword)
@@ -149,17 +161,16 @@ actor OpenVPNSession: EngineSession {
             switch step {
             case .connect(let server, let address): return (server, address)
             case .lookUp(let host):
-                let lookup = Task { [lookUp] in await lookUp(host).filter { $0.family == .ipv4 } }
+                let lookup = Task { [lookUp] in await lookUp(host)?.filter { $0.family == .ipv4 } }
                 self.lookup = lookup
-                // The other servers may still have time.
-                let limit = Task { [isLimited = turns.hasSeveralServers] in
-                    guard isLimited else { return }
-                    try await Task.sleep(for: Self.lookupLimit)
+                let limit = Task { [time = turns.hasSeveralServers ? lookupLimits.severalServers : lookupLimits.oneServer] in
+                    try await Task.sleep(for: time)
                     lookup.cancel()
                 }
                 let addresses = await lookup.value
                 limit.cancel()
-                turns.found(addresses, for: host)
+                if addresses == nil { hadSilentLookup = true }
+                turns.found(addresses ?? [], for: host)
             }
         }
         return nil
@@ -272,7 +283,9 @@ actor OpenVPNSession: EngineSession {
             let message = try OpenVPNStartMessage(
                 record, server: server, clientKey: clientKey, controlKey: controlKey,
                 password: Self.copy(ofEntry: signIn.password), code: Self.copy(ofEntry: signIn.code),
-                keyPassphrase: Self.copy(ofEntry: signIn.keyPassphrase), question: Self.copy(ofEntry: signIn.question))
+                keyPassphrase: Self.copy(ofEntry: signIn.keyPassphrase), question: Self.copy(ofEntry: signIn.question),
+                // The helper gets the same policy in `launch`.
+                usesServerRoutes: profile.networkPolicyExtension?.usesGatewayRoutes ?? true)
             // Nothing is sent a second time unless there is another server that
             // may need it. A question still needs the passphrase.
             if questions > 0 || !turns.mayHaveMore {

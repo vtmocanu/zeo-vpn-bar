@@ -18,7 +18,7 @@ struct RuntimeTextCoverageTests {
             .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed,
             .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .ipChangedOnReconnect,
             .sessionRejected, .invalidAuthResult, .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld,
-            .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .serverNotAnswering, .serverLost,
+            .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .nameNotAnswered, .serverNotAnswering, .serverLost,
             .handshakeFailed, .serverEnded, .networkSettingsChanged, .exclusionUnreadable(range: nil)]
         let errors: [RuntimeError] = [.backendNotInstalled(.openConnect), .backendNotInstalled(.openVPN),
             .profileNotFound, .profileDeletionInProgress, .attemptInProgress, .helperRemovalInProgress, .appQuitting,
@@ -36,5 +36,7 @@ struct RuntimeTextCoverageTests {
         // OpenConnect ends this way only for another address, OpenVPN for any other setting too.
         #expect(!FailureCopy(.ipChangedOnReconnect).explanation.contains("settings"))
         #expect(FailureCopy(.networkSettingsChanged).explanation.contains("other network settings"))
+        // The way out names the switch as the editor does.
+        #expect(FailureCopy(.exclusionUnreadable(range: nil)).nextStep?.contains("“\(LeftOutRoutesDisplay.useGatewayRoutes)”") == true)
     }
 }

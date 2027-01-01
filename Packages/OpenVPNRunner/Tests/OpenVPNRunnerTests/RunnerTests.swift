@@ -150,9 +150,9 @@ private struct Attempt {
     }
 
     /// The app's part.
-    func send(to program: Program, key: [UInt8]?) throws {
+    func send(to program: Program, key: [UInt8]?, usesServerRoutes: Bool = true) throws {
         let message = try OpenVPNStartMessage(record, server: server, clientKey: key.map { SecretBytes(copying: $0) }, controlKey: nil,
-            password: password.map { SecretBytes(copying: Array($0.utf8)) })
+            password: password.map { SecretBytes(copying: Array($0.utf8)) }, usesServerRoutes: usesServerRoutes)
         try OpenVPNChannel.start(
             message, on: program.app, expecting: #require(OpenVPNGreeting(lease: lease, attempt: id, number: number)),
             until: .now + .seconds(20), isCurrent: { true })
@@ -475,6 +475,22 @@ final class RunnerConnectionTests {
         #expect(try program.event() == .exited(.invalidMetadata))
         #expect(program.exitCode() == 0)
         #expect(try OpenVPNChannel.receiveRange(from: program.app, until: .now + .seconds(20)) == "a.invalid")
+    }
+
+    /// The app says that the server's routes are not used: it stays connected.
+    @Test func withoutTheServersRoutesTheExclusionIsAWarning() throws {
+        let server = try TestServer(keys, options: [
+            "push \"route 203.0.113.0 255.255.255.0\"", "push \"route a.invalid 255.255.255.255 net_gateway\"",
+        ])
+        defer { server.stop() }
+        let program = try Program()
+        defer { program.finish() }
+        let attempt = try attempt(server)
+        try program.tell(.openVPNStart(attempt.start()))
+        try attempt.send(to: program, key: keys.bytes("client.key"), usesServerRoutes: false)
+        #expect(try program.event() == note(.unreadableRoute))
+        #expect(try program.event() == .tlsConnected)
+        guard case .up = try program.event() else { Issue.record("not up"); return }
     }
 
     /// The server itself, by its name in the settings or by its address with a

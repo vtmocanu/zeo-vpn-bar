@@ -3,7 +3,7 @@ import VPNCore
 import VPNRuntime
 
 private let eligible: [RuntimeFailureCause] = [
-    .gatewayUnreachable, .serverNotAnswering, .serverLost, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect,
+    .gatewayUnreachable, .nameNotAnswered, .serverNotAnswering, .serverLost, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect,
     .networkSettingsChanged,
 ]
 
@@ -151,7 +151,7 @@ func twoSignInAttemptsInARollingHourAreTheLimit() {
     #expect(ledger.limit(at: start) == .signInAttempts)
 }
 
-@Test(arguments: [RuntimeFailureCause.gatewayUnreachable, .serverNotAnswering, .gatewayRouteUnusable, .certificatePassphrase])
+@Test(arguments: [RuntimeFailureCause.gatewayUnreachable, .nameNotAnswered, .serverNotAnswering, .gatewayRouteUnusable, .certificatePassphrase])
 func anEndBeforeThePasswordIsRefundedOnlyBeforeAuthenticated(cause: RuntimeFailureCause) {
     func limitAfterTwo(_ end: (inout ReconnectTryLedger, AttemptID) -> Void) -> ReconnectPolicy.HourlyLimit? {
         var ledger = ReconnectTryLedger()

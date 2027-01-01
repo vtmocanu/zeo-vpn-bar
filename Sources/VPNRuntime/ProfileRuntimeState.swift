@@ -62,6 +62,7 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case helperTooOld
     case serverCertificate
     case clientCertificate
+    case nameNotAnswered
     case serverNotAnswering
     case serverLost
     case noCommonCipher
@@ -103,6 +104,7 @@ public enum RuntimeFailureCause: Equatable, Sendable {
         case .helperTooOld: self = .helperTooOld
         case .serverCertificate: self = .serverCertificate
         case .clientCertificate: self = .clientCertificate
+        case .nameNotAnswered: self = .nameNotAnswered
         case .serverNotAnswering: self = .serverNotAnswering
         case .serverLost: self = .serverLost
         case .noCommonCipher: self = .noCommonCipher

@@ -41,6 +41,8 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     /// The certificate or its name is not the one that the import asks for.
     case serverCertificate
     case clientCertificate
+    /// The lookup of a server's name got no answer, and no server was tried.
+    case nameNotAnswered
     /// Nothing came back. A wrong TLS key looks the same.
     case serverNotAnswering
     /// The server answered before, so it may have got the sign-in, or it is

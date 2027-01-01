@@ -44,6 +44,7 @@ enum LaneFailureCause {
         case .helperTooOld: "helperTooOld"
         case .serverCertificate: "serverCertificate"
         case .clientCertificate: "clientCertificate"
+        case .nameNotAnswered: "nameNotAnswered"
         case .serverNotAnswering: "serverNotAnswering"
         case .serverLost: "serverLost"
         case .noCommonCipher: "noCommonCipher"
@@ -69,7 +70,7 @@ enum LaneFailureCause {
         "stoppedPassingData", "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "certificatePassphrase", "launchFailed",
         "engineCrashed", "engineExited", "helperStopped", "invalidMetadata", "ipChangedOnReconnect",
         "sessionRejected", "invalidAuthResult", "importUnusable", "keychainLocked", "keyPassphrase", "helperTooOld",
-        "serverCertificate", "clientCertificate", "serverNotAnswering", "serverLost", "noCommonCipher", "serverTooOld", "serverCompression",
+        "serverCertificate", "clientCertificate", "nameNotAnswered", "serverNotAnswering", "serverLost", "noCommonCipher", "serverTooOld", "serverCompression",
         "handshakeFailed", "serverEnded", "networkSettingsChanged", "exclusionUnreadable",
     ]
 

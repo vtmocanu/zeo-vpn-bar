@@ -136,6 +136,7 @@ After Connect:
 | "The client certificate of this profile was not accepted." | Ask your administrator for a new file. The certificate may have expired |
 | "The server's certificate is not one that this profile accepts" | Do not work around it. Ask your administrator whether the server has changed, and for a new file |
 | "The server did not answer." | Check your network first. A wrong TLS key looks the same, so ask whether you have the newest file |
+| "The name of the server could not be looked up in time." | Check your network, then try again |
 | "The gateway could not be reached." | Check your network, and the servers on the VPN's page |
 | "Zeo could not use the imported settings or keys of this profile." | Try again. If it happens again, import the file again |
 | "The server answered, but no connection came about." | Try again, then ask your administrator |

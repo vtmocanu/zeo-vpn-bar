@@ -15,7 +15,7 @@ final class Client: @unchecked Sendable {
     private var events: [OpenVPNConnectionEvent] = []
     private var end: OpenVPNConnectionEnd?
 
-    init(_ keys: TestKeys, _ server: TestServer, tcp: Bool = false, host: String? = nil, stopFirst: Bool = false,
+    init(_ keys: TestKeys, _ server: TestServer, tcp: Bool = false, host: String? = nil, usesServerRoutes: Bool = true, stopFirst: Bool = false,
          change: (inout OpenVPNStart) throws -> Void = { _ in },
          during: @escaping @Sendable (OpenVPNConnectionEvent) -> Void = { _ in }) throws {
         var ends: [Int32] = [-1, -1]
@@ -27,8 +27,8 @@ final class Client: @unchecked Sendable {
         try change(&start)
         let box = Box()
         connection = try #require(OpenVPNConnection(
-            gateway: gateway, host: host, allowsCBC: start.allowsCBC, allowsCompression: start.compression?.needsConsent == true, tunnel: otherEnd,
-            onEvent: { event in
+            gateway: gateway, host: host, allowsCBC: start.allowsCBC, allowsCompression: start.compression?.needsConsent == true,
+            usesServerRoutes: usesServerRoutes, tunnel: otherEnd, onEvent: { event in
                 box.client?.add(event)
                 during(event)
             }))
@@ -705,6 +705,33 @@ final class ConnectionTests {
         try server.reload(adding: "push \"route 203.0.113.0 255.255.255.0\"")
         #expect(client.waitForEnd() == .settingsChanged)
         #expect(client.networkReports == 1)
+    }
+
+    /// The use of the server's routes is fixed for the whole connection. When
+    /// they are not used, a new exclusion is only another setting.
+    @Test(arguments: [true, false])
+    func anExclusionThatComesWithAReconnectEnds(usesServerRoutes: Bool) throws {
+        let server = try TestServer(keys, options: ["explicit-exit-notify 1", "push \"route 203.0.113.0 255.255.255.0\""])
+        defer { server.stop() }
+        let client = try Client(keys, server, usesServerRoutes: usesServerRoutes)
+        defer { client.finish() }
+        #expect(client.waitForConnection() != nil)
+        try server.reload(adding: "push \"route a.invalid 255.255.255.255 net_gateway\"")
+        #expect(client.waitForEnd() == (usesServerRoutes ? .unreadableExclusion : .settingsChanged))
+        #expect(client.networkReports == 1)
+    }
+
+    /// The routes are reported as they came, whoever applies them.
+    @Test func withoutTheServersRoutesAnUnreadableExclusionIsCounted() throws {
+        let server = try TestServer(keys, options: [
+            "push \"route 203.0.113.0 255.255.255.0\"", "push \"route a.invalid 255.255.255.255 net_gateway\"",
+        ])
+        defer { server.stop() }
+        let client = try Client(keys, server, usesServerRoutes: false)
+        defer { client.finish() }
+        let report = try #require(client.waitForConnection()?.0)
+        #expect(report.unreadableRoutes == 1)
+        #expect(report.metadata.ipv4SplitInclude.contains { $0.rawValue == "203.0.113.0/24" })
     }
 
     @Test func aServerThatNeedsDNSSECIsLeftOut() throws {
