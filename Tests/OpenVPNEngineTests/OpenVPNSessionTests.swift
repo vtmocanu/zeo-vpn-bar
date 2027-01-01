@@ -1024,13 +1024,14 @@ struct OpenVPNSessionTests {
         return nil
     }
 
+    /// The lookup's own limit is far away, so only the stop can end it.
     @Test func aStopEndsTheNameLookupAtOnce() async throws {
         let state = OSAllocatedUnfairLock(initialState: (begun: 0, ended: 0))
         let world = try await World(lookUp: { _ in
             state.withLock { $0.begun += 1 }
             defer { state.withLock { $0.ended += 1 } }
             return await Self.silence()
-        })
+        }, lookupLimits: .init(oneServer: .seconds(600), severalServers: .seconds(600)))
         async let started: Void = world.start()
         #expect(await eventually { state.withLock { $0.begun } == 1 })
         let clock = ContinuousClock.now
