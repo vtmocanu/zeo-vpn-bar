@@ -123,7 +123,7 @@ extension CredentialBinding {
             settings.servers.map { "\($0.endpoint.port) \($0.transport.rawValue) \($0.endpoint.host)" }.sorted(),
             trust,
             [
-                settings.cipher.rawValue, settings.cbc.rawValue, settings.digest.rawValue,
+                settings.cipher?.rawValue ?? "", settings.cbc.rawValue, settings.digest.rawValue,
                 settings.requiresTLS13 ? "tls-1.3" : "", settings.compression?.rawValue ?? "",
             ],
             control,

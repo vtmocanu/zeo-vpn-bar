@@ -89,7 +89,8 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
         switch settings.cbc {
         case .never: break
         case .fallback: old.append("AES-CBC if the server cannot negotiate")
-        case .required: old.append("AES-CBC without negotiation")
+        // Otherwise it is used only when the server chooses it.
+        case .required: old.append(settings.cipher?.isCBC == true ? "AES-CBC without negotiation" : "AES-CBC")
         }
         if settings.compression?.needsConsent == true { old.append("compression") }
         guard !old.isEmpty else { return nil }

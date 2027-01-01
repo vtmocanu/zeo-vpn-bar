@@ -19,6 +19,8 @@ private final class Program: @unchecked Sendable {
     private let done = DispatchSemaphore(value: 0)
     private let watchers = DispatchGroup()
     private var code: Int32?
+    /// When it ended. To be read only after `exitCode()`.
+    private(set) var ended: ContinuousClock.Instant?
 
     init(patience: Duration = .seconds(20)) throws {
         func pair(_ type: Int32) throws -> [Int32] {
@@ -37,10 +39,17 @@ private final class Program: @unchecked Sendable {
             code = OpenVPNRunnerMain.run(
                 arguments: ["runner", EngineRunnerProtocolContract.tunnelModeArgument], socket: control[1], tunnel: tunnel[1],
                 channel: channel[1], patience: patience, watchers: watchers)
+            ended = .now
             done.signal()
         }
         thread.stackSize = 8 << 20
         thread.start()
+    }
+
+    var isRunning: Bool {
+        guard done.wait(timeout: .now()) == .success else { return true }
+        done.signal()
+        return false
     }
 
     /// The exit code. Nil when it still runs after the time.
@@ -86,6 +95,12 @@ private final class Program: @unchecked Sendable {
         while send(runnerEnd, bytes, 1, 0) > 0 {}
         try #require(errno == EAGAIN || errno == ENOBUFS)
         try #require(fcntl(runnerEnd, F_SETFL, flags) == 0)
+    }
+
+    /// The runner's greeting is there, so it waits for the app's start now.
+    var hasGreeted: Bool {
+        var entry = pollfd(fd: app, events: Int16(POLLIN), revents: 0)
+        return poll(&entry, 1, 20_000) == 1 && entry.revents & Int16(POLLIN) != 0
     }
 
     /// The app sees the end of the channel.
@@ -195,7 +210,7 @@ struct RunnerStartTests {
         defer { program.finish() }
         try program.tell(.openVPNStart(attempt.start()))
         #expect(write(program.app, [0, 0, 0, 1], 4) == 4)
-        usleep(100_000)
+        try #require(program.hasGreeted)
         try program.tell(.stop)
         #expect(try program.event() == .exited(.engineExited))
         #expect(program.exitCode() == 0)
@@ -208,12 +223,14 @@ struct RunnerStartTests {
         #expect(program.exitCode() == OpenVPNRunnerMain.fault)
     }
 
+    /// Long before the start's own time limit, which has the same exit code.
     @Test func aHelperThatIsGoneEndsIt() throws {
-        let program = try Program(), attempt = try attempt()
+        let program = try Program(patience: .seconds(120)), attempt = try attempt()
         defer { program.finish() }
         try program.tell(.openVPNStart(attempt.start()))
+        try #require(program.hasGreeted)
         shutdown(program.helper, SHUT_RDWR)
-        #expect(program.exitCode() != nil)
+        #expect(program.exitCode() == OpenVPNRunnerMain.fault)
     }
 
     @Test func aSecondCommandOrOneOfTheOtherRunnerIsAFault() throws {
@@ -419,13 +436,20 @@ final class RunnerConnectionTests {
         try program.fillTheHelper()
         try connect(program, attempt(server))
         // The server has sent its settings, so the runner has something to say.
+        // The time is from before the look that finds them, so a pause of this
+        // test cannot make the wait look shorter.
         let deadline = ContinuousClock.now + .seconds(20)
-        while !server.logText.contains("PUSH_REPLY"), ContinuousClock.now < deadline { usleep(20_000) }
+        var clock = ContinuousClock.now
+        while !server.logText.contains("PUSH_REPLY"), clock < deadline {
+            usleep(20_000)
+            clock = .now
+        }
         try #require(server.logText.contains("PUSH_REPLY"))
-        let clock = ContinuousClock.now
-        #expect(program.exitCode() == OpenVPNRunnerMain.fault)
+        #expect(program.isRunning)
+        try #require(program.exitCode() == OpenVPNRunnerMain.fault)
         // It waited in the write for its 5 seconds. A fault would end it at once.
-        #expect(ContinuousClock.now - clock > .seconds(4))
+        let ended = try #require(program.ended)
+        #expect(ended - clock > .seconds(4))
     }
 
     /// The range goes to the app alone: the helper hears a fixed line.
@@ -472,6 +496,9 @@ final class RunnerConnectionTests {
         server.restart()
         #expect(try program.event() == .reconnecting)
         #expect(try program.event() == .metadata(metadata))
+        // Nothing else was said about it.
+        try program.tell(.stop)
+        #expect(try program.event() == .exited(.engineExited))
     }
 
     @Test func aServerWithAnotherAuthorityIsNotAccepted() throws {

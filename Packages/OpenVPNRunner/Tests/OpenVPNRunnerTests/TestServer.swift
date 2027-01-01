@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 import Testing
 
 /// Certificates and keys made for one test run by the Mac's own openssl.
@@ -15,6 +16,8 @@ struct TestKeys {
     init() throws {
         folder = FileManager.default.temporaryDirectory.appending(path: "zeo-openvpn-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = Self.removal
+        Self.folders.withLock { [folder] in $0.append(folder) }
         try Data("""
         [server]
         keyUsage = digitalSignature, keyEncipherment
@@ -86,6 +89,12 @@ struct TestKeys {
     }
 
     func remove() { try? FileManager.default.removeItem(at: folder) }
+
+    /// The keys that a whole suite shares go with the process.
+    private static let folders = OSAllocatedUnfairLock<[URL]>(initialState: [])
+    private static let removal: Void = {
+        atexit { for folder in TestKeys.folders.withLock({ $0 }) { try? FileManager.default.removeItem(at: folder) } }
+    }()
 
     private func openssl(_ arguments: String...) throws {
         let process = Process()
@@ -209,11 +218,21 @@ final class SignInDesk: @unchecked Sendable {
     private let lock = NSLock()
     private var received: [Request] = []
     private var last = ""
+    private var hasEnded = false
+    private let endAnswer = DispatchSemaphore(value: 0)
 
     var requests: [Request] { lock.withLock { received } }
 
-    /// Ends the last client's connection for good.
-    func endTheClient() { say("client-kill \(lock.withLock { last }) HALT") }
+    /// Ends the last client's connection for good. True when the server says
+    /// that it did.
+    func endTheClient() -> Bool {
+        let client = lock.withLock {
+            hasEnded = false
+            return last
+        }
+        say("client-kill \(client) HALT")
+        return endAnswer.wait(timeout: .now() + 10) == .success && lock.withLock { hasEnded }
+    }
 
     init(in folder: URL, answer: @escaping (Request) -> Answer) throws {
         let path = Array(folder.appending(path: Self.name).path.utf8)
@@ -250,6 +269,10 @@ final class SignInDesk: @unchecked Sendable {
             while let end = text.firstIndex(of: "\n") {
                 let line = String(text[..<end])
                 text = String(text[text.index(after: end)...])
+                if line.hasPrefix("SUCCESS: client-kill") || line.hasPrefix("ERROR: client-kill") {
+                    lock.withLock { hasEnded = line.hasPrefix("SUCCESS") }
+                    endAnswer.signal()
+                }
                 for start in [">CLIENT:CONNECT,", ">CLIENT:REAUTH,"] where line.hasPrefix(start) {
                     client = line.dropFirst(start.count).replacingOccurrences(of: ",", with: " ")
                     (username, password) = ("", "")

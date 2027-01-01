@@ -103,7 +103,7 @@ an unsigned app does not provide the helper needed to reach them.
 
 For a guide from the file to the connection, see [OpenVPN: import a file and connect](openvpn.md). This part has the details.
 
-Only a build that defines `ZEOVPN_OPENVPN` has this import, and no normal build does yet. It saves an OpenVPN file as a profile. **In a build that has only the import, such a profile cannot connect**: the engine is not part of the app, and the profile says "OpenVPN engine not installed". For a build with the engine, see [Connecting with OpenVPN](#connecting-with-openvpn).
+Only a build that defines `ZEOVPN_OPENVPN` has this import, and no normal build does yet. It saves an OpenVPN file as a profile. **Such a profile connects only if the app also contains the OpenVPN program.** Without it the build still offers Connect, but the attempt fails. For a build with the program, see [Connecting with OpenVPN](#connecting-with-openvpn).
 
 Choose "Import OpenVPN File…" below the profile list, or "OpenVPN file" on the setup page. In such a build the editor of a new profile no longer offers OpenVPN, because an OpenVPN profile comes only from a file. If the file names other files, such as a certificate or a key, the window asks for each of them; the app opens none by itself. A PKCS#12 file (`pkcs12`) also needs its passphrase. If the OpenVPN file has no `ca`, the other certificates in the PKCS#12 file decide which server is accepted, and the window names them.
 
@@ -113,7 +113,7 @@ Before anything is saved, the window shows:
 - your certificate and when it expires;
 - the networks and names that the file sends through the VPN, and its DNS servers;
 - what is not applied, for example sending all traffic through the VPN, and what is not needed;
-- a warning if the server uses old settings, such as compression or AES-CBC without negotiation.
+- a warning if the server uses old settings, such as compression or AES-CBC.
 
 A file is refused as a whole, and nothing is saved, if it has something the app does not allow, does not know or cannot check. Each reason names the line or the option. Examples are options that start a program, broken encryption, a server with an IPv6 address, and a PKCS#12 file inside the OpenVPN file. The limits are 64 KB, 2,000 lines and 16 servers.
 

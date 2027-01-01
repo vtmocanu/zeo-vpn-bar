@@ -1,6 +1,7 @@
 import COpenVPN
 import Darwin
 import Foundation
+import os
 import Testing
 import VPNCore
 @testable import OpenVPNRunnerCore
@@ -129,13 +130,15 @@ final class SignInTests {
         let client = try client(server, code: "123456")
         defer { client.finish() }
         try #require(client.waitForConnection() != nil)
+        // Whatever comes from here on belongs to the network that is gone.
+        try #require(client.isStillInItsFirstConnection)
+        try #require(server.desk?.requests == [Self.withCode])
         server.freeze()
         #expect(client.waitForReconnecting())
         server.thaw()
         #expect(client.waitForSecondConnection())
-        let requests = try #require(server.desk?.requests)
-        #expect(requests.first == Self.withCode)
-        #expect(requests.count >= 2 && requests.dropFirst().allSatisfy { $0.password.hasPrefix("SESS_ID") })
+        let later = try #require(server.desk?.requests.dropFirst())
+        #expect(!later.isEmpty && later.allSatisfy { $0.password.hasPrefix("SESS_ID") })
     }
 
     /// A server that says that it starts over takes its token back with that.
@@ -158,16 +161,19 @@ final class SignInTests {
         defer { server.stop() }
         let desk = try #require(server.desk)
         for _ in 0..<5 {
+            let isEnded = OSAllocatedUnfairLock(initialState: false)
             let client = try Client(keys, server) {
                 $0.username = "user.a"
                 $0.password = SecretBytes(copying: Array("first password".utf8))
             } during: { event in
                 guard event == .connected else { return }
-                desk.endTheClient()
+                let done = desk.endTheClient()
+                isEnded.withLock { $0 = done }
                 usleep(500_000)
             }
             defer { client.finish() }
             #expect(client.waitForEnd() == .endedByServer)
+            #expect(isEnded.withLock { $0 }, "the server did not say that it ended the connection")
         }
     }
 

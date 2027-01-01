@@ -23,10 +23,20 @@ public struct OpenVPNAdapter: EngineAdapter {
     }
 
     /// Whether the settings of the import are there and belong to the profile,
-    /// with a user name if the server asks for one. The session reads the keys,
-    /// before anything is started.
+    /// with a user name if the server asks for one, and whether its keys are in
+    /// the Keychain. Nobody is asked for a sign-in that cannot be used. The
+    /// session reads the keys, before anything is started.
     public func readiness(for profile: VPNProfile) async -> EngineProfileReadiness {
-        await record(for: profile) == nil ? .incomplete : .ready
+        guard let record = await record(for: profile) else { return .incomplete }
+        let binding = CredentialBinding(openVPN: record)
+        for key in record.keys {
+            // A Keychain that cannot tell is not a missing key: the session
+            // then says what is wrong.
+            guard let state = try? await credentials.currentState(
+                profileID: profile.id, slotID: key.slot(record.importID), binding: binding) else { continue }
+            guard state == .saved else { return .incomplete }
+        }
+        return .ready
     }
 
     private func record(for profile: VPNProfile) async -> OpenVPNRecord? {

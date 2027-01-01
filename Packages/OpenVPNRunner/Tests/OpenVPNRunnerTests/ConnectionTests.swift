@@ -55,6 +55,7 @@ final class Client: @unchecked Sendable {
         start.clientCertificate = try keys.text("client.crt")
         start.clientKey = SecretBytes(copying: try keys.bytes("client.key"))
         start.connectTimeoutSeconds = 6
+        start.cipher = .aes256GCM
         return start
     }
 
@@ -263,6 +264,26 @@ final class ConnectionTests {
         try exchange(first, second, size: 1_200)
     }
 
+    /// The server negotiates nothing and names no cipher, and neither does the
+    /// file. It must not look connected.
+    @Test func aServerThatNamesNoCipherIsNotConnectedWithAGuess() throws {
+        let old = try TestServer(keys, options: Self.oldServer)
+        defer { old.stop() }
+        let refused = try Client(keys, old) { $0.cipher = nil }
+        defer { refused.finish() }
+        #expect(refused.waitForEnd() == .noCommonCipher)
+        #expect(refused.networkReports == 0)
+
+        // One that negotiates names its cipher, and the file need not.
+        let current = try TestServer(keys)
+        defer { current.stop() }
+        let client = try Client(keys, current) { $0.cipher = nil }
+        defer { client.finish() }
+        let (_, protection) = try #require(client.waitForConnection())
+        #expect(!protection.cipher.isCBC)
+    }
+
+    /// Here the file names a cipher, and it is the wrong one.
     @Test func theOldServerIsRefusedWithoutTheUsersYes() throws {
         let server = try TestServer(keys, options: Self.oldServer)
         defer { server.stop() }
@@ -348,7 +369,7 @@ final class ConnectionTests {
         let fingerprint = try keys.fingerprint("\(certificate).crt")
         let marked = try Client(keys, server) { $0.trust = .fingerprints([fingerprint], mark: .extendedKeyUsage) }
         defer { marked.finish() }
-        #expect((marked.waitForConnection() != nil) == connects)
+        if connects { #expect(marked.waitForConnection() != nil) } else { #expect(marked.waitForEnd() == .serverCertificate) }
         // The fingerprint itself is right: without the mark both connect.
         let plain = try Client(keys, server) { $0.trust = .fingerprints([fingerprint], mark: nil) }
         defer { plain.finish() }
