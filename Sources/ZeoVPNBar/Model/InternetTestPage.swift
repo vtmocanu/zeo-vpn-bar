@@ -16,6 +16,18 @@ enum InternetTestPage: Equatable, Sendable {
     static let appleText = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>"
     static let bodyLimit = 4 * 1024
 
+    /// Whether an address of the page's name can show anything: IPv4, and not
+    /// one that stays out of the VPN whatever it does. Loopback, link-local,
+    /// multicast and reserved addresses, the networks this Mac is on, and the
+    /// VPN's own server do.
+    static func canTest(_ address: IPAddressLiteral, attached: [IPPrefix], servers: Set<IPAddressLiteral>) -> Bool {
+        guard address.family == .ipv4, !servers.contains(address),
+              let host = IPPrefix(rawValue: "\(address.rawValue)/32") else { return false }
+        let bytes = Array(address.bytes)
+        guard bytes[0] != 0, bytes[0] != 127, !(bytes[0] == 169 && bytes[1] == 254), bytes[0] < 224 else { return false }
+        return !attached.contains { $0.contains(host) }
+    }
+
     var address: WebsiteAddress? {
         switch self {
         case .apple: try? WebsiteAddress(Self.appleAddress)

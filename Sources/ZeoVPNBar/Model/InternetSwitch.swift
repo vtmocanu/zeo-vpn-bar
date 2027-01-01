@@ -34,6 +34,8 @@ struct InternetSwitch: Equatable, Sendable {
         case normal
         /// A VPN is chosen and not connected.
         case waiting
+        /// The page's name is looked up; nothing is asked of the helper yet.
+        case lookingUp
         case preparing
         case testingFirst
         case taking
@@ -49,11 +51,13 @@ struct InternetSwitch: Equatable, Sendable {
     }
 
     enum Effect: Equatable, Sendable {
+        /// One lookup of the page's name by the Mac's own DNS, before anything
+        /// is asked of the helper. The caller reports only an address that
+        /// ``InternetTestPage/canTest(_:attached:servers:)`` accepts.
+        case lookUp(Connection, InternetTestPage, step: Int)
         /// The route that lets the test use the tunnel before anything moves.
         case prepare(Connection, step: Int)
-        /// The caller looks the page's name up once and reports the address
-        /// that answered rightly.
-        case testThroughTunnel(Connection, InternetTestPage, step: Int)
+        case testThroughTunnel(Connection, InternetTestPage, IPAddressLiteral, step: Int)
         /// `preparation` is the step of the ``prepare`` that the tested move
         /// uses up: the caller names the helper's request of that step, and the
         /// helper refuses if it is gone. Nil without a test.
@@ -94,7 +98,7 @@ struct InternetSwitch: Equatable, Sendable {
 
     private var isAsking: Bool {
         switch phase {
-        case .preparing, .testingFirst, .taking, .testingSecond, .through: true
+        case .lookingUp, .preparing, .testingFirst, .taking, .testingSecond, .through: true
         case .normal, .waiting, .givingBack, .cleanupPending, .stopped: false
         }
     }
@@ -108,8 +112,11 @@ struct InternetSwitch: Equatable, Sendable {
         (chosen, why, dropped) = (profileID, nil, false)
         guard let profileID else {
             connection = nil
-            if isAsking { return takeBack() }
-            if !isTakingBack { phase = .normal }
+            if isAsking, held != nil { return takeBack() }
+            if !isTakingBack {
+                step += 1
+                phase = .normal
+            }
             return []
         }
         connection = attemptID.flatMap { gone.contains($0) ? nil : Connection(profileID: profileID, attemptID: $0) }
@@ -123,7 +130,7 @@ struct InternetSwitch: Equatable, Sendable {
         connection = Connection(profileID: profileID, attemptID: attemptID)
         switch phase {
         case .waiting, .stopped: return old + beginIfConnected()
-        case .normal, .preparing, .testingFirst, .taking, .testingSecond, .through, .givingBack, .cleanupPending: return old
+        case .normal, .lookingUp, .preparing, .testingFirst, .taking, .testingSecond, .through, .givingBack, .cleanupPending: return old
         }
     }
 
@@ -157,7 +164,7 @@ struct InternetSwitch: Equatable, Sendable {
             step += 1
             (self.held, moved) = (nil, false)
             phase = .stopped(.givenBack(reason))
-        case .normal, .waiting, .preparing, .testingFirst, .givingBack, .cleanupPending, .stopped: break
+        case .normal, .waiting, .lookingUp, .preparing, .testingFirst, .givingBack, .cleanupPending, .stopped: break
         }
         return []
     }
@@ -169,7 +176,11 @@ struct InternetSwitch: Equatable, Sendable {
         case .preparing:
             guard worked else { return takeBack(because: .refused) }
             let page = switchPage
-            return next(.testingFirst) { .testThroughTunnel(connection, page, step: $0) }
+            guard let address else { return [] }
+            return next(.testingFirst) { .testThroughTunnel(connection, page, address, step: $0) }
+        case .testingFirst:
+            guard worked else { return takeBack(because: .firstTestFailed) }
+            return move(connection, preparation: preparation)
         case .taking:
             guard worked else { return takeBack(because: .refused) }
             moved = true
@@ -179,17 +190,22 @@ struct InternetSwitch: Equatable, Sendable {
         case .testingSecond:
             guard worked else { return takeBack(because: .secondTestFailed) }
             return arrived(connection)
-        case .normal, .waiting, .testingFirst, .through, .givingBack, .cleanupPending, .stopped:
+        case .normal, .waiting, .lookingUp, .through, .givingBack, .cleanupPending, .stopped:
             return []
         }
     }
 
-    /// The first test's answer: the address that answered rightly, or none.
-    mutating func testedThroughTunnel(step answeredStep: Int, answeredFrom found: IPAddressLiteral?) -> [Effect] {
-        guard answeredStep == step, phase == .testingFirst, let connection else { return [] }
-        guard let found else { return takeBack(because: .firstTestFailed) }
-        address = found
-        return move(connection, preparation: preparation)
+    /// The lookup's answer: an address to test with, or none.
+    mutating func lookedUp(step answeredStep: Int, address found: IPAddressLiteral?) -> [Effect] {
+        guard answeredStep == step, phase == .lookingUp, let connection else { return [] }
+        guard let found else {
+            // Nothing was asked of the helper, so nothing is taken back.
+            step += 1
+            phase = .stopped(.firstTestFailed)
+            return []
+        }
+        (address, held, preparation) = (found, connection, step + 1)
+        return next(.preparing) { .prepare(connection, step: $0) }
     }
 
     /// Whether the helper has proven that nothing of what was asked is left. A
@@ -238,11 +254,14 @@ struct InternetSwitch: Equatable, Sendable {
             phase = .waiting
             return []
         }
-        (switchPage, address, preparation, held) = (page, nil, nil, connection)
-        // Without a test there is nothing to prepare for.
-        guard switchPage != .off else { return move(connection, preparation: nil) }
-        preparation = step + 1
-        return next(.preparing) { .prepare(connection, step: $0) }
+        (switchPage, address, preparation, held) = (page, nil, nil, nil)
+        let page = switchPage
+        // Without a test there is nothing to look up or to prepare.
+        guard page != .off else {
+            held = connection
+            return move(connection, preparation: nil)
+        }
+        return next(.lookingUp) { .lookUp(connection, page, step: $0) }
     }
 
     private mutating func move(_ connection: Connection, preparation: Int?) -> [Effect] {
