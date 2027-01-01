@@ -523,6 +523,7 @@ struct HelperUpdateWatchTests {
     @Test("a new app in place of the old one ends it, but only once its app is gone and the new one is complete", .timeLimit(.minutes(1)))
     func endToEnd() async throws {
         let app = try ReplacementBundleCheckTests.App()
+        defer { withExtendedLifetime(app) {} }
         // Keeps the old file's inode in use, as the running program does.
         let running = try FileHandle(forReadingFrom: app.helper)
         defer { try? running.close() }
@@ -540,25 +541,33 @@ struct HelperUpdateWatchTests {
             requestID: engineRequestID, protocolVersion: 2, operation: .leaseCreate, payload: createPayload(profileA, operationID(1)))
         _ = try successResult(await perform(client, create), .leaseCreate)
         clock.update { $0 = $0.advanced(by: .seconds(60)) }
-        #expect(exit.step() == .original)
+        #expect(await onOwnThread { exit.step() } == .original)
 
         // The new helper's file comes first, the rest of the app later.
         let next = app.folder.appendingPathComponent("next")
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/false"), to: next)
         try app.sign(next, PeerCodeSigningRequirements.helperIdentifier)
         try #require(rename(next.path, app.helper.path) == 0)
-        #expect(exit.step() == .waitingForApp)
+        #expect(await onOwnThread { exit.step() } == .waitingForApp)
         clock.update { $0 = $0.advanced(by: HelperUpdateWatch.settleTime) }
-        #expect(exit.step() == .waitingForWork, "its app still has a lease")
+        #expect(await onOwnThread { exit.step() } == .waitingForWork, "its app still has a lease")
         _ = try successResult(await perform(client, negotiateFrame()), .negotiate)
 
         client.invalidate()
         #expect(await eventually(timeout: .seconds(50)) { coordinator.hasNothingToLose() })
-        #expect(exit.step() == .waitingForApp, "the app is not complete")
+        #expect(await onOwnThread { exit.step() } == .waitingForApp, "the app is not complete")
         #expect(ends.value == 0)
         try app.sign(app.bundle, "com.example.zeo-test")
         clock.update { $0 = $0.advanced(by: ReplacedHelperExit.firstRecheck) }
-        #expect(await eventually(timeout: .seconds(50)) { exit.step() == .ended })
+        let hasEnded = await onOwnThread {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(50))
+            while exit.step() != .ended {
+                guard ContinuousClock.now < deadline else { return false }
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            return true
+        }
+        #expect(hasEnded)
         #expect(ends.value == 1)
         #expect(watch.gate.enter() == nil)
     }

@@ -4,6 +4,15 @@ import TestFolders
 import Testing
 @testable import ZeoVPNHelperCore
 
+/// For a check of a signature. Security hands parts of it to other threads and
+/// waits for them, and those never come while every thread of Swift's own pool
+/// waits like this. A small Mac has three.
+func onOwnThread<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { continuation in
+        Thread.detachNewThread { continuation.resume(returning: body()) }
+    }
+}
+
 @Suite("The new app is there completely")
 struct ReplacementBundleCheckTests {
     private static let helperName = PeerCodeSigningRequirements.helperIdentifier
@@ -45,46 +54,49 @@ struct ReplacementBundleCheckTests {
             try #require(task.terminationStatus == 0)
         }
 
-        func check(app: String = ReplacementBundleCheckTests.appRequirement, helper requirement: String = ReplacementBundleCheckTests.helperRequirement) throws -> Bool {
-            try #require(ReplacementBundleCheck(helperPath: helper.path, appRequirement: app, helperRequirement: requirement)).isComplete()
+        func check(app: String = ReplacementBundleCheckTests.appRequirement, helper requirement: String = ReplacementBundleCheckTests.helperRequirement) async throws -> Bool {
+            let check = try #require(ReplacementBundleCheck(helperPath: helper.path, appRequirement: app, helperRequirement: requirement))
+            // Its end takes the folder away, so not before the check is over.
+            defer { withExtendedLifetime(self) {} }
+            return await onOwnThread { check.isComplete() }
         }
     }
 
     @Test("a complete app passes, and only with both identifiers")
-    func complete() throws {
+    func complete() async throws {
         let app = try App()
-        #expect(try app.check())
-        #expect(try !app.check(app: "identifier \"com.example.other\""))
-        #expect(try !app.check(helper: "identifier \"com.example.other\""))
-        #expect(try !app.check(app: "not a requirement"))
+        #expect(try await app.check())
+        #expect(try await !app.check(app: "identifier \"com.example.other\""))
+        #expect(try await !app.check(helper: "identifier \"com.example.other\""))
+        #expect(try await !app.check(app: "not a requirement"))
     }
 
     @Test("a file that is missing, cut short or added fails, and passes again once it is right")
-    func incomplete() throws {
+    func incomplete() async throws {
         let app = try App()
         let page = try Data(contentsOf: app.page)
         try FileManager.default.removeItem(at: app.page)
-        #expect(try !app.check())
+        #expect(try await !app.check())
         try page.prefix(2).write(to: app.page)
-        #expect(try !app.check())
+        #expect(try await !app.check())
         try page.write(to: app.page)
-        #expect(try app.check())
+        #expect(try await app.check())
         let added = app.bundle.appendingPathComponent("Contents/Resources/added.txt")
         try Data("x".utf8).write(to: added)
-        #expect(try !app.check())
+        #expect(try await !app.check())
         try FileManager.default.removeItem(at: added)
-        #expect(try app.check())
+        #expect(try await app.check())
         try FileManager.default.removeItem(at: app.bundle.appendingPathComponent("Contents/_CodeSignature"))
-        #expect(try !app.check())
+        #expect(try await !app.check())
     }
 
     @Test("a helper that is not the one the app was signed with fails")
-    func otherHelper() throws {
+    func otherHelper() async throws {
         let app = try App()
         try FileManager.default.removeItem(at: app.helper)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/false"), to: app.helper)
         try app.sign(app.helper, Self.helperName)
-        #expect(try !app.check())
+        #expect(try await !app.check())
     }
 
     @Test("a helper that is not inside an app has no check", arguments: [
