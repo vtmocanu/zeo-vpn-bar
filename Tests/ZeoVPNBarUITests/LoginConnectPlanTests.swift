@@ -38,7 +38,7 @@ struct LoginConnectPlanTests {
         #expect(!LaunchMark.isMeasured("27A101", in: ["27A100"]))
         #expect(!LaunchMark.isMeasured("27A100a", in: ["27A100"]))
         #expect(!LaunchMark.isMeasured(nil, in: ["27A100"]))
-        #expect(LaunchMark.runningBuild?.isEmpty == false)
+        #expect(MacOSBuild.running?.isEmpty == false)
         #expect(LaunchMark.measuredBuilds.isEmpty)
     }
 
