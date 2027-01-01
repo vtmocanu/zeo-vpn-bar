@@ -92,6 +92,26 @@ struct RouteReportDisplayTests {
         }
     }
 
+    @Test("a left-out route for all addresses of a family gets one sentence, half of them gets none")
+    func allAddresses() throws {
+        func sentence(_ family: String) -> String { "This VPN reported a route for all \(family) addresses. Zeo did not use it." }
+        func shown(_ prefixes: [String], _ reason: EngineNetworkReport.SkipReason = .requiresFullTunnel) throws -> RouteCardsDisplay.Part {
+            let wide = try report(skipped: prefixes.map { .init(prefix: try #require(IPPrefix(rawValue: $0)), reason: reason) })
+            let live = try #require(RouteCardsDisplay(wide, metadata: nil, shared: [], profileNames: [:]).routes.parts.first)
+            #expect(RouteCardsDisplay(ended: wide, profileNames: [:]).routes.parts == [live])
+            return live
+        }
+        let one = try shown(["0.0.0.0/0"])
+        #expect(one.lines == ["0.0.0.0/0: wider than Zeo can route"] && one.notes == [sentence("IPv4")])
+        #expect(try shown(["0.0.0.0/1", "128.0.0.0/1"]).notes == [sentence("IPv4")])
+        #expect(try shown(["0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1"]).notes == [sentence("IPv4")])
+        #expect(try shown(["::/0"]).notes == [sentence("IPv6")])
+        #expect(try shown(["::/1", "8000::/1", "0.0.0.0/0"]).notes == [sentence("IPv4"), sentence("IPv6")])
+        for part in [["0.0.0.0/1"], ["128.0.0.0/1"], ["0.0.0.0/1", "8000::/1"], ["198.0.0.0/7"]] { #expect(try shown(part).notes.isEmpty) }
+        // Left out for another reason, it is not about its width.
+        #expect(try shown(["::/0"], .familyUnavailable).notes.isEmpty)
+    }
+
     @Test("live and ended wording, skipped lines with overflow, DNS not applied, failure")
     func wording() throws {
         let skipped = (0..<32).map { EngineNetworkReport.Skipped(prefix: IPPrefix(rawValue: "198.51.100.\($0)/32")!, reason: .localNetwork) }
