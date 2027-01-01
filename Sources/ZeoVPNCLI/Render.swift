@@ -88,6 +88,7 @@ public enum CLIRender {
             if connection.settingsOverflow { out += "  (the gateway sent more settings than the app keeps)\n" }
             if let dns = connection.dns {
                 out += "  " + CLIText.clean(dns.text) + "\n"
+                if let warning = dns.warning { out += "  " + CLIText.clean(warning) + "\n" }
                 for line in dns.skipped { out += "    not used: " + CLIText.clean(line) + "\n" }
             }
         }
