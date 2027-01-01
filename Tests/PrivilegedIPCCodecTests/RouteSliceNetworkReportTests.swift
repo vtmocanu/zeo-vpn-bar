@@ -55,6 +55,11 @@ private func status(_ network: EngineNetworkReport?) throws -> EngineStatusResul
     try EngineStatusResult(engineState: .exited, interfaceName: nil, metadata: nil, exitReason: .engineExited, diagnostics: [], network: network)
 }
 
+/// The value with the longest token on the wire.
+private func longest<Value: CaseIterable & RawRepresentable>() -> Value where Value.RawValue == String {
+    Value.allCases.max { $0.rawValue.utf8.count < $1.rawValue.utf8.count }!
+}
+
 struct RouteSliceNetworkReportTests {
     @Test("a route-slice session carries network (object or null) and round-trips; v2 never does")
     func sessionKeys() throws {
@@ -587,52 +592,59 @@ struct RouteSliceNetworkReportTests {
 
     @Test("a maximal status (metadata, diagnostics and network) encodes and decodes within the unchanged frame limits")
     func maximalFrame() throws {
-        let v4 = (0..<EngineNetworkMetadata.maximumPrefixesPerList).map { prefix("198.51.\($0).0/24") }
-        let v6 = (0..<EngineNetworkMetadata.maximumPrefixesPerList).map { prefix("2001:db8:\(String($0, radix: 16)):ffff:ffff:ffff:ffff:fff0/124") }
+        // Hosts, so that no address is more than one character shorter than the
+        // longest real one of its kind.
+        let v4 = (0..<EngineNetworkMetadata.maximumPrefixesPerList).map { prefix("198.51.100.\(100 + $0)/32") }
+        let v6 = (0..<EngineNetworkMetadata.maximumPrefixesPerList).map { prefix("2001:db8:ffff:ffff:ffff:ffff:ffff:\(String(0xff00 + $0, radix: 16))/128") }
         let label = String(repeating: "a", count: 63)
         let longDomain = try #require(DNSDomain(rawValue: "\(label).\(label).\(label).\(String(repeating: "b", count: 56)).test"))
         let domains = (0..<EngineNetworkMetadata.maximumSplitDNSDomains).map { index in
-            DNSDomain(rawValue: "d\(index)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test")!
+            DNSDomain(rawValue: "d\(index + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 56)).test")!
         }
         // M4: as many names as a profile adds, at their longest too.
         let own = (0..<NetworkPolicy.maximumExtraDomains).map { index in
-            DNSDomain(rawValue: "u\(index + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test")!
+            DNSDomain(rawValue: "u\(index + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 56)).test")!
         }
         let metadata = try EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")),
-            ipv6: IPv6Assignment(address: address("2001:db8:9::2"), prefixLength: 64), mtu: 1_400,
-            dnsServers: [address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff1"), address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff2"), address("198.51.100.53")],
+            ipv6: IPv6Assignment(address: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff4"), prefixLength: 128), mtu: 1_400,
+            dnsServers: (1...3).map { address("2001:db8:ffff:ffff:ffff:ffff:fffc:fff\($0)") },
             defaultDomain: longDomain, splitDNSDomains: domains,
             ipv4SplitInclude: v4, ipv4SplitExclude: v4, ipv6SplitInclude: v6, ipv6SplitExclude: v6,
             gatewayAddress: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"), overflow: .known,
             unusedSearchDomains: (0..<EngineNetworkMetadata.maximumUnusedSearchDomains).map { index in
-                DNSDomain(rawValue: "s\(index + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test")!
-            }, moreUnusedSearchDomains: true)
+                // 32 bytes each: every name and every byte that the list may have.
+                DNSDomain(rawValue: "s\(index + 10)\(String(repeating: "c", count: 24)).test")!
+            }, moreUnusedSearchDomains: false) // one character longer than true
+        let approved = try #require(DNSDomain(rawValue: "p10\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 56)).test"))
+        #expect((domains + [longDomain, approved] + own).allSatisfy { $0.rawValue.utf8.count == DNSDomain.maximumBytes })
+        #expect(metadata.unusedSearchDomains.reduce(0) { $0 + $1.rawValue.utf8.count } == EngineNetworkMetadata.maximumUnusedSearchDomainBytes)
         let diagnostics = (0..<EngineWireLimits.diagnosticsMaximumLines).map { _ in EngineDiagnosticLine(rawValue: String(repeating: "\"", count: 256))! } // twice as long in JSON
         // Owner skips are the largest entries.
         let owned = (0..<EngineNetworkReport.maximumSkipped).map {
-            EngineNetworkReport.Skipped.owned(prefix("2001:db8:\(String($0, radix: 16)):ffff:ffff:ffff:ffff:ffff/128"), by: ownerProfile)
+            EngineNetworkReport.Skipped.owned(prefix("2001:db8:ffff:ffff:ffff:ffff:fffd:\(String(0xf000 + $0, radix: 16))/128"), by: ownerProfile)
         }
         let network = try EngineNetworkReport(
             installedRouteCount: 1_024, protectionRouteCount: 1_024, reusedHostRouteCount: 1_024, retainedProtectionCount: 1_024,
             skipped: owned, skippedOverflow: Int(EngineNetworkReport.maximumSkippedOverflow), dnsServersNotApplied: 1_024,
-            dnsDomainsNotApplied: 1_024, failure: .takeoverFailed, dns: .failedCleanupPending,
+            dnsDomainsNotApplied: 1_024, failure: longest(), dns: .failedCleanupPending,
             // M3 D5: a last-attempt plan with the longest server literals and
             // every other metadata domain skipped, each at the maximal length.
             dnsPlan: try EngineNetworkReport.DNSPlan(
-                servers: [address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff1")], matchDomainCount: 1,
-                skippedServers: [.init(server: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff2"), reason: .routedElsewhere),
-                                 .init(server: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"), reason: .noUsableRoute)]),
+                servers: [address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff1")], matchDomainCount: EngineNetworkReport.maximumMatchDomains,
+                firstMatchDomain: approved,
+                skippedServers: [.init(server: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff2"), reason: longest()),
+                                 .init(server: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"), reason: longest())]),
             // All that the helper can be asked for: the gateway's split names,
             // its default domain and the profile's own. The plan's one name is
             // then one that only the approval holds.
-            dnsSkippedDomains: (domains + [longDomain] + own).map { .init(domain: $0, reason: .requiresVPNWideDNS) },
+            dnsSkippedDomains: (domains + [longDomain] + own).map { .init(domain: $0, reason: longest()) },
             // M3 D3c: the longest diagnosis, every reason and count at its bound.
-            dnsDiagnosis: try diagnosis(.activationRevoked, graded: 1_024, misses: 1_024, ungraded: 1_024,
+            dnsDiagnosis: try diagnosis(longest(), graded: 1_024, misses: 1_024, ungraded: 1_024,
                                         lastPoll: .failed(EngineNetworkReport.DNSDiagnosis.ReadinessReason.allCases)),
             dnsProposal: DNSProposalDigest(rawValue: String(repeating: "f", count: 64)),
             dnsStarting: DNSProposalDigest(rawValue: String(repeating: "e", count: 64)),
-            dnsLastStart: .init(digest: try #require(DNSProposalDigest(rawValue: String(repeating: "d", count: 64))), end: .held(.neighbourNotRouted)),
+            dnsLastStart: .init(digest: try #require(DNSProposalDigest(rawValue: String(repeating: "d", count: 64))), end: .held(longest())),
             // M4: as many ranges left out as a profile holds, at their longest.
             leftOutRoutes: (0..<NetworkPolicy.maximumExcludedRoutes).map {
                 prefix("2001:db8:ffff:ffff:ffff:ffff:ffff:\(String(0xff00 + $0, radix: 16))/128")
@@ -640,20 +652,23 @@ struct RouteSliceNetworkReportTests {
             addedRoutes: (0..<NetworkPolicy.maximumIncludedRoutes).map {
                 prefix("2001:db8:ffff:ffff:ffff:ffff:fffe:\(String(0xff00 + $0, radix: 16))/128")
             },
-            addedDomains: own, ownDNSServers: [address("198.51.100.201"), address("198.51.100.202"), address("198.51.100.203")])
+            addedDomains: own, ownDNSServers: [address("198.51.100.201"), address("198.51.100.202"), address("198.51.100.203")],
+            usesGatewayNames: false, usesGatewayRoutes: false, requestedReconnects: Int(UInt16.max))
         let result = try EngineStatusResult(engineState: .exited, interfaceName: TunnelInterfaceName(rawValue: "utun1023"), metadata: metadata,
-                                            exitReason: .engineExited, diagnostics: diagnostics,
+                                            exitReason: longest(), diagnostics: diagnostics,
                                             diagnosticsAppended: EngineWireLimits.diagnosticsMaximumCount, network: network)
-        let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
-        let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: slice, operation: .engineStatus,
-                                                          body: .success(PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)))
         #expect(network.dnsSkippedDomains.count == EngineNetworkReport.maximumDNSDomains)
-        print("Maximal engine.status frame: \(frame.count) bytes, \(nodes(PayloadEncoders.engineStatusResultPayload(result, routeSlice: true))) nodes")
-        #expect(frame.count <= PrivilegedIPCWireContract.maximumFrameBytes)
-        let payload = PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)
-        #expect(nodes(payload) < PrivilegedIPCWireContract.maximumTotalNodes)
-        let decoded = try WireEnvelopeCodec.decodeResponseFrame(frame)
-        guard case .success(let value) = decoded.body else { Issue.record("not success"); return }
-        #expect(try ResultPayloadDecoders.decodeEngineStatus(value, routeSlice: true) == result)
+        for (version, openVPN) in [(PrivilegedIPCWireContract.routeSliceProtocolVersion, false), (PrivilegedIPCWireContract.openVPNProtocolVersion, true)] {
+            let payload = PayloadEncoders.engineStatusResultPayload(result, routeSlice: true, openVPN: openVPN)
+            let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: version, operation: .engineStatus, body: .success(payload))
+            print("Maximal engine.status frame of \(String(version, radix: 16)): \(frame.count) bytes, \(nodes(payload)) nodes")
+            // The addresses here are for documentation. A real one is at most
+            // one character longer, and there are fewer than 1,024 of them.
+            #expect(frame.count + 1_024 <= PrivilegedIPCWireContract.maximumFrameBytes)
+            #expect(nodes(payload) < PrivilegedIPCWireContract.maximumTotalNodes)
+            let decoded = try WireEnvelopeCodec.decodeResponseFrame(frame)
+            guard case .success(let value) = decoded.body else { Issue.record("not success"); return }
+            #expect(try ResultPayloadDecoders.decodeEngineStatus(value, routeSlice: true, openVPN: openVPN) == result)
+        }
     }
 }

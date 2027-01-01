@@ -156,6 +156,9 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     public static let maximumDNSServers = 3
     public static let maximumSplitDNSDomains = 32
     public static let maximumUnusedSearchDomains = 32
+    /// All of them together. They are only shown, and a full status of a VPN
+    /// with every other list at its longest still has to fit into one frame.
+    public static let maximumUnusedSearchDomainBytes = 1_024
     public static let maximumPrefixesPerList = 64
     public static let mtuRange: ClosedRange<UInt16> = 576...9_000
     public static let minimumIPv6MTU: UInt16 = 1_280
@@ -180,8 +183,9 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     /// these bounds; empty when nothing was dropped.
     public private(set) var overflow: EngineNetworkOverflow
     /// Search names that the gateway sent and nothing uses, in its order: not
-    /// the default domain, no split name, each once, at most 32. For display
-    /// only; no plan and no approval reads them.
+    /// the default domain, no split name, each once, as many as
+    /// ``hasRoom(for:beside:)`` lets in. For display only; no plan and no
+    /// approval reads them.
     public let unusedSearchDomains: [DNSDomain]
     /// The gateway sent more of them than are kept.
     public let moreUnusedSearchDomains: Bool
@@ -220,6 +224,7 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         guard dnsServers.count <= Self.maximumDNSServers,
               splitDNSDomains.count <= Self.maximumSplitDNSDomains,
               unusedSearchDomains.count <= Self.maximumUnusedSearchDomains,
+              Self.bytes(of: unusedSearchDomains) <= Self.maximumUnusedSearchDomainBytes,
               [ipv4SplitInclude, ipv4SplitExclude, ipv6SplitInclude, ipv6SplitExclude].allSatisfy({
                   $0.count <= Self.maximumPrefixesPerList
               })
@@ -229,7 +234,8 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         let unused = Set(unusedSearchDomains)
         guard unused.count == unusedSearchDomains.count, unused.isDisjoint(with: splitDNSDomains),
               defaultDomain.map({ !unused.contains($0) }) ?? true,
-              !moreUnusedSearchDomains || unused.count == Self.maximumUnusedSearchDomains
+              // One was left out only when it had no room.
+              !moreUnusedSearchDomains || !Self.hasRoom(for: DNSDomain.maximumBytes, beside: unusedSearchDomains)
         else {
             throw EngineNetworkMetadataError.invalidUnusedSearchDomains
         }
@@ -262,6 +268,13 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         self.allTrafficIPv4 = allTrafficIPv4
         self.allTrafficIPv6 = allTrafficIPv6
     }
+
+    /// Whether one more unused search name of that many bytes is kept.
+    public static func hasRoom(for bytes: Int, beside names: [DNSDomain]) -> Bool {
+        names.count < maximumUnusedSearchDomains && self.bytes(of: names) + bytes <= maximumUnusedSearchDomainBytes
+    }
+
+    private static func bytes(of names: [DNSDomain]) -> Int { names.reduce(0) { $0 + $1.rawValue.utf8.count } }
 
     /// The same settings with the DNS servers of the profile's policy in place
     /// of the gateway's, and without the gateway's routes or names if the

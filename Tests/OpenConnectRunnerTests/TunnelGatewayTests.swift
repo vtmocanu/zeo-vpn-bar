@@ -483,7 +483,8 @@ nonisolated(unsafe) private var dataPhaseHookMode = 0
         ipv4SplitInclude: Array(repeating: v4, count: 64), ipv4SplitExclude: Array(repeating: v4, count: 64),
         ipv6SplitInclude: Array(repeating: v6, count: 64), ipv6SplitExclude: Array(repeating: v6, count: 64),
         gatewayAddress: IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe")!, overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains],
-        unusedSearchDomains: (0..<32).map { DNSDomain(rawValue: [label, label, label, String(repeating: "c", count: 59) + String($0 + 10)].joined(separator: "."))! },
+        // 32 bytes each: every name and every byte that the list may have.
+        unusedSearchDomains: (0..<32).map { DNSDomain(rawValue: String(format: "s%02d", $0) + String(repeating: "c", count: 24) + ".test")! },
         moreUnusedSearchDomains: true
     )
     for event in [TunnelRunnerEvent.up(metadata), .metadata(metadata)] {
@@ -859,6 +860,12 @@ private func mapPushed(
     #expect(full.unusedSearchDomains.map(\.rawValue) == Array(many[1...32]) && !full.moreUnusedSearchDomains)
     let over = try mapPushed(lists, domain: many.joined(separator: " "), engineProtocol: .globalProtect)
     #expect(over.unusedSearchDomains.map(\.rawValue) == Array(many[1...32]) && over.moreUnusedSearchDomains)
+    // Long names fill the list by their bytes. A later short one still has room.
+    let label = String(repeating: "c", count: 63)
+    let long = (0..<6).map { "l\($0).\(label).\(label).\(label).example" }
+    #expect(long.allSatisfy { $0.utf8.count == 202 })
+    let heavy = try mapPushed(lists, domain: (["example.com"] + long + ["z.example"]).joined(separator: " "), engineProtocol: .globalProtect)
+    #expect(heavy.unusedSearchDomains.map(\.rawValue) == Array(long.prefix(5)) + ["z.example"] && heavy.moreUnusedSearchDomains)
     // Sent twice, or as a split name too: nothing is left out.
     for (domain, split) in [("example.com example.com", []), ("example.com split.example", ["split.example"])] as [(String, [String])] {
         let whole = try mapPushed(lists, domain: domain, splitDNS: split, engineProtocol: .globalProtect)

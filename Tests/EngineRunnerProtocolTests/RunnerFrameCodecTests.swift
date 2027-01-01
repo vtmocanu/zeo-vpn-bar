@@ -720,7 +720,8 @@ struct RunnerFrameMaximalTests {
             ipv6SplitExclude: v6,
             gatewayAddress: #require(IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")),
             overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains],
-            unusedSearchDomains: (0..<32).map { try #require(DNSDomain(rawValue: String(longDomain.dropLast(2)) + String(format: "%02d", $0 + 50))) },
+            // 32 bytes each: every name and every byte that the list may have.
+            unusedSearchDomains: (0..<32).map { try #require(DNSDomain(rawValue: String(format: "s%02d", $0) + String(repeating: "c", count: 24) + ".test")) },
             moreUnusedSearchDomains: true
         )
         let frame = try RunnerFrameCodec.encode(TunnelRunnerEvent.metadata(record))

@@ -78,7 +78,8 @@ enum NetworkMetadataMapper {
                 if first == nil { first = validated }
                 // The first comes before the others, so it is never among them.
                 guard seen.insert(validated).inserted, validated != first else { continue }
-                if unused.count < EngineNetworkMetadata.maximumUnusedSearchDomains { unused.append(validated) } else { moreUnused = true }
+                let hasRoom = EngineNetworkMetadata.hasRoom(for: validated.rawValue.utf8.count, beside: unused)
+                if hasRoom { unused.append(validated) } else { moreUnused = true }
             }
             defaultDomain = first
             // Not for one that is sent twice or is a split name too: nothing is left out then.
