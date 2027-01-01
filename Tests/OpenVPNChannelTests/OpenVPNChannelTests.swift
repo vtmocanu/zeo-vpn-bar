@@ -227,15 +227,16 @@ import VPNCore
     }
 
     /// The test's own clock passes the limit at the moment when the part is
-    /// read, so the speed of the Mac does not matter. Both sides read with the
-    /// same code.
+    /// read, so the speed of the Mac does not matter. It stands at 2 seconds
+    /// before that: a wait that starts again when the part is only seen would
+    /// last until 6. Both sides read with the same code.
     @Test func aPartDoesNotStartTheTimeAgain() async throws {
         let pair = try Pair()
         pair.write([0, 0, 0, 1], to: pair.app)
         endLater(pair)
         let begin = ContinuousClock.now
         let limit = OpenVPNChannel.Limit(deadline: begin + .seconds(4)) {
-            pair.waiting(at: pair.runner) > 0 ? begin : begin + .seconds(5)
+            pair.waiting(at: pair.runner) > 0 ? begin + .seconds(2) : begin + .seconds(5)
         }
         let end = await failure { _ = try OpenVPNChannel.receiveStart(from: pair.runner, within: limit) }
         #expect(end == .timedOut)
@@ -245,9 +246,12 @@ import VPNCore
         #expect(left == 4_001)
     }
 
-    /// So that a wait without an end fails its test instead of holding it.
+    /// So that a wait without an end fails its test instead of holding it. A
+    /// test that is over does not keep its sockets for this.
     private func endLater(_ pair: Pair) {
-        DispatchQueue.global().asyncAfter(deadline: .now() + 120) { pair.hangUp(pair.app) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 120) { [weak pair] in
+            if let pair { pair.hangUp(pair.app) }
+        }
     }
 
     /// The start is larger than what the system holds for a side that does not
