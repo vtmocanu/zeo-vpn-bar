@@ -178,7 +178,8 @@ struct RouteCardsTests {
         let waiting = ConnectionDetailsDisplay(details)
         var full = waiting
         let skips = [Report.SkippedDNSDomain(domain: try #require(DNSDomain(rawValue: "corp")), reason: .requiresVPNWideDNS)]
-        let skipped = [Report.Skipped(prefix: try Self.prefix("192.0.2.0/24"), reason: .localNetwork)]
+        let skipped = [Report.Skipped(prefix: try Self.prefix("0.0.0.0/0"), reason: .requiresFullTunnel),
+                       Report.Skipped(prefix: try Self.prefix("192.0.2.0/24"), reason: .localNetwork)]
         full.cards = Self.cards(try Self.report(protection: 1, skipped: skipped, dns: .configured, plan: Self.plan(), domains: skips), metadata: metadata, shared: [shared])
         var held = waiting
         let many = try (0..<32).map { Report.Skipped(prefix: try Self.prefix("192.0.2.\($0)/32"), reason: .overCap) }

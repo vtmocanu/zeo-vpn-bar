@@ -10,6 +10,10 @@ struct RouteReportDisplay: Equatable, Sendable {
     /// "Routes applied: …" while up; "Last attempt applied: …" once ended.
     let applied: String
     let skipped: [String]
+    /// One sentence for each address family whose route for all addresses was
+    /// left out. It says only that: not what the server offers, and not where
+    /// the traffic goes.
+    let allAddresses: [String]
     /// Only when the helper sent no DNS state: the metadata counts alone.
     let dnsNotApplied: String?
     let dnsState: String?
@@ -31,6 +35,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         }
         if report.skippedOverflow > 0 { skipped.append("and \(report.skippedOverflow) more skipped") }
         self.skipped = skipped
+        allAddresses = Self.allAddresses(report.skipped)
         let servers = Int(report.dnsServersNotApplied), domains = Int(report.dnsDomainsNotApplied)
         dnsNotApplied = report.dns != nil || servers + domains == 0 ? nil
             : "DNS not applied: " + Self.plural(servers, "server") + ", " + Self.plural(domains, "domain")
@@ -45,6 +50,15 @@ struct RouteReportDisplay: Equatable, Sendable {
     }
 
     static let maximumProfileNameCharacters = 64
+
+    /// A route for every address of a family comes as one prefix or as its two
+    /// halves. The report names a limited number of routes, so one can be missing.
+    private static func allAddresses(_ skipped: [EngineNetworkReport.Skipped]) -> [String] {
+        let wide = Set(skipped.filter { $0.reason == .requiresFullTunnel }.map(\.prefix.rawValue))
+        return [("IPv4", "0.0.0.0/0", ["0.0.0.0/1", "128.0.0.0/1"]), ("IPv6", "::/0", ["::/1", "8000::/1"])]
+            .filter { wide.contains($0.1) || wide.isSuperset(of: $0.2) }
+            .map { "This VPN reported a route for all \($0.0) addresses. Zeo did not use it." }
+    }
 
     static let partlyLocal = "Part of this VPN may go outside it (local network with the same addresses)"
 
@@ -127,7 +141,7 @@ struct RouteReportDisplay: Equatable, Sendable {
 
     static func reason(_ reason: EngineNetworkReport.SkipReason) -> String {
         switch reason {
-        case .requiresFullTunnel: "needs a full tunnel"
+        case .requiresFullTunnel: "wider than Zeo can route"
         case .specialPurpose: "special-purpose range"
         case .excluded: "excluded by the gateway"
         case .localNetwork: "overlaps a local network"

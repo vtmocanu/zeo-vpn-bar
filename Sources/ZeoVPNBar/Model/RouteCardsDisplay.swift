@@ -93,7 +93,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
         let skippedTitle = byUser.isEmpty ? "Left out by the helper" : "Skipped routes"
         return Card(
             title: title, summary: summary, problem: texts.failure,
-            parts: added + byUser + (texts.skipped.isEmpty ? [] : [Part(title: skippedTitle, lines: texts.skipped)]),
+            parts: added + byUser + (texts.skipped.isEmpty ? [] : [Part(title: skippedTitle, lines: texts.skipped, notes: texts.allAddresses)]),
             notes: others.isEmpty ? [] : ["Beside them: " + others.joined(separator: ", ") + "."]
         )
     }
