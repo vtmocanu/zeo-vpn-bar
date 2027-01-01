@@ -223,7 +223,6 @@ A check with a schedule runs once after the VPN connects, and then on its schedu
 
 - the VPN is not connected, or its tunnel is not ready, for example while it reconnects;
 - macOS has no way to the address at all. If a name has several addresses and macOS has no way to only some of them, Zeo tries the others: the check passes when one of them connects, and otherwise it says that not every address could be tried;
-- this VPN's tunnel does not take the address, or one of a name's addresses;
 - the address, the resolver's address or, when the check connects to a name, one of the addresses found for it is in a local network that Zeo left out of the VPN. Other programs may reach the local network there and not the VPN, so neither a pass nor a failure would be true for them;
 - other programs would reach one of these addresses another way than through this VPN: over your normal internet connection, because the VPN has no route for the address, over your local network, through another VPN, or as another program has set it. Zeo asks macOS before and after each check, and names the other VPN when it is one of Zeo's and that is certain. If macOS does not say which way it is, the check is skipped too;
 - the address is an IPv6 address.
