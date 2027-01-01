@@ -122,10 +122,11 @@ public struct WebsiteCheckReader: Sendable {
     /// anything else than whole messages, each with its length in front.
     private func isInParts(_ frame: [UInt8], _ transport: UInt8, from begin: Int, to end: Int) -> Bool {
         if frame.count < end { return true }
-        guard transport == 6 else { return false }
+        // A length that ends before the data begins is none: a capture can show 0 there.
+        guard transport == 6 else { return end < begin + 8 }
         guard frame.count > begin + 12 else { return true }
         var next = begin + Int(frame[begin + 12] >> 4) * 4
-        guard next < end else { return false }
+        guard end >= next else { return true }
         while next + 2 <= end { next += 2 + Int(NetworkSpikeDNS.word(frame, next)) }
         return next != end
     }

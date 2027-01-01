@@ -70,10 +70,12 @@ private let (syn, ack, rst, fin) = (TCP.syn, TCP.ack, TCP.rst, TCP.fin)
         // Also when the address is the case's, in TCP and in IPv6.
         let known = "page-1.example.test", name = label(known)
         #expect(reader.read(question(known, to: page), link: .raw) == packet(page, asked: known))
-        let overTCP = TCP(source: [192, 0, 2, 10], sourcePort: 50_000, destinationPort: 53, flags: ack, sequence: 0x0102_0304, length: name.count)
-        #expect(reader.read(ip(6, other, [0xc3, 0x50, 0, 53, 1, 2, 3, 4, 0, 0, 0, 0, 0x50, ack, 0, 0, 0, 0, 0, 0] + name), link: .raw)
+        let overTCP = TCP(source: [192, 0, 2, 10], sourcePort: 50_000, destinationPort: 53, flags: ack, sequence: 0x0102_0304, length: 2 + name.count)
+        #expect(reader.read(ip(6, other, [0xc3, 0x50, 0, 53, 1, 2, 3, 4, 0, 0, 0, 0, 0x50, ack, 0, 0, 0, 0, 0, 0] + [0, UInt8(name.count)] + name), link: .raw)
             == packet(other, .tcp(overTCP), asked: known))
-        func six(_ next: UInt8, port: UInt8) -> [UInt8] { [0x60, 0, 0, 0, 0, 0, next, 64] + [UInt8](repeating: 0, count: 32) + [0xc3, 0x50, 0, port] + name }
+        func six(_ next: UInt8, port: UInt8) -> [UInt8] {
+            [0x60, 0, 0, 0, 0, UInt8(8 + name.count), next, 64] + [UInt8](repeating: 0, count: 32) + [0xc3, 0x50, 0, port, 0, 0, 0, 0] + name
+        }
         #expect(reader.read(six(17, port: 53), link: .raw) == packet([], asked: known))
         // The same bytes in what is no question, or cannot be read.
         var later = question(known)
@@ -130,6 +132,12 @@ private let (syn, ack, rst, fin) = (TCP.syn, TCP.ack, TCP.rst, TCP.fin)
         first[6] = 0x20
         for bytes in [first, Array(question("other.example").dropLast())] {
             #expect(reader.read(bytes, link: .raw) == .packet(WebsiteCheckPacket(destination: other, content: .other, isInParts: true)))
+        }
+        // Without a length in the IP header nobody knows where the data ends.
+        for (bytes, place, destination) in [(ip(6, other, header + foreign), 3, other), (question("other.example"), 3, other), (six(foreign), 5, [])] {
+            var unknown = bytes
+            unknown[place] = 0
+            #expect(reader.read(unknown, link: .raw) == .packet(WebsiteCheckPacket(destination: destination, content: .other, isInParts: true)))
         }
         // The same data to another port is nobody's question.
         var elsewhere = header
