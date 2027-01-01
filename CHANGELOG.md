@@ -6,7 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
-- In signed test builds made with `ZEOVPN_OPENVPN=1`: OpenVPN. Zeo imports an `.ovpn` file, says what it does not use, and is written to connect with a certificate, a password or a code. Only the VPN's own networks go through it. So far only the part that talks to the server has run, with certificates and a test server on the same Mac, and its last corrections have not. Passwords, codes and the app's own connection have not been tried, and no real VPN server has. See [OpenVPN](docs/openvpn.md).
+- In signed test builds made with `ZEOVPN_OPENVPN=1`: OpenVPN. Zeo imports an `.ovpn` file, says what it does not use, and is written to connect with a certificate, a password or a code. Only the VPN's own networks go through it. Zeo's OpenVPN program was tested against test servers on the same Mac, and the app's parts only with stand-ins. The app itself has never connected with OpenVPN, and no real VPN server has been tried. See [OpenVPN](docs/openvpn.md).
 - GlobalProtect VPNs send their data through HTTPS only, without the faster ESP way, because a broken connection then reconnects more reliably. This can be slower; it was not measured. See [Configuration](docs/configuration.md).
 - The popover and a VPN's page say when the VPN has routes for 5% or more of all public IPv4 addresses. See [Usage](docs/usage.md).
 - Two switches in the Routes and DNS tab, so that a VPN uses only your own routes, or only your own names, and not what it reports. An earlier version of the app cannot read a profile with one of them off. See [Usage](docs/usage.md).
