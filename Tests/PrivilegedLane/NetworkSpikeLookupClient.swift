@@ -195,7 +195,8 @@ struct LookupChildUnreaped: Error {}
 /// Both are bounded and become no-ops once either has finished.
 final class RootNetworkSpikeLookupSession {
     private var descriptor: Int32
-    private let child: LaneChild
+    /// Also for a case that has its resources confirm that it is gone.
+    let child: LaneChild
     private let method: NetworkSpikeMethod
     /// The fixture request's name, when it is one.
     private var fixture: String?

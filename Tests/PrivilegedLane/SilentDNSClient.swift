@@ -29,15 +29,18 @@ struct SilentDNSRound: Codable, Equatable {
     var step = Step.none
     /// The other service in the tunnel gave the datagram back.
     var hasEcho = false
+    /// Since the last answer, at the moment of the app's judgement.
+    var silentMilliseconds = 0
 }
 
 actor SilentDNSClient {
     /// Seconds where the app waits for minutes, in the same proportion.
-    static let degraded = Duration.seconds(6), frozen = Duration.seconds(12)
+    static let degraded = Duration.seconds(8), frozen = Duration.seconds(16)
     static let controlAddress = "198.51.100.53"
 
     private var probe: TunnelProbe?
     private var health = TunnelHealth()
+    private var lastAnswer = ContinuousClock.now
 
     func follow(_ order: SilentDNSOrder) async throws -> SilentDNSRound {
         switch order {
@@ -70,8 +73,11 @@ actor SilentDNSClient {
         case .silent: round.answer = .silent
         case .notAsked: return round
         }
-        let packets = probe.packets()
-        switch health.round(at: .now, answered: round.answer == .answered, received: packets?.received, sent: packets?.sent) {
+        let packets = probe.packets(), now = ContinuousClock.now
+        if round.answer == .answered { lastAnswer = now }
+        let (seconds, rest) = (now - lastAnswer).components
+        round.silentMilliseconds = Int(seconds) * 1_000 + Int(rest / 1_000_000_000_000_000)
+        switch health.round(at: now, answered: round.answer == .answered, received: packets?.received, sent: packets?.sent) {
         case .none: round.step = .none
         case .reconnect: round.step = .reconnect
         case .end: round.step = .end

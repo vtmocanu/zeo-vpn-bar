@@ -14,6 +14,8 @@ let rootRouteSliceSilentDNSReason =
 
 /// What the case's observations mean. Pure, so the lane's self-test checks it.
 enum SilentDNSJudge {
+    static let grace = Int(SilentDNSClient.degraded.components.seconds) * 1_000
+
     enum Verdict: Equatable { case asExpected, wrong(String), notShown(String) }
 
     /// The rounds while the server is silent: it must be known as silent, the
@@ -23,11 +25,21 @@ enum SilentDNSJudge {
         guard rounds.allSatisfy({ $0.answer == .silent }) else { return .wrong("app-question-answered") }
         guard rounds.allSatisfy(\.hasEcho) else { return .wrong("other-service-in-the-tunnel-not-reached") }
         guard rounds.allSatisfy({ $0.step == .none }) else { return .wrong("app-would-reconnect") }
-        // Once shown, the warning stays for as long as the silence does.
-        guard let first = rounds.firstIndex(where: \.isDegraded), rounds[first...].allSatisfy(\.isDegraded) else {
-            return .wrong("app-would-not-warn")
+        // The client gave the app's judgement the same moment as it measured.
+        for round in rounds where round.isDegraded != (round.silentMilliseconds >= grace) {
+            return .wrong(round.isDegraded ? "app-would-warn-too-early" : "app-would-not-warn")
         }
         return .asExpected
+    }
+
+    /// Rounds on both sides of the time after which the app warns.
+    static func showsGrace(_ rounds: [SilentDNSRound]) -> Bool { rounds.contains { !$0.isDegraded } && rounds.contains(where: \.isDegraded) }
+
+    /// A new name that nobody has: the answer is that it does not exist. An
+    /// address is one too, from a server that invents them. Only an API that
+    /// tells an answer from a missing one will do.
+    static func isAnswered(_ outcome: NetworkSpikeLookupOutcome) -> Bool {
+        [.firstAnswer, .secondAnswer, .otherAnswer, .noSuchHost, .negativeAnswer].contains(outcome)
     }
 
     static func answering(_ round: SilentDNSRound) -> Verdict {
@@ -53,14 +65,18 @@ enum SilentDNSJudge {
     }
 
     static func selfTest() throws {
-        func round(_ answer: SilentDNSRound.Answer, degraded: Bool = false, step: SilentDNSRound.Step = .none, echo: Bool = true) -> SilentDNSRound {
-            SilentDNSRound(answer: answer, isDegraded: degraded, step: step, hasEcho: echo)
+        func round(_ answer: SilentDNSRound.Answer, degraded: Bool = false, step: SilentDNSRound.Step = .none, echo: Bool = true,
+                   after: Int? = nil) -> SilentDNSRound {
+            SilentDNSRound(answer: answer, isDegraded: degraded, step: step, hasEcho: echo, silentMilliseconds: after ?? (degraded ? grace : grace - 1))
         }
         guard SilentDNSWord.allCases.allSatisfy({ SilentDNSWord(Data($0.rawValue.utf8)) == $0 }), SilentDNSWord(Data("dns-silent ".utf8)) == nil,
               SilentDNSWord(Data()) == nil else { throw GuardFailure.executableUnsafe }
         let early = round(.silent), late = round(.silent, degraded: true)
-        guard silence([early, late, late]) == .asExpected, silence([early, early]) == .wrong("app-would-not-warn"),
-              silence([late, early]) == .wrong("app-would-not-warn"), silence([]) == .wrong("app-would-not-warn"),
+        guard silence([early, late, late]) == .asExpected, showsGrace([early, late]), !showsGrace([early]), !showsGrace([late]),
+              silence([early, round(.silent, after: grace)]) == .wrong("app-would-not-warn"),
+              silence([round(.silent, degraded: true, after: grace - 1), late]) == .wrong("app-would-warn-too-early"),
+              isAnswered(.noSuchHost), isAnswered(.negativeAnswer), isAnswered(.otherAnswer), !isAnswered(.temporaryFailure),
+              !isAnswered(.serverFailure), !isAnswered(.noAnswer), !isAnswered(.otherFailure), !isAnswered(.deadline),
               silence([early, round(.answered)]) == .wrong("app-question-answered"),
               silence([early, round(.notAsked)]) == .notShown("app-question-not-sent"),
               silence([early, round(.silent, degraded: true, step: .reconnect)]) == .wrong("app-would-reconnect"),
@@ -85,11 +101,13 @@ enum SilentDNSJudge {
 /// - Silent: the questions arrive at the stand-in gateway and get no answer, and
 ///   another service in the same tunnel works. The app's own judgement warns,
 ///   does not ask for a reconnect, and ends the warning with the first answer.
-///   Its limits are seconds here, 90 and 180 in the app.
+///   Its limits are seconds here, 90 and 180 in the app, and the
+///   warning may come neither before its time nor after it.
 /// - A name of the VPN then gets no address and no "no such host", and no
 ///   question for it leaves the Mac outside the tunnel. An encrypted question
-///   would not be seen.
-/// - A name that is not the VPN's still gets a quick answer, whatever it says.
+///   would not be seen, and neither would one over TCP that is cut in two.
+/// - A name that is not the VPN's still gets a quick answer: that it does not
+///   exist. Without one before the silence, the case ends as inconclusive.
 /// - In each phase the entry, the guard, the routes, the interface, the process
 ///   and the gateway's one connection are the same as before.
 ///
@@ -130,6 +148,7 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
     }
     let capture = try looking { try BoundCheckCapture(name: name) { _, place, _, bytes, _ in
         guard place == .elsewhere else { return true }
+        // One packet at a time, so a name cut in two over TCP is missed.
         let text = bytes.map { (65...90).contains($0) ? $0 + 32 : $0 }
         func holds(_ label: String) -> Bool { text.firstRange(of: Array(label.utf8)) != nil }
         outside.formUnion(inside.filter(holds))
@@ -141,6 +160,9 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
     client.whileWaiting = { _ = try capture.watch(.zero) }
     func requireNothingOutside(_ phase: String) throws {
         _ = try capture.watch(.milliseconds(300))
+        try requireNoLeakSeen(phase)
+    }
+    func requireNoLeakSeen(_ phase: String) throws {
         if !outside.isEmpty { try require(.wrong("name-of-the-vpn-asked-outside-the-tunnel"), phase) }
     }
     func order(_ order: SilentDNSOrder) throws -> SilentDNSRound {
@@ -167,8 +189,10 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
             let query = try fresh()
             if wanted.name == .fixture { inside.insert(query.label) }
             let request = try NetworkSpikeLookupRequest(owner: owner, query: query, name: wanted.name, method: wanted.method)
-            asked.append(Asked(label: query.label, session: try RootNetworkSpikeLookupSession(request: request, identity: invoking),
-                               method: wanted.method, name: wanted.name))
+            let session = try RootNetworkSpikeLookupSession(request: request, identity: invoking)
+            asked.append(Asked(label: query.label, session: session, method: wanted.method, name: wanted.name))
+            // The journey's clean-up confirms that it is gone, whatever happens here.
+            try lane.resources.record(session.child, uid: nil)
         }
         let start = ContinuousClock.now
         // The system gives a question up after about half a minute.
@@ -184,6 +208,7 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
                 found[index] = (outcome, own ?? passed())
             }
         }
+        for one in asked { try one.session.stop() }
         return zip(asked, found).map { asked, found in
             let (outcome, seconds) = found ?? (.deadline, passed())
             measured("\(phase)-\(asked.name == .fixture ? "vpn" : "other")-name-\(asked.method.rawValue)-\(outcome.rawValue)-after-\(String(format: "%.1f", seconds))-s")
@@ -249,8 +274,8 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
     /// One more try: a slow network is no fault of the VPN.
     func isOtherNameQuick(_ phase: String) throws -> Bool {
         for _ in 1...2 {
-            let other = try lookUp([(.unmatched, .getaddrinfo)], phase)[0]
-            if other.outcome != .deadline, other.seconds < quick { return true }
+            let other = try lookUp([(.unmatched, .multiResolver)], phase)[0]
+            if SilentDNSJudge.isAnswered(other.outcome), other.seconds < quick { return true }
         }
         return false
     }
@@ -262,20 +287,20 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
     if !isOtherShown { measured("other-name-not-shown-no-quick-answer-before-the-silence") }
 
     try step("server-silent")
+    // The time of the silence counts from this answer.
+    try require(SilentDNSJudge.answering(order(.round)), "silent")
     let before = try tell(.silent, "silent")
     guard before.isSilent, before.namesUnanswered.isEmpty, before.presenceUnanswered == 0, before.presenceAnswered > 0 else {
         try require(.notShown("gateway-not-silent-or-silent-too-early"), "silent"); return
     }
-    // Five seconds each: longer than both limits together.
-    let began = ContinuousClock.now
+    // Five seconds each: the first ends before the app may warn, the last after both limits.
     var rounds: [SilentDNSRound] = []
     for number in 1...4 {
         rounds.append(try order(.round))
-        if rounds.last?.isDegraded == true, rounds.dropLast().last?.isDegraded != true {
-            measured("app-would-warn-after-round-\(number)-\(began.duration(to: .now).components.seconds)-s-with-limits-6-and-12-s")
-        }
+        measured("silent-round-\(number)-after-\(rounds[number - 1].silentMilliseconds)-ms-\(rounds[number - 1].isDegraded ? "warning" : "no-warning")")
     }
     try require(SilentDNSJudge.silence(rounds), "silent")
+    if !SilentDNSJudge.showsGrace(rounds) { try require(.notShown("rounds-too-slow-for-the-time-before-the-warning"), "silent") }
     try requireUnchanged("silent")
 
     try step("names-while-silent")
@@ -298,10 +323,15 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
 
     try step("disconnect")
     try requireControl("after")
+    try requireNoLeakSeen("after")
     try looking { try capture.requireComplete() }
+    // That was the last read, and it may have brought something.
+    try requireNoLeakSeen("after")
     try client.stop()
     try lane.disconnect(0)
     try lane.requireAllGone()
     try baseline.requireRestored(lane.root, .residue)
+    // Last, so that everything else has been looked at.
+    if !isOtherShown { try require(.notShown("other-name-had-no-quick-answer-before-the-silence"), "answers") }
 }
 #endif
