@@ -64,15 +64,25 @@ struct RouteReportDisplay: Equatable, Sendable {
         "This VPN reported a route for all \(name(family)) addresses. Zeo did not use it."
     }
 
-    /// What the server offered, one sentence for each family. Nothing for a
-    /// family without an offer or with an unclear one.
-    static func offers(_ metadata: EngineNetworkMetadata) -> [String] {
-        [(IPAddressLiteral.Family.ipv4, metadata.allTrafficIPv4), (.ipv6, metadata.allTrafficIPv6)].compactMap { family, offer in
-            switch offer {
-            case .explicit: reportedAll(family)
-            case .byProtocol: "Zeo received no list of networks to include from this VPN. A VPN of this kind then normally carries all \(name(family)) addresses. Zeo did not do that."
-            case .none, .unclear: nil
-            }
+    /// What the server offered. Nothing for a family without an offer or with
+    /// an unclear one. Without a list, routes of the user are the only ones:
+    /// who has none yet is told where to add them.
+    static func offers(_ metadata: EngineNetworkMetadata, hasAddedRoutes: Bool) -> [String] {
+        let offers = [(IPAddressLiteral.Family.ipv4, metadata.allTrafficIPv4), (.ipv6, metadata.allTrafficIPv6)]
+        let explicit = offers.filter { $0.1 == .explicit }.map { reportedAll($0.0) }
+        guard let traffic = allTraffic(ipv4: metadata.allTrafficIPv4 == .byProtocol, ipv6: metadata.allTrafficIPv6 == .byProtocol) else { return explicit }
+        return explicit + ["Zeo received no list of networks from this VPN. It would normally carry \(traffic), but Zeo does not do that yet."
+            + (hasAddedRoutes ? "" : " Add the networks you need under Routes and DNS in its settings.")]
+    }
+
+    /// "All your traffic" only for both families: the Mac can have IPv6 beside
+    /// a tunnel that has none.
+    static func allTraffic(ipv4: Bool, ipv6: Bool) -> String? {
+        switch (ipv4, ipv6) {
+        case (false, false): nil
+        case (true, false): "all your IPv4 traffic"
+        case (false, true): "all your IPv6 traffic"
+        case (true, true): "all your traffic"
         }
     }
 

@@ -67,7 +67,7 @@ The user accepted all three recommendations on 2026-12-30.
 
 1. **Old profiles.** Recommended: accept weak but working options with a warning that names them, and refuse broken ones. See the table "Old options".
 2. **Server check.** A file that does not say how to tell a server's certificate from a client's allows any holder of a client certificate to play the server. Recommended: Zeo then demands a server certificate. A server whose certificate is not marked as one cannot be used until its administrator fixes it.
-3. **All traffic.** Many OpenVPN servers send `redirect-gateway`. Recommended: connect with the server's own routes and show "This server wants to carry all your traffic. Zeo does not do that yet." If the server sends no other route, the VPN is connected and carries nothing but its own network, and the message says that the server sends no other route that Zeo can use.
+3. **All traffic.** Many OpenVPN servers send `redirect-gateway`. Recommended: connect with the server's own routes and show "This server wants to carry all your traffic. Zeo does not do that yet." If the server sends no other route, the VPN is connected and carries nothing but its own network, and the message says that the server sends no other route that Zeo can use. Changed on 2027-01-01: when the server offers only IPv4 or only IPv6, the message says "all your IPv4 traffic" or "all your IPv6 traffic", because the Mac can have the other kind beside the VPN.
 
 ## Allowed options
 

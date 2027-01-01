@@ -37,7 +37,7 @@ extension AppModel {
         guard let details = ProfileStatusDisplay.current(details, for: state) else { return [] }
         let notes = details.diagnostics.compactMap { OpenVPNNote(rawValue: $0.rawValue) }
         var notices: [StatusCardDisplay.Notice] = []
-        let offered = details.metadata.flatMap(offeredTraffic)
+        let offered = details.metadata.flatMap { RouteReportDisplay.allTraffic(ipv4: $0.allTrafficIPv4.isOffered, ipv6: $0.allTrafficIPv6.isOffered) }
         if offered != nil || notes.contains(.wideRoute) {
             notices.append(.init(
                 kind: .warning,
@@ -54,17 +54,6 @@ extension AppModel {
                 kind: .warning, text: "This server asks to block IPv4, IPv6 or DNS outside the VPN. Zeo does not do that."))
         }
         return notices
-    }
-
-    /// "All your traffic" only when both families are offered: the Mac can have
-    /// IPv6 beside a tunnel that has none. Nil without an offer.
-    private static func offeredTraffic(_ metadata: EngineNetworkMetadata) -> String? {
-        switch (metadata.allTrafficIPv4.isOffered, metadata.allTrafficIPv6.isOffered) {
-        case (false, false): nil
-        case (true, false): "all your IPv4 traffic"
-        case (false, true): "all your IPv6 traffic"
-        case (true, true): "all your traffic"
-        }
     }
 
     func openVPNRecord(_ id: ProfileID) -> OpenVPNRecord? {
