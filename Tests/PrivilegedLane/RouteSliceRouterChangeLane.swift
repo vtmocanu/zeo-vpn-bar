@@ -7,7 +7,7 @@ import VPNCore
 
 /// The case's own route that stands for the Mac's way out: 203.0.113.0/25.
 /// Touched only while it reads back as exactly what the case wrote last.
-private final class LaneWayOut {
+final class LaneWayOut {
     private let table = POSIXRouteTable()
     private(set) var written: RouteRequest?
 

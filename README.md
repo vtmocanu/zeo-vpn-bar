@@ -33,11 +33,11 @@ There are three kinds of builds, all from this source:
 |---|---|
 | Unsigned (Quick Start below) | Look around: add and edit profiles, import a client certificate, define checks, and see example VPNs. **It cannot connect to a VPN.** |
 | [Signed with your own Apple account](docs/build-it-yourself.md) | Connects AnyConnect-compatible and GlobalProtect VPNs, also at the same time, and saves passwords in the Keychain if you ask for it. It installs the VPN's routes that pass its checks, and applies the VPN's DNS settings once you have [approved them](docs/approve-names.md). |
-| Signed, as a test build with OpenVPN | The same, and it is written to import `.ovpn` files and connect with them. **Not tried with a real VPN server.** See [OpenVPN](docs/openvpn.md). In every other build OpenVPN profiles cannot connect. |
+| Signed, as a test build with OpenVPN | The same, and it is written to import `.ovpn` files and connect with them. **The app itself has never connected with OpenVPN, not even to a test server.** See [OpenVPN](docs/openvpn.md). In every other build OpenVPN profiles cannot connect. |
 
 How far this has been tried: two OpenConnect tunnels at the same time, and one GlobalProtect password that was saved, used again after a restart of the app, and forgotten, all with builds signed with the project's own Apple account. Building with another Apple account, and installing an app with its own identifier, have not been tried. The records are in [local verification](docs/live-helper-verification.md).
 
-The code that installs a VPN's routes and uses its names is now in every build. The tests of this version that need administrator rights have not run yet.
+The code that installs a VPN's routes and uses its names is now in every build. Earlier test builds ran it with two real VPNs side by side, and passed root tests with test servers. **The root tests of this version have not run yet**, and nobody has approved a real VPN's names in the app yet.
 
 Also in the app: [automatic reconnect](docs/usage.md#automatic-reconnect), [checks](docs/usage.md#checks) that look up a name, open a connection or ask for a web page on a schedule, [notifications](docs/usage.md#settings-and-notifications), and the [`zeovpn` command line tool](docs/usage.md#command-line). "Everything through this VPN" is planned and cannot be switched on.
 

@@ -496,12 +496,16 @@ public struct ControlDNS: Codable, Equatable, Sendable {
     public let text: String
     /// Pushed servers and domains the helper left out, each with its reason.
     public let skipped: [String]
+    /// Present only while the app warns that none of the DNS servers in use
+    /// answers, in the window's own sentence. An older app never sends it.
+    public let warning: String?
 
-    public init(state: String, hold: String? = nil, text: String, skipped: [String] = []) {
+    public init(state: String, hold: String? = nil, text: String, skipped: [String] = [], warning: String? = nil) {
         self.state = state
         self.hold = hold
         self.text = text
         self.skipped = skipped
+        self.warning = warning
     }
 }
 

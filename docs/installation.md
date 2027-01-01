@@ -36,8 +36,8 @@ With no profiles yet, the main window shows a setup page with three steps. This 
 
 The Development bundle contains `arm64` and `x86_64` app and helper binaries. The helper is embedded at `Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper`, with its launch-daemon property list under `Contents/Library/LaunchDaemons`.
 The separately verified OpenConnect runner is embedded under `Contents/Helpers`.
-OpenConnect profile editing, certificate import and credential UI are present;
-real app connections still need the live helper lane below.
+OpenConnect profile editing, certificate import and credential UI are present,
+but this build cannot connect.
 
 This Development build omits `ZEOVPN_LIVE_XPC`, so it cannot register the daemon and its helper returns without starting a listener. The debug-only fake transport compiles into it, but the app does not construct or use it, and there is no signing fallback. The separate [signed local lane](live-helper-verification.md) supplies the live flag and has measured Apple Development registration, trusted helper health, and two OpenConnect tunnels up at the same time and torn down one after the other. In a separate build the user reported that one GlobalProtect login was saved, used again after a restart of the app, and forgotten. Other credential cases, the reverse disconnect order and negative/dedicated-account acceptance remain open; distribution acceptance is separate. See [Signing configurations](../Configurations/README.md) for build mechanics.
 

@@ -206,7 +206,9 @@ final class RootNetworkSpikeLookupSession {
     /// The child's own lookup boundaries from its reply, when it sent them.
     private(set) var childInterval: (start: Int64, end: Int64)?
 
-    init(request: NetworkSpikeLookupRequest, identity: InvokingIdentity) throws {
+    /// `spawned` gets the client before anything else can fail, for a case
+    /// whose resources confirm that it is gone.
+    init(request: NetworkSpikeLookupRequest, identity: InvokingIdentity, spawned: (LaneChild) throws -> Void = { _ in }) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { throw RootNetworkSpikeFailure.worker }
@@ -229,6 +231,7 @@ final class RootNetworkSpikeLookupSession {
         let child = LaneChild(pid: pid)
         Darwin.close(pair[1])
         do {
+            try spawned(child)
             if request.method != .dscacheutil {
                 try networkSpikeLookupClientSetup(LaneMessage(kind: .setup, body: JSONEncoder().encode(request)), to: pair[0], child: child)
             }

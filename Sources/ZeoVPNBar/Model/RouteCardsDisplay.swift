@@ -19,6 +19,8 @@ struct RouteCardsDisplay: Equatable, Sendable {
         var state: String?
         var parts: [Part] = []
         var notes: [String] = []
+        /// On the names card only.
+        var unused: UnusedNamesDisplay?
     }
 
     let routes: Card
@@ -26,8 +28,9 @@ struct RouteCardsDisplay: Equatable, Sendable {
 
     /// While the attempt is up. `shared` are the addresses that other
     /// connected VPNs have routes for too, `largeShare` what the page says
-    /// about a VPN that takes much of all public addresses.
-    init(_ report: EngineNetworkReport, metadata: EngineNetworkMetadata?, shared: [SharedAddressesDisplay], largeShare: String? = nil,
+    /// about a VPN that takes much of all public addresses, `savedNames` the
+    /// names the user has added in the profile.
+    init(_ report: EngineNetworkReport, metadata: EngineNetworkMetadata?, shared: [SharedAddressesDisplay], largeShare: String? = nil, savedNames: [DNSDomain] = [],
          profileNames: [ProfileID: String]) {
         let texts = RouteReportDisplay(report, ended: false, profileNames: profileNames)
         let overflow = metadata?.overflow ?? []
@@ -47,6 +50,8 @@ struct RouteCardsDisplay: Equatable, Sendable {
                 received("Excluded by the gateway", (metadata.ipv4SplitExclude + metadata.ipv6SplitExclude).map(\.rawValue)),
             ]
         }
+        // Said once: the sentence may already stand below the routes that were left out.
+        if let metadata, !asked.isEmpty { asked[0]?.notes += RouteReportDisplay.offers(metadata, hasAddedRoutes: !report.addedRoutes.isEmpty).filter { !texts.allAddresses.contains($0) } }
         routes.state = largeShare
         routes.parts = asked.compactMap(\.self) + routes.parts + shared.map { Part(title: $0.title, lines: $0.lines, notes: $0.notes) }
         routes.notes = (overflow.contains(.routePrefixes) ? ["The gateway sent more ranges than the app keeps."] : []) + ["The number can differ from the list: one range can need several routes, routes to the VPN's DNS servers count too, and a range that was left out adds none."]
@@ -64,7 +69,10 @@ struct RouteCardsDisplay: Equatable, Sendable {
                 received("DNS servers sent by the gateway", metadata.dnsServers.map(\.rawValue)),
             ].compactMap(\.self) + names.parts
         }
-        names.notes = overflow.subtracting(.routePrefixes).isEmpty ? [] : ["The gateway sent more DNS settings than the app keeps."]
+        names.unused = metadata.flatMap { UnusedNamesDisplay($0, report: report, saved: savedNames) }
+        // The list says it for the search names.
+        let cut = overflow.subtracting(names.unused == nil ? .routePrefixes : [.routePrefixes, .searchDomains])
+        names.notes = cut.isEmpty ? [] : ["The gateway sent more DNS settings than the app keeps."]
         self.names = names
     }
 
@@ -87,7 +95,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
         let skippedTitle = byUser.isEmpty ? "Left out by the helper" : "Skipped routes"
         return Card(
             title: title, summary: summary, problem: texts.failure,
-            parts: added + byUser + (texts.skipped.isEmpty ? [] : [Part(title: skippedTitle, lines: texts.skipped)]),
+            parts: added + byUser + (texts.skipped.isEmpty ? [] : [Part(title: skippedTitle, lines: texts.skipped, notes: texts.allAddresses)]),
             notes: others.isEmpty ? [] : ["Beside them: " + others.joined(separator: ", ") + "."]
         )
     }

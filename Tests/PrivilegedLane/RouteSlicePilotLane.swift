@@ -29,6 +29,7 @@ enum RouteSlicePilotBatch: String, CaseIterable {
         try RootPilotWakeWatch.selfTest()
         try RootConfigurationDaemon.selfTest()
         try NamesCaseOutcome.selfTest()
+        try SilentDNSJudge.selfTest()
     }
 }
 
@@ -724,13 +725,14 @@ struct RootPilotWakeWatch {
     /// Exact: one ordinary block for the domain with exactly the server on the
     /// standard port, none among the scoped queries, and the server nowhere
     /// else. The system leaves the interface name out.
-    static func rendered(_ read: Result<ResolverDump, ResolverRenderingReader.Failure>, tunnel: UInt32) -> Rendered {
+    static func rendered(_ read: Result<ResolverDump, ResolverRenderingReader.Failure>, tunnel: UInt32,
+                         expected: ResolverEntry = RootDNSEvidence.expectedEntry) -> Rendered {
         guard case .success(let dump) = read else { return .unreadable }
         if RootDNSEvidence.renderingClean(dump) { return .clean }
-        let blocks = RootDNSSnapshot.blocks(dump, expected: RootDNSEvidence.expectedEntry, tunnel: tunnel, loopback: if_nametoindex("lo0"))
-        guard blocks.ordinary == 1, blocks.scoped == 0, blocks.serverElsewhere == 0,
+        let blocks = RootDNSSnapshot.blocks(dump, expected: expected, tunnel: tunnel, loopback: if_nametoindex("lo0"))
+        guard expected.servers.count == 1, blocks.ordinary == 1, blocks.scoped == 0, blocks.serverElsewhere == 0,
               // In the whole output, scoped queries included, whatever the domain.
-              dump.resolvers.filter({ $0.nameservers.contains(.ipv4(RootDNSFixture.server)) }).count == 1, let shape = blocks.shape, shape.serversExact,
+              dump.resolvers.filter({ $0.nameservers.contains(.ipv4(expected.servers[0].rawValue)) }).count == 1, let shape = blocks.shape, shape.serversExact,
               shape.port != .other, shape.interface == .none else { return .other }
         return .exact
     }

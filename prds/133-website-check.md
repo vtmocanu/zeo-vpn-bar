@@ -3,8 +3,8 @@
 - **Issue:** [#133](https://github.com/vtmocanu/zeo-vpn-bar/issues/133)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress. M1 is built but not merged: it waits for the interface of PRD #53. The check for a VPN is now [PRD #138](138-website-check-through-a-vpn.md) (2026-12-31).
-- **Depends on:** PRD #48 (merged) and PRD #53 (its interface is not merged yet).
+- **Status:** Done for this Mac (M1, merged on 2026-12-31; its last test on 2027-01-01). The check for a VPN is [PRD #138](138-website-check-through-a-vpn.md) (2026-12-31).
+- **Depends on:** PRD #48 and PRD #53 (both merged for what this needs).
 
 ## Problem
 

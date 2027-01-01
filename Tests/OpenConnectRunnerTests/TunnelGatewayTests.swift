@@ -30,7 +30,7 @@ private final class TunnelGateway: @unchecked Sendable {
         pin = try #require(ServerPin(rawValue: String(cString: fake_gateway_pin(pointer))))
     }
 
-    func start(status: Int32 = 200, headers: String = defaultHeaders, expectHandshakeFailure: Bool = false) {
+    func start(status: Int32 = 200, headers: String = defaultHeaders, isCut: Bool = false, expectHandshakeFailure: Bool = false) {
         Thread {
             var result = fake_gateway_read_request(self.pointer)
             if expectHandshakeFailure {
@@ -39,7 +39,9 @@ private final class TunnelGateway: @unchecked Sendable {
             if !expectHandshakeFailure {
                 if result == 0 && fake_gateway_request_contains(self.pointer, "CONNECT /CSCOSSLC/tunnel") != 1 { result = -EINVAL }
                 if result == 0 && fake_gateway_request_contains(self.pointer, "fixture-cookie") != 1 { result = -EINVAL }
-                if result == 0 { result = headers.withCString { fake_gateway_cstp_response(self.pointer, status, $0) } }
+                if result == 0 {
+                    result = headers.withCString { isCut ? fake_gateway_cstp_cut_response(self.pointer, $0) : fake_gateway_cstp_response(self.pointer, status, $0) }
+                }
             }
             self.responded.signal()
             if self.release.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
@@ -96,13 +98,16 @@ private final class TunnelGateway: @unchecked Sendable {
     /// triggered, then answers a second session, accepts its tunnel request
     /// and never answers, or refuses every new connection. After a silent one
     /// a third session is answered, stays silent, has its cookie refused, or
-    /// finds another server key: then no byte of a request may come.
+    /// finds another server key: then no byte of a request may come. `routes`
+    /// is more XML for the configuration; `cut` ends the text right after it,
+    /// with the length of what is there or without one.
+    enum GlobalProtectCut { case none, withLength, untilClose }
     enum GlobalProtectReconnect { case none, answered, silentTunnel, refused, silentThenAnswered, silentTwice, silentThenRejected, silentThenRekeyed }
-    func startGlobalProtect(suffixes: [String] = ["example.com"], rejectedCookie: Bool = false, offersESP: Bool = false, reconnect: GlobalProtectReconnect = .none) {
+    func startGlobalProtect(suffixes: [String] = ["example.com"], routes: String = "", cut: GlobalProtectCut = .none, rejectedCookie: Bool = false, offersESP: Bool = false, reconnect: GlobalProtectReconnect = .none) {
         Thread {
             let search = suffixes.map { "<member>\($0)</member>" }.joined()
             let steps = [
-                ("POST /ssl-vpn/getconfig.esp", "<response><ip-address>192.0.2.10</ip-address><netmask>255.255.255.0</netmask><mtu>1400</mtu><ssl-tunnel-url>/ssl-tunnel-connect.sslvpn</ssl-tunnel-url><dns><member>192.0.2.53</member></dns><dns-suffix>\(search)</dns-suffix>\(offersESP ? self.espOffer : "")</response>"),
+                ("POST /ssl-vpn/getconfig.esp", "<response><ip-address>192.0.2.10</ip-address><netmask>255.255.255.0</netmask><mtu>1400</mtu><ssl-tunnel-url>/ssl-tunnel-connect.sslvpn</ssl-tunnel-url><dns><member>192.0.2.53</member></dns><dns-suffix>\(search)</dns-suffix>\(offersESP ? self.espOffer : "")\(routes)\(cut == .none ? "</response>" : "")"),
                 ("POST /ssl-vpn/hipreportcheck.esp", "<response><hip-report-needed>no</hip-report-needed></response>"),
             ]
             var result: Int32 = 0
@@ -111,7 +116,10 @@ private final class TunnelGateway: @unchecked Sendable {
                     if result == 0 { result = fake_gateway_read_request(self.pointer) }
                     if result == 0 && fake_gateway_request_contains(self.pointer, request) != 1 { result = -EINVAL }
                     if result == 0 && fake_gateway_request_contains(self.pointer, "fixture-cookie") != 1 { result = -EINVAL }
-                    if result == 0 { result = fake_gateway_respond_status(self.pointer, rejects ? 512 : 200, xml) }
+                    if result == 0 {
+                        let endsWithConnection = cut == .untilClose && request.contains("getconfig")
+                        result = endsWithConnection ? fake_gateway_respond_until_close(self.pointer, xml) : fake_gateway_respond_status(self.pointer, rejects ? 512 : 200, xml)
+                    }
                     if rejects { return }
                 }
                 if result == 0 { result = fake_gateway_read_request(self.pointer) }
@@ -397,12 +405,12 @@ nonisolated(unsafe) private var dataPhaseHookMode = 0
     // again before the receive; a send that completes late or after the
     // stop fails. Each case is forced at its boundary by the test hook.
     dataPhaseHookStop = stop[1]
-    defer { fake_gateway_test_reset(); dataPhaseHookMode = 0 }
-    fake_gateway_test_set_hook { point in
+    defer { fake_gateway_test_reset(gateway.pointer); dataPhaseHookMode = 0 }
+    fake_gateway_test_set_hook(gateway.pointer) { hooked, point in
         guard point == dataPhaseHookPoint else { return }
         switch dataPhaseHookMode {
         case 1: var byte: UInt8 = 1; _ = write(dataPhaseHookStop, &byte, 1)
-        case 2: fake_gateway_test_advance_clock(10_000)
+        case 2: fake_gateway_test_advance_clock(hooked, 10_000)
         default: break
         }
     }
@@ -474,13 +482,16 @@ nonisolated(unsafe) private var dataPhaseHookMode = 0
         defaultDomain: domain, splitDNSDomains: Array(repeating: domain, count: 32),
         ipv4SplitInclude: Array(repeating: v4, count: 64), ipv4SplitExclude: Array(repeating: v4, count: 64),
         ipv6SplitInclude: Array(repeating: v6, count: 64), ipv6SplitExclude: Array(repeating: v6, count: 64),
-        gatewayAddress: IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe")!, overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains]
+        gatewayAddress: IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe")!, overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains],
+        // 32 bytes each: every name and every byte that the list may have.
+        unusedSearchDomains: (0..<32).map { DNSDomain(rawValue: String(format: "s%02d", $0) + String(repeating: "c", count: 24) + ".test")! },
+        moreUnusedSearchDomains: true
     )
     for event in [TunnelRunnerEvent.up(metadata), .metadata(metadata)] {
         let frame = try RunnerFrameCodec.encode(event)
         print("Maximal tunnel metadata sender frame: \(frame.count) bytes")
         #expect(frame.count <= RunnerStream.tunnelToHelper.maximumFrameBytes)
-        #expect(frame.count <= 20_480)
+        #expect(frame.count <= 32_768)
         // Documentation-range addresses are one byte shorter than the global
         // canonical maxima (15 for IPv4, 39 for IPv6). Account for every host,
         // DNS server, gateway and prefix; false also needs one more byte than
@@ -811,6 +822,26 @@ private func mapPushed(
                                           options: lists.options(options), engineProtocol: engineProtocol)
 }
 
+/// Direct calls, for what a server of the tests cannot send.
+@Test func anOfferNeedsAllHeadersToBeSeen() throws {
+    let lists = PushedLists(), include = "X-CSTP-Split-Include", exclude = "X-CSTP-Split-Exclude"
+    #expect(try mapPushed(lists).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, options: ["X-CSTP-Version"]).allTrafficIPv4 == .byProtocol)
+    #expect(try mapPushed(lists, options: ["X-CSTP-Version"]).allTrafficIPv6 == .none)
+    #expect(try mapPushed(lists, options: ["X-CSTP-Split-Tunnel"]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, excludes: ["203.0.113.0/24"], options: ["X-CSTP-Split-DNS", exclude]).allTrafficIPv4 == .byProtocol)
+    // The library skipped an entry, but its header is there.
+    #expect(try mapPushed(lists, options: [include]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, options: [exclude]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: [include]).allTrafficIPv4 == .explicit)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: [include, include]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: [include, exclude]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: [include], engineProtocol: .globalProtect).allTrafficIPv4 == .unclear)
+    let many = [include] + [String](repeating: "X-CSTP-Other", count: 1_023)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: many).allTrafficIPv4 == .explicit)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: many + ["X-CSTP-Other"]).allTrafficIPv4 == .unclear)
+}
+
 @Test func overflowNamesOnlyTheKindThatWasTruncated() throws {
     let lists = PushedLists()
     let routes = (includes: ["198.51.100.0/24"], excludes: ["198.51.100.128/25"])
@@ -819,6 +850,29 @@ private func mapPushed(
     let suffixes = try mapPushed(lists, domain: "example.com vpn.example.com", includes: routes.includes,
                                  excludes: routes.excludes, engineProtocol: .globalProtect)
     #expect(suffixes.overflow == .searchDomains)
+    #expect(suffixes.unusedSearchDomains.map(\.rawValue) == ["vpn.example.com"] && !suffixes.moreUnusedSearchDomains)
+    // In the gateway's order, each once, without the first and the split names.
+    let repeated = try mapPushed(lists, domain: "example.com z.example a.example example.com z.example split.example", splitDNS: ["split.example"],
+                                 engineProtocol: .globalProtect)
+    #expect(repeated.unusedSearchDomains.map(\.rawValue) == ["z.example", "a.example"])
+    let many = (0..<34).map { "n\($0).example" }
+    let full = try mapPushed(lists, domain: many.prefix(33).joined(separator: " "), engineProtocol: .globalProtect)
+    #expect(full.unusedSearchDomains.map(\.rawValue) == Array(many[1...32]) && !full.moreUnusedSearchDomains)
+    let over = try mapPushed(lists, domain: many.joined(separator: " "), engineProtocol: .globalProtect)
+    #expect(over.unusedSearchDomains.map(\.rawValue) == Array(many[1...32]) && over.moreUnusedSearchDomains)
+    // Long names fill the list by their bytes. A later short one still has room.
+    let label = String(repeating: "c", count: 63)
+    let long = (0..<6).map { "l\($0).\(label).\(label).\(label).example" }
+    #expect(long.allSatisfy { $0.utf8.count == 202 })
+    let heavy = try mapPushed(lists, domain: (["example.com"] + long + ["z.example"]).joined(separator: " "), engineProtocol: .globalProtect)
+    #expect(heavy.unusedSearchDomains.map(\.rawValue) == Array(long.prefix(5)) + ["z.example"] && heavy.moreUnusedSearchDomains)
+    // Sent twice, or as a split name too: nothing is left out.
+    for (domain, split) in [("example.com example.com", []), ("example.com split.example", ["split.example"])] as [(String, [String])] {
+        let whole = try mapPushed(lists, domain: domain, splitDNS: split, engineProtocol: .globalProtect)
+        #expect(whole.overflow.isEmpty && whole.unusedSearchDomains.isEmpty && whole.defaultDomain?.rawValue == "example.com")
+    }
+    // An invalid one still ends the connect.
+    #expect(throws: EngineNetworkMetadataError.self) { try mapPushed(lists, domain: "example.com bad_name!", engineProtocol: .globalProtect) }
     #expect(suffixes.ipv4SplitInclude.count == 1 && suffixes.ipv4SplitExclude.count == 1)
     // The option scan counts only DNS headers: its bound is a DNS kind.
     let scan = try mapPushed(lists, includes: routes.includes, excludes: routes.excludes,
@@ -1333,6 +1387,7 @@ func aSilentReconnectAskedForByTheHelperHasItsOwnRescue(engineProtocol: OpenConn
     #expect(metadata.defaultDomain?.rawValue == "example.com")
     #expect(metadata.splitDNSDomains.isEmpty)
     #expect(metadata.overflow == .searchDomains)
+    #expect(metadata.unusedSearchDomains.map(\.rawValue) == ["vpn.example.com", "extra.example.com"])
     try stopTunnel(runner)
     #expect(try tunnelEvent(runner) == .exited(.engineExited))
     try runner.finish(); try gateway.finish()
@@ -1436,5 +1491,224 @@ func aSilentReconnectAskedForByTheHelperHasItsOwnRescue(engineProtocol: OpenConn
         }
     }
     #expect(tls && up && metadata)
+    try runner.finish(); try gateway.finish()
+}
+
+// MARK: How a server says that it carries all traffic
+
+/// What a made-up server sends about routes, and what the runner reports today.
+/// The name says what the server means, for each family.
+private struct RouteOffer: CustomTestStringConvertible, Sendable {
+    let testDescription: String
+    /// Headers of AnyConnect, or XML of GlobalProtect.
+    let sent: String
+    var ipv4: [String] = []
+    var ipv6: [String] = []
+    var ipv4Excluded: [String] = []
+    var isIncomplete = false
+    /// What the runner says about each family.
+    let offers: [AllTrafficOffer]
+
+    init(testDescription: String, sent: String, ipv4: [String] = [], ipv6: [String] = [], ipv4Excluded: [String] = [], isIncomplete: Bool = false,
+         _ ipv4Offer: AllTrafficOffer = .unclear, _ ipv6Offer: AllTrafficOffer = .none) {
+        (self.testDescription, self.sent, self.ipv4, self.ipv6) = (testDescription, sent, ipv4, ipv6)
+        (self.ipv4Excluded, self.isIncomplete, offers) = (ipv4Excluded, isIncomplete, [ipv4Offer, ipv6Offer])
+    }
+
+    func expect(_ metadata: EngineNetworkMetadata, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(metadata.ipv4?.address.rawValue == "192.0.2.10", sourceLocation: sourceLocation)
+        #expect(metadata.ipv6?.address.rawValue == (sent.contains("2001:db8::10") ? "2001:db8::10" : nil), sourceLocation: sourceLocation)
+        #expect(metadata.ipv4SplitInclude.map(\.rawValue) == ipv4, sourceLocation: sourceLocation)
+        #expect(metadata.ipv6SplitInclude.map(\.rawValue) == ipv6, sourceLocation: sourceLocation)
+        #expect(metadata.ipv4SplitExclude.map(\.rawValue) == ipv4Excluded, sourceLocation: sourceLocation)
+        #expect(metadata.ipv6SplitExclude.isEmpty, sourceLocation: sourceLocation)
+        #expect([metadata.allTrafficIPv4, metadata.allTrafficIPv6] == offers, sourceLocation: sourceLocation)
+        #expect(metadata.overflow == (isIncomplete ? .routePrefixes : []), sourceLocation: sourceLocation)
+    }
+}
+
+/// A complete answer of an AnyConnect server without a word about routes.
+private let headersWithoutRoutes = """
+X-CSTP-Version: 1\r
+X-CSTP-Address: 192.0.2.10\r
+X-CSTP-Netmask: 255.255.255.0\r
+X-CSTP-MTU: 1400\r
+
+"""
+private let ipv6Header = "X-CSTP-Address-IP6: 2001:db8::10/64\r\n"
+private let sixtyFourHosts = (0..<64).map { "198.51.100.\($0)/32" }
+
+private func included(_ routes: [String]) -> String {
+    routes.map { "X-CSTP-Split-Include: \($0)\r\n" }.joined()
+}
+
+/// The library keeps the routes in the reverse of the order they came in.
+private let anyConnectOffers = [
+    RouteOffer(testDescription: "no list: IPv4 everything by the protocol", sent: "", .byProtocol),
+    RouteOffer(testDescription: "no list, both addresses: both families by the protocol", sent: ipv6Header, .byProtocol, .byProtocol),
+    RouteOffer(testDescription: "a list for IPv4 only: IPv6 unclear",
+               sent: ipv6Header + included(["198.51.100.0/255.255.255.0"]), ipv4: ["198.51.100.0/24"], .none, .unclear),
+    RouteOffer(testDescription: "a list for IPv6 only: IPv4 unclear",
+               sent: ipv6Header + "X-CSTP-Split-Include-IP6: 2001:db8:1::/64\r\n", ipv6: ["2001:db8:1::/64"], .unclear, .none),
+    RouteOffer(testDescription: "a default route: IPv4 explicit",
+               sent: included(["0.0.0.0/0.0.0.0", "198.51.100.0/255.255.255.0"]), ipv4: ["198.51.100.0/24", "0.0.0.0/0"], .explicit),
+    RouteOffer(testDescription: "both halves: IPv4 explicit",
+               sent: included(["0.0.0.0/128.0.0.0", "128.0.0.0/128.0.0.0"]), ipv4: ["128.0.0.0/1", "0.0.0.0/1"], .explicit),
+    RouteOffer(testDescription: "one half: no offer", sent: included(["0.0.0.0/128.0.0.0"]), ipv4: ["0.0.0.0/1"], .none),
+    RouteOffer(testDescription: "the address 0.0.0.0 alone: no offer",
+               sent: included(["0.0.0.0/255.255.255.255"]), ipv4: ["0.0.0.0/32"], .none),
+    RouteOffer(testDescription: "a default route: IPv6 explicit",
+               sent: ipv6Header + included(["198.51.100.0/24", "::/0"]), ipv4: ["198.51.100.0/24"], ipv6: ["::/0"], .none, .explicit),
+    RouteOffer(testDescription: "both halves: IPv6 explicit",
+               sent: ipv6Header + included(["198.51.100.0/24", "::/1", "8000::/1"]), ipv4: ["198.51.100.0/24"], ipv6: ["8000::/1", "::/1"], .none, .explicit),
+    RouteOffer(testDescription: "only exceptions: IPv4 everything else, by the protocol",
+               sent: "X-CSTP-Split-Exclude: 203.0.113.0/255.255.255.0\r\n", ipv4Excluded: ["203.0.113.0/24"], .byProtocol),
+    // The kept part cannot tell the next two apart from a server with an offer
+    // that was lost: only the mark says that something is missing.
+    RouteOffer(testDescription: "a default route that the limit cut off: unclear",
+               sent: included(["0.0.0.0/0"] + sixtyFourHosts), ipv4: sixtyFourHosts.reversed(), isIncomplete: true),
+    RouteOffer(testDescription: "a default route in a list that the limit cut off: unclear",
+               sent: included(sixtyFourHosts + ["0.0.0.0/0"]),
+               ipv4: ["0.0.0.0/0"] + sixtyFourHosts.dropFirst().reversed(), isIncomplete: true),
+    // The library reads names of headers with their exact letters. This list
+    // is lost without a mark, and only the names of the headers tell it from "no list".
+    RouteOffer(testDescription: "a list under a name in other letters: unclear",
+               sent: "X-CSTP-split-include: 198.51.100.0/255.255.255.0\r\n"),
+    // The limit of this: the library drops a name without the exact "X-CSTP-"
+    // before it says or keeps anything, so nobody can see that this is a list.
+    RouteOffer(testDescription: "only the list under a name all in small letters: not noticed",
+               sent: "x-cstp-split-include: 198.51.100.0/255.255.255.0\r\n", .byProtocol),
+    // The same with an exception of an offer.
+    RouteOffer(testDescription: "a default route and an exception under a name in other letters: unclear",
+               sent: included(["0.0.0.0/0"]) + "X-CSTP-Split-exclude: 203.0.113.0/255.255.255.0\r\n", ipv4: ["0.0.0.0/0"]),
+]
+
+@Test(arguments: anyConnectOffers) private func anAnyConnectServerSaysWhatItCarries(offer: RouteOffer) throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(headers: headersWithoutRoutes + offer.sent); runner.start()
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up(let metadata) = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    offer.expect(metadata)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+/// A proxy that writes all names in small letters brings no connection: the
+/// library finds no MTU. So it never looks like a server without a list.
+@Test func anAnyConnectAnswerWithAllNamesInSmallLettersIsNoConnection() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(headers: (headersWithoutRoutes + included(["198.51.100.0/24"])).lowercased()); runner.start()
+    try startTunnel(runner, gateway)
+    let event = try tunnelEvent(runner)
+    guard case .exited = event else { Issue.record("expected the end, not \(event)"); return }
+    try runner.finish(); try gateway.finish()
+}
+
+/// Without the empty line at the end the library gives up, so a list that the
+/// connection cut off never looks like a short or a missing one.
+@Test(arguments: ["", included(["198.51.100.0/255.255.255.0"]), "X-CSTP-Split-Include: 0.0.0.0/0"])
+func anAnyConnectAnswerThatWasCutOffIsNoConnection(sent: String) throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(headers: headersWithoutRoutes + sent, isCut: true); runner.start()
+    try startTunnel(runner, gateway)
+    let event = try tunnelEvent(runner)
+    guard case .exited = event else { Issue.record("expected the end, not \(event)"); return }
+    try runner.finish(); try gateway.finish()
+}
+
+/// The next answer replaces the routes without a comparison with the first.
+@Test func aReconnectCanTurnAListIntoAnOfferOfEverything() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startReconnect(headers: headersWithoutRoutes); runner.start()
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up(let first) = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    #expect(first.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
+    gateway.triggerReconnect()
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    guard case .metadata(let second) = try tunnelEvent(runner) else { Issue.record("expected reconnected metadata"); return }
+    #expect(second.ipv4SplitInclude.isEmpty)
+    #expect(second.overflow.isEmpty)
+    #expect(first.allTrafficIPv4 == .none && second.allTrafficIPv4 == .byProtocol)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+private func members(_ routes: [String], of element: String = "access-routes") -> String {
+    "<\(element)>" + routes.map { "<member>\($0)</member>" }.joined() + "</\(element)>"
+}
+private let ipv6Element = "<ip-address-v6>2001:db8::10</ip-address-v6>"
+
+/// The library has no rule for a GlobalProtect server without a list, and it
+/// repairs a text that was cut off. So nothing is an offer there for now.
+private let globalProtectOffers = [
+    RouteOffer(testDescription: "no list: unclear", sent: ipv6Element, .unclear, .unclear),
+    RouteOffer(testDescription: "empty lists: unclear", sent: ipv6Element + members([]) + members([], of: "access-routes-v6"), .unclear, .unclear),
+    RouteOffer(testDescription: "a default route: unclear, as the text may have been repaired",
+               sent: ipv6Element + members(["0.0.0.0/0"]), ipv4: ["0.0.0.0/0"], .unclear, .unclear),
+    RouteOffer(testDescription: "both halves: unclear",
+               sent: members(["0.0.0.0/1", "128.0.0.0/1"]), ipv4: ["128.0.0.0/1", "0.0.0.0/1"]),
+    RouteOffer(testDescription: "an IPv6 default route and an IPv4 list: unclear",
+               sent: ipv6Element + members(["198.51.100.0/24"]) + members(["::/0"], of: "access-routes-v6"),
+               ipv4: ["198.51.100.0/24"], ipv6: ["::/0"], .unclear, .unclear),
+    // The address decides about the family, not the element around it.
+    RouteOffer(testDescription: "an IPv6 default route in the element for IPv4: unclear",
+               sent: ipv6Element + members(["::/0"]), ipv6: ["::/0"], .unclear, .unclear),
+    RouteOffer(testDescription: "a default route with exceptions: unclear",
+               sent: members(["0.0.0.0/0"]) + members(["203.0.113.0/24"], of: "exclude-access-routes"),
+               ipv4: ["0.0.0.0/0"], ipv4Excluded: ["203.0.113.0/24"]),
+    RouteOffer(testDescription: "no local network, but no list: unclear",
+               sent: "<no-direct-access-to-local-network>yes</no-direct-access-to-local-network>"),
+    RouteOffer(testDescription: "a default route that the limit cut off: unclear",
+               sent: members(["0.0.0.0/0"] + sixtyFourHosts), ipv4: sixtyFourHosts.reversed(), isIncomplete: true),
+]
+
+@Test(arguments: globalProtectOffers) private func aGlobalProtectServerSaysWhatItCarries(offer: RouteOffer) throws {
+    try expectGlobalProtect(offer, cut: .none)
+}
+
+/// The library repairs a text that ends too early. Nothing in the report tells
+/// a list that was cut off from a short or a missing one: not when the server
+/// itself sent half a text, and not when the connection ended in the middle of
+/// an answer that names no length.
+@Test(arguments: [
+    RouteOffer(testDescription: "cut off before the first route", sent: "<access-ro"),
+    RouteOffer(testDescription: "cut off after the first route",
+               sent: "<access-routes><member>198.51.100.0/24</member><mem", ipv4: ["198.51.100.0/24"]),
+    // The default route is there, and its exceptions are lost.
+    RouteOffer(testDescription: "cut off before the exceptions",
+               sent: members(["0.0.0.0/0"]) + "<exclude-access-ro", ipv4: ["0.0.0.0/0"]),
+], [TunnelGateway.GlobalProtectCut.withLength, .untilClose])
+private func aGlobalProtectTextThatEndsTooEarlyLooksComplete(offer: RouteOffer, cut: TunnelGateway.GlobalProtectCut) throws {
+    try expectGlobalProtect(offer, cut: cut)
+}
+
+private func expectGlobalProtect(_ offer: RouteOffer, cut: TunnelGateway.GlobalProtectCut) throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startGlobalProtect(routes: offer.sent, cut: cut); runner.start()
+    try startTunnel(runner, gateway, engineProtocol: .globalProtect)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up(let metadata) = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    offer.expect(metadata)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
     try runner.finish(); try gateway.finish()
 }

@@ -178,6 +178,11 @@ struct PageRelayTests {
         try #require(bytes.count <= MemoryLayout.size(ofValue: address.sun_path))
         withUnsafeMutableBytes(of: &address.sun_path) { target in bytes.withUnsafeBytes { target.copyMemory(from: $0) } }
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        var on: Int32 = 1
+        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            close(descriptor)
+            throw POSIXError(.EINVAL)
+        }
         var limit = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         let code = withUnsafePointer(to: &address) {
@@ -236,6 +241,25 @@ struct PageRelayTests {
         #expect(server.received == [request])
     }
 
+    @Test("the relay says whether it was told to end or the app's side was closed, and when it closed")
+    func whoEndedIt() async throws {
+        for isTold in [true, false] {
+            let server = try LocalServer(then: .follow), place = try Place()
+            let relay = try Self.relay(to: server.port, place)
+            defer { relay.stop() }
+            let app = try Self.connect(to: relay.path)
+            #expect(await Self.isAdmitted(relay))
+            #expect(relay.closed == nil)
+            let before = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+            if isTold { relay.stop() } else { close(app) }
+            #expect(await relay.whenOver() == (isTold ? .stopped : .appEnded))
+            let closed = try #require(relay.closed)
+            #expect(before <= closed && closed <= clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))
+            if isTold { close(app) }
+            withExtendedLifetime(server) {}
+        }
+    }
+
     @Test("a server that sends too much is cut off")
     func tooMuch() async throws {
         let server = try LocalServer([String(repeating: "a", count: PageRelay.maximumFromServer + 1)]), place = try Place()
@@ -275,9 +299,11 @@ struct PageRelayTests {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
         process.arguments = ["-U", relay.path]
         (process.standardInput, process.standardOutput, process.standardError) = (input, FileHandle.nullDevice, FileHandle.nullDevice)
+        // The relay may have turned it away before the write, and then it is gone.
+        try #require(fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0)
         try process.run()
         defer { process.terminate() }
-        input.fileHandleForWriting.write(Data("stranger\r\n\r\n".utf8))
+        try? input.fileHandleForWriting.write(contentsOf: Data("stranger\r\n\r\n".utf8))
         #expect(await Self.isAdmitted(relay) == false)
         #expect(await relay.finish() == .failed)
         #expect(try place.names.isEmpty)

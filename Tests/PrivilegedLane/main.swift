@@ -496,11 +496,14 @@ do {
         if CommandLine.arguments.count == 3, let batch = RouteSlicePilotBatch(rawValue: CommandLine.arguments[2]) { selection = .pilot(batch) }
         else if let readiness { selection = .readiness(readiness) }
         else if CommandLine.arguments[2] == "network-bound-check" { selection = .boundCheck }
+        else if CommandLine.arguments[2] == "network-website-check" { selection = .websiteCheck }
         // It sends nothing, so it takes no quiescence policy.
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-leave-out" { selection = .leaveOut }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-local-range" { selection = .localRange }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-router-change" { selection = .routerChange }
+        else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-removal-refused" { selection = .refusedRemoval }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-silent-vpn" { selection = .silentVPN }
+        else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-silent-dns" { selection = .silentDNS }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "names-while-connected" { selection = .namesWhileConnected }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "names-approved" { selection = .namesApproved }
         else { report("entry", "fail", "invalid-arguments"); exit(64) }

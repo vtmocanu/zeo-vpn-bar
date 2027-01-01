@@ -92,7 +92,7 @@ struct AuthAgentSetup: Codable {
     let identityFile: String?
     var certificateMode: SyntheticCertificateMode? = nil
     /// Which fixed lane profile the agent connects: absent or 1 is "Profile
-    /// A", 2 is "Profile B" (the M2 two-profile cases run one agent each).
+    /// A", 2 is "Profile B" and 3 "Profile C" (cases with several run one agent each).
     var profileSlot: Int? = nil
     /// Measurement 18's production-readiness batch only: once connected,
     /// sample `engine.status` every 10 ms through the session's lease handle.
@@ -116,16 +116,23 @@ struct AuthAgentSetup: Codable {
     /// Only `true`: the profile leaves out the gateway's routes and has one of
     /// its own, `ownRoute`.
     var ownRouteOnly: Bool? = nil
+    /// Only `true`: the profile has a DNS server of its own, `ownServer`, in
+    /// place of the gateway's.
+    var ownServerOnly: Bool? = nil
 
     static let ownName = "own.fixture.test"
     /// Inside the documentation range that slot A's gateway sends. It holds the
     /// gateway's DNS server and the neighbour that shares its guard.
     static let ownRoute = "192.0.2.48/28"
+    /// That neighbour: the guard and the two host routes are then the same as
+    /// with the gateway's server, and only the resolver entry tells them apart.
+    static let ownServer = RootDNSFixture.partner
 
     /// The fixed lane profiles by slot: ID and display name.
     static let profiles: [Int: (id: ProfileID, name: String)] = [
         1: (ProfileID(rawValue: "00000000-0000-4000-8000-000000000009")!, "Profile A"),
         2: (ProfileID(rawValue: "00000000-0000-4000-8000-00000000000a")!, "Profile B"),
+        3: (ProfileID(rawValue: "00000000-0000-4000-8000-00000000000b")!, "Profile C"),
     ]
     var profile: (id: ProfileID, name: String) { Self.profiles[profileSlot ?? 1]! }
 
@@ -133,7 +140,7 @@ struct AuthAgentSetup: Codable {
         guard let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile",
                                              "certificateMode", "profileSlot", "statusSampling", "longHold", "leftOut",
-                                             "reconnectOnSignal", "approveOnSignal", "takeBackOnSignal", "ownNameOnly", "ownRouteOnly"])
+                                             "reconnectOnSignal", "approveOnSignal", "takeBackOnSignal", "ownNameOnly", "ownRouteOnly", "ownServerOnly"])
         else { throw LaneMessageError.malformedHeader }
         let setup = try JSONDecoder().decode(Self.self, from: bytes)
         var info = stat()
@@ -154,6 +161,7 @@ struct AuthAgentSetup: Codable {
               setup.takeBackOnSignal.map({ $0 && setup.reconnectOnSignal == nil && setup.approveOnSignal == nil && setup.certificateMode == nil }) ?? true,
               setup.ownNameOnly.map({ $0 && setup.certificateMode == nil }) ?? true,
               setup.ownRouteOnly.map({ $0 && setup.certificateMode == nil }) ?? true,
+              setup.ownServerOnly.map({ $0 && setup.certificateMode == nil }) ?? true,
               setup.leftOut.map({ isLeftOut($0) && setup.certificateMode == nil }) ?? true,
               setup.statusSampling.map({ $0 && setup.certificateMode == nil && (setup.profileSlot ?? 1) == 1 }) ?? true
         else { throw LaneMessageError.malformedHeader }
@@ -236,7 +244,7 @@ struct AuthAgentSetup: Codable {
             catch LaneMessageError.malformedHeader {}
         }
         for (key, value) in [("host", "vpn.example.com" as Any), ("port", 0), ("runner", "relative"),
-                             ("host", valid.host + "\0vpn.example.com"), ("profileSlot", 3), ("profileSlot", 0),
+                             ("host", valid.host + "\0vpn.example.com"), ("profileSlot", 4), ("profileSlot", 0),
                              ("arm64Hash", "invalid"), ("pin", "invalid"), ("identityFile", "/fixture/elsewhere.p12"),
                              ("unexpected", true)] {
             var invalid = fields
@@ -252,9 +260,10 @@ struct AuthAgentSetup: Codable {
             let decoded = try? decode(JSONSerialization.data(withJSONObject: fields.merging(extra) { $1 }))
             guard (decoded?.approveOnSignal == true) == isValid else { throw LaneMessageError.ioFailure }
         }
-        // The same for taking back, never beside an approval; and the own name and route.
+        // The same for taking back, never beside an approval; and the own name, route and DNS server.
         for (extra, isValid) in [(["takeBackOnSignal": true], true), (["takeBackOnSignal": false], false), (["ownNameOnly": true], true),
                                  (["ownNameOnly": false], false), (["ownRouteOnly": true], true), (["ownRouteOnly": false], false),
+                                 (["ownServerOnly": true], true), (["ownServerOnly": false], false),
                                  (["takeBackOnSignal": true, "approveOnSignal": true], false)] {
             guard ((try? decode(JSONSerialization.data(withJSONObject: fields.merging(extra) { $1 }))) != nil) == isValid else { throw LaneMessageError.ioFailure }
         }
@@ -354,7 +363,8 @@ func runAuthAgent() async throws {
         endpoints: [endpoint], backendExtension: .openConnect(settings),
         networkPolicyExtension: NetworkPolicy.leavingOut((setup.leftOut ?? []).compactMap(IPPrefix.init(rawValue:)),
             adding: setup.ownRouteOnly == true ? [AuthAgentSetup.ownRoute].compactMap(IPPrefix.init(rawValue:)) : [],
-            names: setup.ownNameOnly == true ? [AuthAgentSetup.ownName].compactMap(DNSDomain.init(rawValue:)) : [], servers: [],
+            names: setup.ownNameOnly == true ? [AuthAgentSetup.ownName].compactMap(DNSDomain.init(rawValue:)) : [],
+            servers: setup.ownServerOnly == true ? [AuthAgentSetup.ownServer].compactMap(IPAddressLiteral.init(rawValue:)) : [],
             usesGatewayRoutes: setup.ownRouteOnly != true, usesGatewayNames: setup.ownNameOnly != true))
     try await store.upsert(profile)
     let credentials = CredentialStore(backend: InMemoryCredentialBackend())

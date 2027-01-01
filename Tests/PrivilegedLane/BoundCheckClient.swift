@@ -41,6 +41,10 @@ enum BoundCheckOrder: Codable, Equatable {
     case control(address: String)
     /// Closes every socket except the held ones.
     case close
+    /// PRD #138's root case, which uses the same process.
+    case website(WebsiteCheckOrder)
+    /// PRD #4's case for a silent DNS server, which uses it as well.
+    case silentDNS(SilentDNSOrder)
 }
 
 /// What one call on a socket returned: 0, or the error number. Nil for a call
@@ -77,6 +81,8 @@ struct BoundCheckReply: Codable, Equatable {
     /// After `endChecks`: whether the runs have let go of their sockets.
     var areSocketsClosed: Bool?
     var probes: [BoundCheckProbe]?
+    var website: WebsiteCheckReply?
+    var silentDNS: SilentDNSRound?
 }
 
 /// The client: one order, one reply, until the stop message.
@@ -112,6 +118,8 @@ private actor BoundCheckClient {
     private var finished = 0
     private var open: [Socket] = []
     private var held: [[Socket]] = []
+    private let website = WebsiteCheckClient()
+    private let silentDNS = SilentDNSClient()
 
     func follow(_ order: BoundCheckOrder) async throws -> BoundCheckReply {
         switch order {
@@ -164,6 +172,10 @@ private actor BoundCheckClient {
         case .close:
             defer { open = [] }
             return BoundCheckReply(probes: open.map(closed))
+        case .website(let order):
+            return BoundCheckReply(website: try await website.follow(order))
+        case .silentDNS(let order):
+            return BoundCheckReply(silentDNS: try await silentDNS.follow(order))
         }
     }
 

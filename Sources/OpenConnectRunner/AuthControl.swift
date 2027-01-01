@@ -5,7 +5,8 @@ import Foundation
 import VPNCore
 
 /// The watcher owns incoming frames after the initial command. Cancellation
-/// writes the command pipe and shuts down an owned TCP duplicate. Replacement and
+/// writes the command pipe and shuts down an owned TCP duplicate; a stop of a
+/// standing tunnel does the second only after `goodbyeLimit`. Replacement and
 /// detachment share the watcher lock; each candidate detaches before freeing
 /// vpninfo. The watcher joins before the auth or tunnel session returns.
 final class AuthControl: @unchecked Sendable {
@@ -45,6 +46,15 @@ final class AuthControl: @unchecked Sendable {
     private var pauseWritten: Pause?
     /// Connected, and no repair of the connection has begun.
     private var isStanding = false
+    /// How long the library may take to end a standing session on the gateway
+    /// after a stop. Well below the helper's own limit for the runner's end.
+    static let goodbyeLimit = DispatchTimeInterval.seconds(2)
+    private let goodbyeLimit: DispatchTimeInterval
+    /// AnyConnect opens a TCP connection after the first only to repair it, and
+    /// says goodbye on the one it has. GlobalProtect signs out on a new one.
+    private let newConnectionIsRepair: Bool
+    private enum Goodbye { case none, underway, over }
+    private var goodbye = Goodbye.none
     private var wakeReader: Int32 = -1
     private var wakeWriter: Int32 = -1
     // Charged only on the library thread; excess diagnostics never reach I/O.
@@ -52,11 +62,14 @@ final class AuthControl: @unchecked Sendable {
 
     init(
         descriptor: Int32, secrets: RunnerSecretHandoff? = nil,
+        goodbyeLimit: DispatchTimeInterval = AuthControl.goodbyeLimit, newConnectionIsRepair: Bool = true,
         trace: @escaping @Sendable (String) -> Void = { _ in },
         diagnosticClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) throws {
         self.descriptor = descriptor
         self.secrets = secrets
+        self.goodbyeLimit = goodbyeLimit
+        self.newConnectionIsRepair = newConnectionIsRepair
         self.trace = trace
         diagnosticBudget = RunnerStreamBudget(
             framesPerSecond: EngineRunnerProtocolContract.diagnosticFramesPerSecond,
@@ -135,7 +148,7 @@ final class AuthControl: @unchecked Sendable {
                         try frame.withUnsafeBytes { decoded = try RunnerFrameCodec.decodeTunnelCommand($0) }
                         guard let command = decoded.take() else { throw RunnerProtocolError.invalidBody }
                         switch consume command {
-                        case .stop: self.endInput(protocolViolation: false)
+                        case .stop: self.stop()
                         case .tunnelStart: self.endInput(protocolViolation: true)
                         case .openVPNStart: self.endInput(protocolViolation: true)
                         case .reconnect(let deadline):
@@ -183,11 +196,58 @@ final class AuthControl: @unchecked Sendable {
         }.start()
     }
 
+    /// The helper's stop. A connection that stands is left open: the library
+    /// takes the cancel, ends its loop, which carries no packet from then on,
+    /// and tells the gateway that the session is over. AnyConnect does so on
+    /// the connection it has, GlobalProtect on a new one. After the limit, and
+    /// at once when nothing stands, the end is forced.
+    private func stop() {
+        condition.lock()
+        let begins = !finished && !cancelled && !violation && isStanding && pauseWritten == nil && commandPipe >= 0
+            && copenconnect_cancel(commandPipe) == 0
+        if begins {
+            cancelled = true
+            goodbye = .underway
+            trace("goodbye.begin")
+            condition.broadcast()
+        }
+        condition.unlock()
+        guard begins else { return endInput(protocolViolation: false) }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + goodbyeLimit) { [weak self] in
+            self?.endInput(protocolViolation: false)
+        }
+    }
+
+    /// What the library finds while it says goodbye is not why the session
+    /// ended.
+    var hasBegunGoodbye: Bool {
+        condition.lock(); defer { condition.unlock() }
+        return goodbye != .none
+    }
+
+    /// The library says that GlobalProtect's connection is broken and that it
+    /// makes a new one. A stop that comes later finds nothing standing, and
+    /// one that came first does not wait for a goodbye. For AnyConnect the
+    /// same message can mean its UDP session; there the new connection tells.
+    func repairBegins() {
+        condition.lock()
+        defer { condition.unlock() }
+        guard !newConnectionIsRepair else { return }
+        isStanding = false
+        if goodbye == .underway { forceEnd(protocolViolation: false) }
+    }
+
     private func endInput(protocolViolation: Bool) {
         condition.lock()
         defer { condition.unlock() }
+        forceEnd(protocolViolation: protocolViolation)
+    }
+
+    /// With the lock held.
+    private func forceEnd(protocolViolation: Bool) {
         guard !finished else { return }
         cancelled = true
+        if goodbye == .underway { goodbye = .over }
         trace("watcher.endInput")
         violation = violation || protocolViolation
         condition.broadcast()
@@ -383,7 +443,12 @@ final class AuthControl: @unchecked Sendable {
         if interruptSocket >= 0 { close(interruptSocket) }
         interruptSocket = owned
         trace("socket.captured")
-        if cancelled {
+        if newConnectionIsRepair {
+            isStanding = false
+            if goodbye == .underway { goodbye = .over }
+        }
+        // The connection that GlobalProtect says goodbye on may be made.
+        if cancelled, goodbye != .underway {
             _ = shutdown(interruptSocket, SHUT_RDWR)
             // Before connect, shutdown may return ENOTCONN. Re-arm the pipe
             // so cancellable_connect observes cancel before starting TLS.

@@ -28,8 +28,17 @@ struct RootRouteSliceMember {
     /// Its gateway pushes slot A's DNS and stays for this many connections,
     /// so that an approval for it also holds for a later one.
     var connections: Int? = nil
+    /// Its gateway pushes slot A's DNS, answers it from inside the tunnel, and
+    /// stops and goes on answering when the lane says so.
+    var silencesDNS = false
+    /// Its gateway pushes names, so an approval in the app decides about them.
+    var pushesNames: Bool { connections != nil || silencesDNS }
     /// Its gateway answers `FixtureCheckQuestion` from inside the tunnel.
     var answersCheck = false
+    /// The servers behind its gateway, for each of its connections in turn.
+    var websites: [WebsiteCheckServers] = []
+    /// It stays for a case that can last longer than two minutes.
+    var staysLong = false
 
     var profileID: ProfileID { AuthAgentSetup.profiles[slot]!.id }
 }
@@ -53,11 +62,14 @@ final class RootRouteSliceParticipant {
     var adjustAgent: (inout AuthAgentSetup) -> Void = { _ in }
     fileprivate var ready: RootGatewayReady?
     fileprivate var connectionCount = 0
+    /// What the present connection's gateway serves.
+    fileprivate(set) var website: WebsiteCheckServers?
     var gateway: (child: LaneChild, channel: Int32)?
     var agent: (child: LaneChild, channel: Int32)?
     var relay: RootAgentRelay?
     var interface: String?
     var launch: RootRuntimeProcesses.Launch?
+    fileprivate var hasProbe = false
     init(member: RootRouteSliceMember, files: RootLaneFiles) { self.member = member; self.files = files }
 }
 
@@ -90,13 +102,131 @@ final class RootRouteSliceMulti {
     /// verified runner. Returns the utun's name.
     @discardableResult
     func connect(_ index: Int) throws -> String {
+        let participant = participants[index], member = participant.member
+        let interfacesBefore = resources.interfaceNames.count
+        let launchesBefore = environment.processes.launched.count
+        let (gateway, agent, relay, standing) = try begin(participant)
+        // Last: the gateway waits only for a time for the sign-in, and one
+        // that comes earlier stays in its listener's queue.
+        if participant.connectionCount > 1, standing != nil {
+            do { try LaneMessage(kind: .progress, body: Data("next-connection".utf8)).write(to: gateway.channel) }
+            catch { reportGatewayEnding(gateway); throw error }
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(120))
+        while !relay.hasConnected && !relay.hasFailed && relay.terminalProgress == nil && ContinuousClock.now < deadline {
+            guard !cancellation.isRequested else { throw RootRunFailure.interrupted }
+            guard try agent.child.poll() == nil else {
+                reportGatewayEnding(gateway)
+                throw journeyFailure("m2-agent-exited-before-connect", relay, as: .childExit)
+            }
+            guard try gateway.child.poll() == nil else {
+                reportGatewayEnding(gateway)
+                throw journeyFailure("m2-gateway-exited-before-connect", relay, as: .childExit)
+            }
+            Thread.sleep(forTimeInterval: 0.025)
+        }
+        guard relay.hasConnected, !relay.hasFailed, relay.terminalProgress == nil else {
+            // The sign-in can have failed because the gateway ended.
+            reportGatewayEnding(gateway)
+            throw journeyFailure("m2-connect", relay)
+        }
+        try waitForTunnel(gateway)
+        let launches = environment.processes.launched
+        guard launches.count == launchesBefore + 1, let launch = launches.last,
+              let process = environment.processes.inspect(launch.pid),
+              process.realUID == launch.uid, process.effectiveUID == launch.uid,
+              process.executablePath == launch.path else {
+            throw noted(RootJourneyFailure.runnerIdentity, "new-runners-\(launches.count - launchesBefore)")
+        }
+        try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
+        try verifyRootStagedGeneration(launch.path, root: root)
+        participant.launch = launch
+        // By position: a member that connects again can get its old name.
+        let added = resources.interfaceNames.dropFirst(interfacesBefore)
+        guard added.count == 1, let name = added.first, if_nametoindex(name) != 0 else {
+            throw noted(RouteSliceMultiFailure.interface, "new-interfaces-\(added.count)")
+        }
+        try KernelInterfaceSnapshot.read(name).requireHostAddresses([IPAddressLiteral(rawValue: member.tunnelAddress)!], mtu: 1400)
+        participant.interface = name
+        return name
+    }
+
+    /// The gateway's word that the tunnel stands. Any other whole word can be
+    /// its last one.
+    private func waitForTunnel(_ gateway: (child: LaneChild, channel: Int32)) throws {
+        guard let message = try? LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(15))) else {
+            reportGatewayEnding(gateway)
+            throw noted(AgentReadinessFailure.missingReady)
+        }
+        guard message.kind == .progress, message.body == Data("tunnel-established".utf8) else {
+            reportGatewayEnding(gateway, read: message)
+            throw noted(AgentReadinessFailure.malformedReady)
+        }
+    }
+
+    /// Writes down the last word of a gateway that ended by itself. Only for a
+    /// case that fails already; what it finds changes nothing in the result.
+    private func reportGatewayEnding(_ gateway: (child: LaneChild, channel: Int32), read first: LaneMessage? = nil) {
+        func ending(_ message: LaneMessage?) -> GatewayEnding? {
+            guard let message, message.kind == .progress else { return nil }
+            return GatewayEnding(text: String(decoding: message.body, as: UTF8.self))
+        }
+        var found = ending(first)
+        // Before it there can be the word that a tunnel stands.
+        for _ in 0..<2 where found == nil {
+            guard let message = try? LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(1))) else { break }
+            found = ending(message)
+        }
+        // A gateway that still runs has no last word.
+        let status = try? gateway.child.poll()
+        if let found { ZeoVPNPrivilegedLane.report("gateway-ending", "observed", found.text) } else if let status, status != nil { ZeoVPNPrivilegedLane.report("gateway-ending", "observed", "reason-unknown") }
+    }
+
+    /// Member `index` signs in, and its start is refused by the helper, which
+    /// starts nothing for it. Returns the helper's answer to the start. The
+    /// gateway waits for a tunnel that never comes, and ends with an error.
+    func refusedStart(_ index: Int) throws -> PrivilegedIPCErrorCode? {
         let participant = participants[index]
+        let interfacesBefore = resources.interfaceNames.count, launchesBefore = environment.processes.launched.count
+        let (gateway, agent, relay, _) = try begin(participant)
+        func wait(_ limit: Duration, _ step: String, _ holds: () throws -> Bool) throws {
+            let end = ContinuousClock.now.advanced(by: limit)
+            while try !holds() {
+                guard !cancellation.isRequested else { throw RootRunFailure.interrupted }
+                guard ContinuousClock.now < end else { throw journeyFailure(step, relay) }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+        }
+        do {
+            try wait(.seconds(60), "start-neither-refused-nor-made") { relay.hasConnected || relay.terminalProgress != nil || relay.hasFailed }
+            guard !relay.hasConnected, relay.terminalProgress == .failed else { throw journeyFailure("start-not-refused", relay) }
+            try relay.finish(expectedAgentFailure: true)
+            try wait(.seconds(15), "refused-agent-remained") { try agent.child.poll() != nil }
+            try wait(.seconds(30), "refused-gateway-remained") { try gateway.child.poll() != nil }
+            guard environment.processes.launched.count == launchesBefore, resources.interfaceNames.count == interfacesBefore else {
+                throw journeyFailure("refused-start-left-something", relay)
+            }
+        } catch {
+            reportGatewayEnding(gateway)
+            throw error
+        }
+        // A gateway that ended too early can look like a start that was refused.
+        if participant.recorder.startRefusal == nil { reportGatewayEnding(gateway) }
+        relay.invalidate()
+        participant.agent = nil; participant.relay = nil; participant.gateway = nil; participant.ready = nil
+        return participant.recorder.startRefusal
+    }
+
+    /// Starts a member's gateway, unless one for several connections still
+    /// stands, and its agent, which then signs in.
+    private func begin(_ participant: RootRouteSliceParticipant) throws
+        -> (gateway: (child: LaneChild, channel: Int32), agent: (child: LaneChild, channel: Int32), relay: RootAgentRelay,
+            standing: (child: LaneChild, channel: Int32)?) {
         let member = participant.member
         let files = participant.files
         // A member that connects again has its probe already.
-        if participant.launch == nil { try files.copyProbe(from: source, invokingUID: invoking.uid) }
-        let interfacesBefore = resources.interfaceNames.count
-        let launchesBefore = environment.processes.launched.count
+        if !participant.hasProbe { try files.copyProbe(from: source, invokingUID: invoking.uid) }
+        participant.hasProbe = true
         let gateway: (child: LaneChild, channel: Int32), ready: RootGatewayReady
         participant.recorder = RouteSliceStatusRecorder()
         // Only a gateway for several connections is still there.
@@ -107,11 +237,15 @@ final class RootRouteSliceMulti {
             var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": false,
                                                "splitIncludes": member.includes, "tunnelAddress": member.tunnelAddress]
             if member.freezes { gatewaySetup["freezes"] = true }
+            if member.staysLong { gatewaySetup["longHold"] = true }
+            if member.silencesDNS { gatewaySetup["fixtureDNS"] = true; gatewaySetup["silencesDNS"] = true }
             if member.answersCheck { gatewaySetup["answersCheck"] = true }
+            participant.website = member.websites.indices.contains(participant.connectionCount) ? member.websites[participant.connectionCount] : nil
+            if let website = participant.website { gatewaySetup["website"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(website)) }
             if let connections = member.connections { gatewaySetup["fixtureDNS"] = true; gatewaySetup["connections"] = connections }
             try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gateway.channel)
             let readyMessage = try LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(15)))
-            guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
+            guard readyMessage.kind == .setup else { throw noted(RootJourneyFailure.gatewaySetup) }
             ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: false)
             participant.ready = ready
         }
@@ -120,54 +254,27 @@ final class RootRouteSliceMulti {
                                               fixture: fixture)
         participant.agent = agent
         do { try waitForAgentReady(descriptor: agent.channel, lifetime: .seconds(15)) }
-        catch { _ = try agent.child.killAndReap(); throw error }
+        catch { _ = try agent.child.killAndReap(); throw noted(error, "agent-not-ready") }
         guard let arm = identity.codeDirectoryHashes[.arm64], let x86 = identity.codeDirectoryHashes[.x86_64] else {
-            throw RootJourneyFailure.runnerIdentity
+            throw noted(RootJourneyFailure.runnerIdentity)
         }
         var setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path, arm64Hash: arm.hex, x86Hash: x86.hex,
                                    host: ready.host, port: ready.port, pin: ready.pin, identityFile: nil)
         setup.profileSlot = member.slot
         if !member.leftOut.isEmpty { setup.leftOut = member.leftOut }
         if member.freezes { setup.longHold = true; setup.reconnectOnSignal = true }
-        if member.connections != nil { setup.longHold = true }
+        if member.pushesNames || member.staysLong { setup.longHold = true }
         participant.adjustAgent(&setup)
         let recorder = participant.recorder
         // An approval belongs to a user, so the helper must know who asks.
-        let router = member.connections == nil ? HelperServiceFactory.makeRouter(sharing: helper)
+        let router = !member.pushesNames ? HelperServiceFactory.makeRouter(sharing: helper)
             : HelperServiceFactory.makeRouter(sharing: helper, clientUID: invoking.uid)
         let relay = RootAgentRelay(descriptor: agent.channel, router: router,
                                    observeReply: { try recorder.observe($0) })
         participant.relay = relay
         relay.start(lifetime: .seconds(setup.longHold == true ? 660 : 180))
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agent.channel)
-        // Last: the gateway waits only ten seconds for the sign-in, and one
-        // that comes earlier stays in its listener's queue.
-        if participant.connectionCount > 1, standing != nil {
-            try LaneMessage(kind: .progress, body: Data("next-connection".utf8)).write(to: gateway.channel)
-        }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(120))
-        while !relay.hasConnected && !relay.hasFailed && relay.terminalProgress == nil && ContinuousClock.now < deadline {
-            guard !cancellation.isRequested else { throw RootRunFailure.interrupted }
-            guard try agent.child.poll() == nil else { throw journeyFailure("m2-agent-exited-before-connect", relay, as: .childExit) }
-            guard try gateway.child.poll() == nil else { throw journeyFailure("m2-gateway-exited-before-connect", relay, as: .childExit) }
-            Thread.sleep(forTimeInterval: 0.025)
-        }
-        guard relay.hasConnected, !relay.hasFailed, relay.terminalProgress == nil else { throw journeyFailure("m2-connect", relay) }
-        try waitForFixedProgress(descriptor: gateway.channel, code: "tunnel-established", lifetime: .seconds(15))
-        let launches = environment.processes.launched
-        guard launches.count == launchesBefore + 1, let launch = launches.last,
-              let process = environment.processes.inspect(launch.pid),
-              process.realUID == launch.uid, process.effectiveUID == launch.uid,
-              process.executablePath == launch.path else { throw RootJourneyFailure.runnerIdentity }
-        try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
-        try verifyRootStagedGeneration(launch.path, root: root)
-        participant.launch = launch
-        // By position: a member that connects again can get its old name.
-        let added = resources.interfaceNames.dropFirst(interfacesBefore)
-        guard added.count == 1, let name = added.first, if_nametoindex(name) != 0 else { throw RouteSliceMultiFailure.interface }
-        try KernelInterfaceSnapshot.read(name).requireHostAddresses([IPAddressLiteral(rawValue: member.tunnelAddress)!], mtu: 1400)
-        participant.interface = name
-        return name
+        return (gateway, agent, relay, standing)
     }
 
     /// Disconnects member `index` cooperatively and waits until its runner is
@@ -175,20 +282,22 @@ final class RootRouteSliceMulti {
     func disconnect(_ index: Int) throws {
         let participant = participants[index]
         guard let agent = participant.agent, let relay = participant.relay, let gateway = participant.gateway,
-              let launch = participant.launch, let interface = participant.interface else { throw RouteSliceMultiFailure.disconnect }
+              let launch = participant.launch, let interface = participant.interface else { throw noted(RouteSliceMultiFailure.disconnect) }
         let outcome = try agent.child.stop()
-        guard outcome == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else { throw RootJourneyFailure.childExit }
+        guard outcome == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else { throw noted(RootJourneyFailure.childExit, "agent-" + outcome.text) }
         try relay.finish()
-        guard relay.terminalProgress == .disconnected else { throw RootJourneyFailure.engineTeardown }
+        guard relay.terminalProgress == .disconnected else { throw noted(RootJourneyFailure.engineTeardown, relay.stateLabel) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-        func gone() -> Bool {
-            environment.processes.recordedExit(launch.pid) != nil && if_nametoindex(interface) == 0
-                && (try? POSIXEngineProcesses().processes(ownedBy: launch.uid).isEmpty) == true
+        /// What is still there, in this order; nil when nothing is.
+        func left() -> String? {
+            if environment.processes.recordedExit(launch.pid) == nil { return "runner-not-reaped" }
+            if if_nametoindex(interface) != 0 { return "interface-remains" }
+            return (try? POSIXEngineProcesses().processes(ownedBy: launch.uid).isEmpty) == true ? nil : "processes-remain-or-unreadable"
         }
-        while !gone() && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
-        guard gone() else { throw RootJourneyFailure.engineTeardown }
+        while left() != nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        if let found = left() { throw noted(RootJourneyFailure.engineTeardown, found) }
         if participant.connectionCount >= participant.member.connections ?? 1 {
-            try stopLaneFixture(gateway.child, channel: gateway.channel)
+            do { try stopLaneFixture(gateway.child, channel: gateway.channel) } catch { reportGatewayEnding(gateway); throw error }
             participant.gateway = nil
             participant.ready = nil
         }
@@ -215,8 +324,9 @@ final class RootRouteSliceMulti {
         while (helper.engineSupervisor.hasActiveEngines || !environment.processes.isClean) && ContinuousClock.now < deadline {
             Thread.sleep(forTimeInterval: 0.01)
         }
-        guard !helper.engineSupervisor.hasActiveEngines, environment.processes.isClean,
-              resources.interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }) else { throw RootJourneyFailure.engineTeardown }
+        guard !helper.engineSupervisor.hasActiveEngines else { throw noted(RootJourneyFailure.engineTeardown, "engine-remains") }
+        guard environment.processes.isClean else { throw noted(RootJourneyFailure.engineTeardown, "processes-not-clean") }
+        guard resources.interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }) else { throw noted(RootJourneyFailure.engineTeardown, "interface-remains") }
     }
 }
 
@@ -227,16 +337,17 @@ final class RootRouteSliceMulti {
 func rootRouteSliceMultiJourney(
     invoking: InvokingIdentity, source: String, owner: RootResources, fixture: String, runner: URL, identity: RunnerCodeIdentity,
     cancellation: LaneCancellation, members: [RootRouteSliceMember], extraResolvers: [IPAddressLiteral] = [],
-    body: (RootRouteSliceMulti) throws -> Void
+    seams: (inout EngineEnvironment) -> Void = { _ in }, body: (RootRouteSliceMulti) throws -> Void
 ) throws {
-    guard (1...2).contains(members.count), Set(members.map(\.slot)).count == members.count,
+    guard (1...3).contains(members.count), Set(members.map(\.slot)).count == members.count,
           Set(members.map(\.tunnelAddress)).count == members.count else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()
     let participants = try members.map { RootRouteSliceParticipant(member: $0, files: try owner.history.withholdingOnError { try RootLaneFiles(identity: invoking) }) }
     let helperFiles = participants[0].files
     let environment = RootRuntimeEnvironment(runner: runner, root: helperFiles.path, resources: resources,
-                                             extraResolvers: extraResolvers, fixtureDNS: members.contains { $0.connections != nil })
+                                             extraResolvers: extraResolvers, fixtureDNS: members.contains(where: \.pushesNames),
+                                             seams: seams)
     var coordinator: LeaseCoordinator?
     func cleanUpOnce() throws {
         try resources.cleanUp(files: helperFiles, stopEngines: {}, enginesGone: {
@@ -287,13 +398,17 @@ enum RootRouteSliceMultiEvidence {
     /// machine's own: inside both of its members' includes.
     static let resolver = IPAddressLiteral(rawValue: "203.0.113.53")!
     static var resolverHost: IPPrefix { IPPrefix(rawValue: "203.0.113.53/32")! }
+    /// The second one, of the case whose old protection is not removed.
+    static let secondResolver = IPAddressLiteral(rawValue: "203.0.113.54")!
+    static var secondResolverHost: IPPrefix { IPPrefix(rawValue: "203.0.113.54/32")! }
+    static var hosts: [IPPrefix] { [resolverHost, secondResolverHost] }
 
     static func fixtureRows(_ routes: [KernelRoute]) -> [KernelRoute] {
-        routes.filter { prefixes.contains($0.prefix) || $0.prefix == resolverHost }
+        routes.filter { prefixes.contains($0.prefix) || hosts.contains($0.prefix) }
     }
     /// Defaults and marked rows outside every M2 fixture key.
     static func protected(_ routes: [KernelRoute]) -> [String] {
-        routes.filter { $0.prefix.length == 0 || ($0.hasProtocolMarker && !prefixes.contains($0.prefix) && $0.prefix != resolverHost) }
+        routes.filter { $0.prefix.length == 0 || ($0.hasProtocolMarker && !prefixes.contains($0.prefix) && !hosts.contains($0.prefix)) }
             .map { "\($0.prefix.rawValue) \($0.gateway) \($0.interfaceIndex) \($0.flags)" }.sorted()
     }
     /// No fixture row, and no real system resolver inside a fixture prefix
@@ -463,12 +578,13 @@ enum RootRouteSliceMultiCases {
 
 /// Creates two owned feth units, pairs them and brings both up, recording
 /// each identity with `resources` first so its cleanup destroys exactly
-/// those. Addresses are the caller's.
-func rootRouteSliceFethPair(_ resources: RootResources, caseName: String) throws -> [(unit: UInt32, index: UInt32)] {
+/// those. Addresses are the caller's. A case that has destroyed a pair names
+/// its units in `avoiding`: one unit is recorded once in a run.
+func rootRouteSliceFethPair(_ resources: RootResources, caseName: String, avoiding used: [UInt32] = []) throws -> [(unit: UInt32, index: UInt32)] {
     var owned: [(unit: UInt32, index: UInt32)] = []
     for _ in 0..<2 {
         guard let unit = (UInt32(4096)...UInt32(4223)).first(where: { u in
-            if_nametoindex("feth\(u)") == 0 && !owned.contains(where: { $0.unit == u })
+            if_nametoindex("feth\(u)") == 0 && !used.contains(u) && !owned.contains(where: { $0.unit == u })
         }) else { throw RouteSliceCaseFailure.baseline }
         guard zeovpn_lane_feth_clone(unit, 1, 0) == 0 else { throw RouteSliceCaseFailure.unavailable }
         let index = if_nametoindex("feth\(unit)")

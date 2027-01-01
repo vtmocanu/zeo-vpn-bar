@@ -39,6 +39,9 @@ struct fake_gateway {
     int monitoring, monitor_pipe[2], monitor_result;
     atomic_uint connections;
     atomic_int stage;
+    /* Test seams of the in-tunnel phase, for this gateway only. */
+    _Atomic int64_t clock_offset;
+    void (*_Atomic hook)(fake_gateway *g, int point);
     gnutls_pk_algorithm_t key_algorithm;
     unsigned int key_bits;
     uint64_t keygen_microseconds;
@@ -252,6 +255,15 @@ int fake_gateway_read_request(fake_gateway *g)
     return -EMSGSIZE;
 }
 
+int fake_gateway_wait_next_client(fake_gateway *g, int timeout_ms)
+{
+    struct pollfd ready = { .fd = g->listener, .events = POLLIN };
+    int r;
+    do { r = poll(&ready, 1, timeout_ms); } while (r < 0 && errno == EINTR);
+    if (r <= 0) return r == 0 ? -ETIMEDOUT : -errno;
+    return ready.revents & POLLIN ? 0 : -EIO;
+}
+
 int fake_gateway_request_contains(const fake_gateway *g, const char *text)
 {
     return strstr(g->request, text) != NULL;
@@ -260,6 +272,29 @@ int fake_gateway_request_contains(const fake_gateway *g, const char *text)
 unsigned int fake_gateway_request_bytes(const fake_gateway *g)
 {
     return (unsigned int)g->request_length;
+}
+
+int fake_gateway_saw_client_hello(const fake_gateway *g)
+{
+    return g->session && gnutls_handshake_get_last_in(g->session) != (gnutls_handshake_description_t)-1;
+}
+
+int fake_gateway_client_closing(const fake_gateway *g)
+{
+    struct pollfd client = { .fd = g->client, .events = POLLIN };
+    int r;
+    if (g->client < 0) return 1;
+    do { r = poll(&client, 1, 0); } while (r < 0 && errno == EINTR);
+    return r > 0 && (client.revents & (POLLHUP | POLLERR)) != 0;
+}
+
+int fake_gateway_client_left(const fake_gateway *g)
+{
+    char byte;
+    ssize_t n;
+    if (g->client < 0) return 0;
+    do { n = recv(g->client, &byte, 1, MSG_PEEK | MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
+    return n == 0 || (n < 0 && (errno == ECONNRESET || errno == ENOTCONN || errno == EPIPE));
 }
 
 int fake_gateway_stage(const fake_gateway *g) { return atomic_load(&g->stage); }
@@ -301,6 +336,15 @@ int fake_gateway_respond_status(fake_gateway *g, int status, const char *xml)
     if (length < 0 || (size_t)length >= sizeof(header)) return -EMSGSIZE;
     int r = send_bytes(g, header, (size_t)length);
     if (!r) r = send_bytes(g, xml, strlen(xml));
+    close_client(g);
+    return r;
+}
+
+int fake_gateway_respond_until_close(fake_gateway *g, const char *body)
+{
+    static const char header[] = "HTTP/1.1 200 Fixture\r\nContent-Type: text/xml\r\nConnection: close\r\n\r\n";
+    int r = send_bytes(g, header, sizeof(header) - 1);
+    if (!r) r = send_bytes(g, body, strlen(body));
     close_client(g);
     return r;
 }
@@ -447,14 +491,15 @@ int fake_gateway_accept_without_tls(fake_gateway *g)
     return g->client < 0 ? -errno : 0;
 }
 
-int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers)
+static int send_cstp_response(fake_gateway *g, int status, const char *headers, const char *end)
 {
     char first[128];
     int size = snprintf(first, sizeof(first), "HTTP/1.1 %d Fixture\r\n", status);
     if (size < 0 || (size_t)size >= sizeof(first)) return -EINVAL;
     size_t header_size = strlen(headers);
-    if (header_size > SIZE_MAX - (size_t)size - 2) return -EMSGSIZE;
-    size_t total = (size_t)size + header_size + 2;
+    size_t end_size = strlen(end);
+    if (header_size > SIZE_MAX - (size_t)size - end_size) return -EMSGSIZE;
+    size_t total = (size_t)size + header_size + end_size;
     /* OpenConnect 9.21 cstp.c:361-382 returns immediately on HTTP 401;
      * gnutls.c:2561 closes without close_notify. Keep the complete response
      * in one TLS record so there is no later send racing that valid close.
@@ -464,9 +509,21 @@ int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers)
     if (!response) return -ENOMEM;
     memcpy(response, first, (size_t)size);
     memcpy(response + size, headers, header_size);
-    memcpy(response + size + header_size, "\r\n", 2);
+    memcpy(response + size + header_size, end, end_size);
     int result = send_bytes(g, response, total);
     free(response);
+    return result;
+}
+
+int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers)
+{
+    return send_cstp_response(g, status, headers, "\r\n");
+}
+
+int fake_gateway_cstp_cut_response(fake_gateway *g, const char *headers)
+{
+    int result = send_cstp_response(g, 200, headers, "");
+    close_client(g);
     return result;
 }
 
@@ -545,18 +602,20 @@ int fake_gateway_data_phase(fake_gateway *g)
 /* Test seams for the in-tunnel phase only: a clock offset and a hook
  * called at two boundaries (1: a wait reported the client ready, just
  * before the receive; 2: a send's last write returned). */
-static _Atomic int64_t test_clock_offset;
-static void (*_Atomic test_hook)(int point);
-void fake_gateway_test_advance_clock(int64_t milliseconds) { atomic_fetch_add(&test_clock_offset, milliseconds); }
-void fake_gateway_test_reset(void) { atomic_store(&test_clock_offset, 0); atomic_store(&test_hook, NULL); }
-void fake_gateway_test_set_hook(void (*hook)(int point)) { atomic_store(&test_hook, hook); }
-static void test_point(int point) { void (*hook)(int) = atomic_load(&test_hook); if (hook) hook(point); }
+void fake_gateway_test_advance_clock(fake_gateway *g, int64_t milliseconds) { atomic_fetch_add(&g->clock_offset, milliseconds); }
+void fake_gateway_test_reset(fake_gateway *g) { atomic_store(&g->clock_offset, 0); atomic_store(&g->hook, NULL); }
+void fake_gateway_test_set_hook(fake_gateway *g, void (*hook)(fake_gateway *g, int point)) { atomic_store(&g->hook, hook); }
+static void test_point(fake_gateway *g, int point)
+{
+    void (*hook)(fake_gateway *, int) = atomic_load(&g->hook);
+    if (hook) hook(g, point);
+}
 
-static int64_t now_milliseconds(void)
+static int64_t now_milliseconds(fake_gateway *g)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000 + atomic_load(&test_clock_offset);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000 + atomic_load(&g->clock_offset);
 }
 
 /* 0 when the client is ready, -ECANCELED when stop_fd is readable (checked
@@ -565,7 +624,7 @@ static int wait_client(fake_gateway *g, short events, int64_t deadline, int stop
 {
     for (;;) {
         struct pollfd fds[2] = { { .fd = stop_fd, .events = POLLIN }, { .fd = g->client, .events = events } };
-        int64_t left = deadline - now_milliseconds();
+        int64_t left = deadline - now_milliseconds(g);
         if (left <= 0) return -ETIMEDOUT;
         int r = poll(fds, 2, left > 1000 ? 1000 : (int)left);
         if (r < 0) { if (errno == EINTR) continue; return -errno; }
@@ -576,30 +635,30 @@ static int wait_client(fake_gateway *g, short events, int64_t deadline, int stop
 
 /* Before every TLS operation: the stop channel first, then the deadline,
  * so neither buffered TLS data nor an instantly ready socket bypasses them. */
-static int stop_or_late(int stop_fd, int64_t deadline)
+static int stop_or_late(fake_gateway *g, int stop_fd, int64_t deadline)
 {
     struct pollfd stop = { .fd = stop_fd, .events = POLLIN };
     int r;
     do { r = poll(&stop, 1, 0); } while (r < 0 && errno == EINTR);
     if (r < 0) return -errno;
     if (r > 0) return -ECANCELED;
-    if (now_milliseconds() >= deadline) return -ETIMEDOUT;
+    if (now_milliseconds(g) >= deadline) return -ETIMEDOUT;
     return 0;
 }
 
 int fake_gateway_data_recv(fake_gateway *g, unsigned char *buffer, unsigned int capacity, int timeout_ms, int stop_fd)
 {
     if (!g->session || capacity == 0) return -EINVAL;
-    int64_t deadline = now_milliseconds() + timeout_ms;
+    int64_t deadline = now_milliseconds(g) + timeout_ms;
     for (;;) {
-        int check = stop_or_late(stop_fd, deadline);
+        int check = stop_or_late(g, stop_fd, deadline);
         if (check) return check;
         if (gnutls_record_check_pending(g->session) == 0) {
             int waited = wait_client(g, POLLIN, deadline, stop_fd);
             if (waited) return waited;
             /* The wait took time: check again right before receiving. */
-            test_point(1);
-            check = stop_or_late(stop_fd, deadline);
+            test_point(g, 1);
+            check = stop_or_late(g, stop_fd, deadline);
             if (check) return check;
         }
         ssize_t n = gnutls_record_recv(g->session, buffer, capacity);
@@ -613,9 +672,9 @@ int fake_gateway_data_recv(fake_gateway *g, unsigned char *buffer, unsigned int 
 int fake_gateway_data_send(fake_gateway *g, const unsigned char *bytes, unsigned int count, int timeout_ms, int stop_fd)
 {
     if (!g->session) return -EINVAL;
-    int64_t deadline = now_milliseconds() + timeout_ms;
+    int64_t deadline = now_milliseconds(g) + timeout_ms;
     while (count) {
-        int check = stop_or_late(stop_fd, deadline);
+        int check = stop_or_late(g, stop_fd, deadline);
         if (check) return check;
         ssize_t n = gnutls_record_send(g->session, bytes, count);
         if (n == GNUTLS_E_AGAIN || n == GNUTLS_E_INTERRUPTED) {
@@ -628,8 +687,8 @@ int fake_gateway_data_send(fake_gateway *g, const unsigned char *bytes, unsigned
         count -= (unsigned int)n;
     }
     /* A send that completed late, or after the stop, earns nothing. */
-    test_point(2);
-    return stop_or_late(stop_fd, deadline);
+    test_point(g, 2);
+    return stop_or_late(g, stop_fd, deadline);
 }
 
 void fake_gateway_request_client_certificate(fake_gateway *g) { g->require_client = 1; }

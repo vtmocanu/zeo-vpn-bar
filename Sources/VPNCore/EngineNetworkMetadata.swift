@@ -11,6 +11,40 @@ public enum EngineNetworkMetadataError: Error, Equatable, Sendable {
     case familyMismatch
     /// An overflow bit outside the known kinds, which no wire form could carry.
     case unknownOverflowKind
+    /// An unused search name that is there twice or is used, or the mark for
+    /// more of them beside a list that is not full.
+    case invalidUnusedSearchDomains
+    /// An offer of all traffic for a family without an address, or beside
+    /// routes that were cut off.
+    case invalidTrafficOffer
+}
+
+/// Whether the server offered to carry all traffic of one address family. A
+/// fact about what it sent: no route follows from it.
+public enum AllTrafficOffer: String, CaseIterable, Sendable {
+    /// A route for every address of the family, as one or as its two halves,
+    /// or the server's word for it.
+    case explicit
+    /// No list of routes at all, where the protocol says that this means
+    /// everything.
+    case byProtocol
+    /// The server sent what it carries, and that is not everything. Also a
+    /// family without an address.
+    case none
+    /// What was sent does not tell, or something of it is lost. No offer.
+    case unclear
+
+    public var isOffered: Bool { self == .explicit || self == .byProtocol }
+
+    /// Whether these routes cover every address of the family.
+    public static func coversEverything(_ routes: [IPPrefix], _ family: IPAddressLiteral.Family) -> Bool {
+        let (whole, halves): (String, Set<String>) = switch family {
+        case .ipv4: ("0.0.0.0/0", ["0.0.0.0/1", "128.0.0.0/1"])
+        case .ipv6: ("::/0", ["::/1", "8000::/1"])
+        }
+        let sent = Set(routes.map(\.rawValue))
+        return sent.contains(whole) || sent.isSuperset(of: halves)
+    }
 }
 
 /// A pushed IPv4 host address and its contiguous netmask.
@@ -70,7 +104,8 @@ public struct EngineNetworkOverflow: OptionSet, Hashable, Sendable {
     /// A split include or exclude list, of either family, was truncated: the
     /// received routes are incomplete.
     public static let routePrefixes = Self(rawValue: 1 << 2)
-    /// More than one search suffix; only the first is kept.
+    /// More than one search suffix; only the first is used. The others are
+    /// in ``EngineNetworkMetadata/unusedSearchDomains``.
     public static let searchDomains = Self(rawValue: 1 << 3)
 
     /// Every known kind.
@@ -103,17 +138,27 @@ public struct EngineNetworkOverflow: OptionSet, Hashable, Sendable {
 /// structurally. Cross-engine checks (another tunnel's address, another
 /// interface's address) belong to the helper.
 ///
-/// "Wire" means these exact key names in the `engine.status` result and in the
-/// runner `up` and `metadata` frames, sorted by UTF-8 bytes.
+/// "Wire" means these exact key names in the `engine.status` result of a
+/// session with routes and in the runner `up` and `metadata` frames, sorted by
+/// UTF-8 bytes. A plain v2 status has ``plainWireKeys``.
 public struct EngineNetworkMetadata: Equatable, Sendable {
     public static let wireKeys = [
-        "defaultDomain", "dnsServers", "gatewayAddress", "ipv4", "ipv4SplitExclude",
-        "ipv4SplitInclude", "ipv6", "ipv6SplitExclude", "ipv6SplitInclude", "mtu", "overflow", "splitDNSDomains",
+        "allTrafficIPv4", "allTrafficIPv6", "defaultDomain", "dnsServers", "gatewayAddress", "ipv4", "ipv4SplitExclude",
+        "ipv4SplitInclude", "ipv6", "ipv6SplitExclude", "ipv6SplitInclude", "moreUnusedSearchDomains", "mtu",
+        "overflow", "splitDNSDomains", "unusedSearchDomains",
     ]
+    /// What an app or helper from before ``unusedSearchDomains`` reads.
+    public static let plainWireKeys = wireKeys.filter {
+        !["allTrafficIPv4", "allTrafficIPv6", "moreUnusedSearchDomains", "unusedSearchDomains"].contains($0)
+    }
     public static let ipv4Keys = ["address", "netmask"]
     public static let ipv6Keys = ["address", "prefixLength"]
     public static let maximumDNSServers = 3
     public static let maximumSplitDNSDomains = 32
+    public static let maximumUnusedSearchDomains = 32
+    /// All of them together. They are only shown, and a full status of a VPN
+    /// with every other list at its longest still has to fit into one frame.
+    public static let maximumUnusedSearchDomainBytes = 1_024
     public static let maximumPrefixesPerList = 64
     public static let mtuRange: ClosedRange<UInt16> = 576...9_000
     public static let minimumIPv6MTU: UInt16 = 1_280
@@ -137,6 +182,17 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     /// What the engine dropped because the gateway pushed more entries than
     /// these bounds; empty when nothing was dropped.
     public private(set) var overflow: EngineNetworkOverflow
+    /// Search names that the gateway sent and nothing uses, in its order: not
+    /// the default domain, no split name, each once, as many as
+    /// ``hasRoom(for:beside:)`` lets in. For display only; no plan and no
+    /// approval reads them.
+    public let unusedSearchDomains: [DNSDomain]
+    /// The gateway sent more of them than are kept.
+    public let moreUnusedSearchDomains: Bool
+    /// What the server offered for each family. For display only; no plan and
+    /// no approval reads them.
+    public private(set) var allTrafficIPv4: AllTrafficOffer
+    public private(set) var allTrafficIPv6: AllTrafficOffer
 
     public init(
         ipv4: IPv4Assignment?,
@@ -150,7 +206,11 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         ipv6SplitInclude: [IPPrefix],
         ipv6SplitExclude: [IPPrefix],
         gatewayAddress: IPAddressLiteral,
-        overflow: EngineNetworkOverflow
+        overflow: EngineNetworkOverflow,
+        unusedSearchDomains: [DNSDomain] = [],
+        moreUnusedSearchDomains: Bool = false,
+        allTrafficIPv4: AllTrafficOffer = .unclear,
+        allTrafficIPv6: AllTrafficOffer = .unclear
     ) throws {
         // An unknown bit would encode as no token and reach the helper as [].
         guard EngineNetworkOverflow.known.isSuperset(of: overflow) else { throw EngineNetworkMetadataError.unknownOverflowKind }
@@ -163,11 +223,24 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         }
         guard dnsServers.count <= Self.maximumDNSServers,
               splitDNSDomains.count <= Self.maximumSplitDNSDomains,
+              unusedSearchDomains.count <= Self.maximumUnusedSearchDomains,
+              Self.bytes(of: unusedSearchDomains) <= Self.maximumUnusedSearchDomainBytes,
               [ipv4SplitInclude, ipv4SplitExclude, ipv6SplitInclude, ipv6SplitExclude].allSatisfy({
                   $0.count <= Self.maximumPrefixesPerList
               })
         else {
             throw EngineNetworkMetadataError.tooManyEntries
+        }
+        let unused = Set(unusedSearchDomains)
+        guard unused.count == unusedSearchDomains.count, unused.isDisjoint(with: splitDNSDomains),
+              defaultDomain.map({ !unused.contains($0) }) ?? true,
+              // One was left out only when it had no room.
+              !moreUnusedSearchDomains || !Self.hasRoom(for: DNSDomain.maximumBytes, beside: unusedSearchDomains)
+        else {
+            throw EngineNetworkMetadataError.invalidUnusedSearchDomains
+        }
+        for (offer, hasAddress) in [(allTrafficIPv4, ipv4 != nil), (allTrafficIPv6, ipv6 != nil)] where offer.isOffered {
+            guard hasAddress, !overflow.contains(.routePrefixes) else { throw EngineNetworkMetadataError.invalidTrafficOffer }
         }
         guard dnsServers.allSatisfy(Self.isUsableDNSServer) else {
             throw EngineNetworkMetadataError.invalidDNSServer
@@ -190,7 +263,18 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         self.ipv6SplitExclude = ipv6SplitExclude
         self.gatewayAddress = gatewayAddress
         self.overflow = overflow
+        self.unusedSearchDomains = unusedSearchDomains
+        self.moreUnusedSearchDomains = moreUnusedSearchDomains
+        self.allTrafficIPv4 = allTrafficIPv4
+        self.allTrafficIPv6 = allTrafficIPv6
     }
+
+    /// Whether one more unused search name of that many bytes is kept.
+    public static func hasRoom(for bytes: Int, beside names: [DNSDomain]) -> Bool {
+        names.count < maximumUnusedSearchDomains && self.bytes(of: names) + bytes <= maximumUnusedSearchDomainBytes
+    }
+
+    private static func bytes(of names: [DNSDomain]) -> Int { names.reduce(0) { $0 + $1.rawValue.utf8.count } }
 
     /// The same settings with the DNS servers of the profile's policy in place
     /// of the gateway's, and without the gateway's routes or names if the
@@ -213,6 +297,13 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
             used.overflow.remove(.splitDNSDomains)
         }
         return used
+    }
+
+    /// For comparisons: another offer alone is no other setting.
+    public func withoutOffers() -> Self {
+        var value = self
+        (value.allTrafficIPv4, value.allTrafficIPv6) = (.unclear, .unclear)
+        return value
     }
 
     private static func isUsableDNSServer(_ address: IPAddressLiteral) -> Bool {

@@ -10,7 +10,7 @@ struct RunnerProtocolContractTests {
         #expect(RunnerStream.appToAuth.maximumFrameBytes == 32_768)
         #expect(RunnerStream.authToApp.maximumFrameBytes == 32_768)
         #expect(RunnerStream.helperToTunnel.maximumFrameBytes == 16_384)
-        #expect(RunnerStream.tunnelToHelper.maximumFrameBytes == 20_480)
+        #expect(RunnerStream.tunnelToHelper.maximumFrameBytes == 32_768)
         for stream in [RunnerStream.appToAuth, .authToApp, .helperToTunnel, .tunnelToHelper] {
             #expect(stream.maximumFrameBytes < EngineRunnerProtocolContract.maximumFrameBytes)
         }

@@ -90,6 +90,14 @@ final class CommandTabKeys: @unchecked Sendable {
         Thread.sleep(forTimeInterval: 0.05)
     }
 
+    /// Escape, for whatever macOS shows over all apps. One press, never more.
+    func pressEscape() throws {
+        guard let down = Self.event(53, true, []), let up = Self.event(53, false, []) else { throw LiveStop.blocked("key-event-unavailable") }
+        defer { release() }
+        try post([down], owing: [up])
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+
     private func post(_ events: [CGEvent], owing: [CGEvent]) throws {
         lock.lock()
         defer { lock.unlock() }
@@ -112,9 +120,10 @@ final class CommandTabKeys: @unchecked Sendable {
 /// looks at what is left (PRD #45). Only on the stand-in.
 final class SignInCheck {
     /// Which part runs. `person` needs one, for Command-Tab. `away` presses it
-    /// itself, for a Mac that nobody uses; Mission Control is not in it, since
-    /// a failed step could leave that open. `question` is the server's question.
-    enum Way: String { case alone, person, away, question }
+    /// itself, for a Mac that nobody uses. `mission` opens and closes Mission
+    /// Control there, in a run of its own, since a failed step could leave that
+    /// open. `question` is the server's question.
+    enum Way: String { case alone, person, away, mission, question }
 
     static let profileName = "Work VPN"
     static let fields = ["Password", "Certificate passphrase"]
@@ -137,6 +146,10 @@ final class SignInCheck {
     /// no key and no click, and only ends its own two programs.
     private var handedOver = false
     private var openedMissionControl = false
+    /// What the run without a person did to Mission Control. `asked`: the command
+    /// was sent, and Mission Control was not seen open yet: nothing is known.
+    private enum MissionControlAlone { case untouched, asked, opened }
+    private var missionControlAlone = MissionControlAlone.untouched
     private let way: Way
     /// The button in the row that opens the prompt.
     private var enterButton: String { (way == .question ? "Answer, " : "Enter, ") + Self.profileName }
@@ -360,6 +373,53 @@ final class SignInCheck {
         return try c.children(AXUIElementCreateApplication(dock.processIdentifier)).contains { try c.identity($0, kAXIdentifierAttribute) == "mc" }
     }
 
+    /// The Dock's windows that lie over the apps and cover a whole screen.
+    private func dockWindows() throws -> Set<Int> {
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { throw LiveStop.unreadable }
+        let screens = NSScreen.screens.compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID).map(CGDisplayBounds) }
+        guard !screens.isEmpty else { throw LiveStop.unreadable }
+        return Set(try shownWindows().filter { shown in
+            shown.owner == dock.processIdentifier && shown.layer > 0 && screens.contains { shown.frame.contains($0) }
+        }.map(\.number))
+    }
+
+    /// Opens Mission Control once, for a Mac that nobody uses. Only the Dock's
+    /// own element for it counts as seen open. A new window of the Dock over a
+    /// whole screen is printed and decides nothing: other things may have one.
+    private func openMissionControlAlone() throws {
+        guard try !missionControlIsOpen() else { throw LiveStop.blocked("mission-control-already-open") }
+        guard let keyboard = appWithKeyboard(), keyboard == c.pid || keyboard == o.pid else { throw LiveStop.blocked("another-app-has-the-keyboard") }
+        let before = try dockWindows()
+        try c.clock.check()
+        missionControlAlone = .asked
+        try missionControl()
+        defer { say("new windows of the Dock over a whole screen: \((try? dockWindows().subtracting(before).count) ?? -1)") }
+        try seen("mission-control-not-seen-open") { try missionControlIsOpen() }
+        // So that the look for other input before Escape is not blind: it does
+        // not notice any within 0.3 seconds of the check's own.
+        Thread.sleep(forTimeInterval: 1)
+        missionControlAlone = .opened
+    }
+
+    /// Closes only the Mission Control that this run opened, while it is seen
+    /// open and nobody else has touched the Mac. Otherwise nothing more is sent.
+    /// Escape, since the command that closes it could also open it.
+    private func closeMissionControlAlone() throws {
+        guard missionControlAlone != .untouched else { return }
+        guard !handedOver, missionControlAlone == .opened, CommandTabKeys.areUp, (try? missionControlIsOpen()) == true, !c.clock.noticeOthers() else {
+            handedOver = true
+            say("Mission Control may be open. This check sends nothing more.")
+            throw LiveStop.blocked("mission-control-left-alone")
+        }
+        // Not twice, also if it stays open.
+        handedOver = true
+        let pressed = Result { try CommandTabKeys.shared.pressEscape() }
+        c.clock.sentInput()
+        try pressed.get()
+        _ = try need(5, "mission-control-stayed-open") { try missionControlIsOpen() ? nil : true }
+        (missionControlAlone, handedOver) = (.untouched, false)
+    }
+
     /// Input events since login, of the given kinds, from the devices themselves.
     private static func count(_ types: [CGEventType]) -> [UInt32] { types.map { CGEventSource.counterForEventType(.hidSystemState, eventType: $0) } }
     private static let keys: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
@@ -464,6 +524,7 @@ final class SignInCheck {
         case .alone: alone
         case .person: withPerson
         case .away: [ready, commandTab, connects]
+        case .mission: [ready, missionControlIsRecognised, emptiedByMissionControl, connects]
         case .question: [ready, choosing] + alone.dropFirst()
         }
     }
@@ -523,6 +584,20 @@ final class SignInCheck {
         ]
     }
 
+    /// First without the popover: that it can be seen open, closed and seen
+    /// closed. Otherwise the prompt is not tried at all.
+    private var missionControlIsRecognised: LiveStep {
+        LiveStep(id: "mission-control-recognised", seconds: 25, needed: true) { [self] in
+            let back = c.cleanUp.add("mission-control-recognised") { [self] in try closeMissionControlAlone() }
+            try openMissionControlAlone()
+            try back.run()
+        }
+    }
+
+    private var emptiedByMissionControl: LiveStep {
+        closing("emptied-by-mission-control", mayStay: true, undo: { [self] in try closeMissionControlAlone() }) { [self] in try openMissionControlAlone() }
+    }
+
     private var missionControlStep: LiveStep {
         closing("emptied-by-mission-control", mayStay: true, undo: { [self] in
             guard openedMissionControl else { return }
@@ -579,8 +654,8 @@ final class SignInCheck {
         try seen("keys-still-held") { CommandTabKeys.areUp }
     }
 
-    /// Command-Tab pressed by a person, and Mission Control: that the
-    /// check recognises it is not proven, so somebody must be there to close it.
+    /// Command-Tab pressed by a person, and Mission Control, which a person
+    /// closes if the check does not recognise it.
     var withPerson: [LiveStep] {
         return [
             ready,

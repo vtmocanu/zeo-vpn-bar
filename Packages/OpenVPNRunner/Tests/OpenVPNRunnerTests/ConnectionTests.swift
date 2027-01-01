@@ -113,6 +113,10 @@ final class Client: @unchecked Sendable {
         condition.withLock { events.compactMap { if case .protection(let value) = $0 { value } else { nil } } }
     }
 
+    var newOffers: [EngineNetworkMetadata] {
+        condition.withLock { events.compactMap { if case .offer(let value) = $0 { value } else { nil } } }
+    }
+
     var networkReports: Int {
         condition.withLock { events.count { if case .network = $0 { true } else { false } } }
     }
@@ -213,13 +217,43 @@ final class ConnectionTests {
         #expect(report.metadata.splitDNSDomains.map(\.rawValue) == ["corp.example.com"])
         #expect(report.metadata.mtu == 1_400)
         #expect(report.metadata.gatewayAddress.rawValue == TestServer.address)
-        #expect(report.wantsAllTraffic)
+        #expect(report.hasWideRoute && report.metadata.allTrafficIPv4 == .explicit)
         #expect(report.otherOmissions == 1)
         #expect(!report.wantsBlocking)
         #expect(protection == OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false))
         try exchange(first, second)
         first.connection.stop()
         #expect(first.waitForEnd() == .stopped)
+    }
+
+    /// What the report says today about a server that wants all traffic: one
+    /// wish for both families, also for a part of the addresses.
+    @Test(arguments: [
+        ([], false, .none, .none),
+        (["redirect-gateway def1"], true, .explicit, .none),
+        (["redirect-gateway def1 ipv6", "ifconfig-ipv6 2001:db8:ffff::2/64 2001:db8:ffff::1"], true, .explicit, .explicit),
+        (["redirect-gateway ipv6 !ipv4", "ifconfig-ipv6 2001:db8:ffff::2/64 2001:db8:ffff::1"], true, .none, .explicit),
+        // The tunnel has no IPv6 address, so nothing is left of it.
+        (["redirect-gateway ipv6 !ipv4"], false, .none, .none),
+        (["redirect-private def1"], false, .none, .none),
+        (["redirect-private def1", "redirect-gateway def1"], false, .none, .none),
+        (["route 0.0.0.0 0.0.0.0"], true, .explicit, .none),
+        (["route 0.0.0.0 128.0.0.0", "route 128.0.0.0 128.0.0.0"], true, .explicit, .none),
+        // Half of the addresses, which is no offer of everything.
+        (["route 0.0.0.0 128.0.0.0"], true, .none, .none),
+    ] as [([String], Bool, AllTrafficOffer, AllTrafficOffer)])
+    func aServerSaysWhetherItCarriesAllTraffic(pushed: [String], hasWideRoute: Bool, ipv4: AllTrafficOffer, ipv6: AllTrafficOffer) throws {
+        let server = try TestServer(keys, options: pushed.map { "push \"\($0)\"" })
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        let report = try #require(client.waitForConnection()?.0)
+        #expect(report.hasWideRoute == hasWideRoute)
+        #expect(report.metadata.allTrafficIPv4 == ipv4 && report.metadata.allTrafficIPv6 == ipv6)
+        #expect(report.metadata.ipv4?.address.family == .ipv4)
+        #expect(report.metadata.ipv6?.address.rawValue == (pushed.contains { $0.hasPrefix("ifconfig-ipv6") } ? "2001:db8:ffff::2" : nil))
+        #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
+        #expect(report.unreadableRoutes == 0)
     }
 
     @Test(arguments: ["tls-auth", "tls-crypt"])
@@ -704,6 +738,20 @@ final class ConnectionTests {
         #expect(client.waitForConnection() != nil)
         try server.reload(adding: "push \"route 203.0.113.0 255.255.255.0\"")
         #expect(client.waitForEnd() == .settingsChanged)
+        #expect(client.networkReports == 1)
+    }
+
+    /// The second half makes it an offer of everything. No route that is
+    /// applied changes, so the connection stays.
+    @Test func aReconnectWithOnlyAnotherOfferStays() throws {
+        let server = try TestServer(keys, options: ["explicit-exit-notify 1", "push \"route 0.0.0.0 128.0.0.0\""])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        #expect(client.waitForConnection()?.0.metadata.allTrafficIPv4 == AllTrafficOffer.none)
+        try server.reload(adding: "push \"route 128.0.0.0 128.0.0.0\"")
+        #expect(client.waitForSecondConnection())
+        #expect(client.newOffers.map(\.allTrafficIPv4) == [.explicit])
         #expect(client.networkReports == 1)
     }
 

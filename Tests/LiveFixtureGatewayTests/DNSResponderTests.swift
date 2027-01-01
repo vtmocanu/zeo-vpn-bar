@@ -305,6 +305,8 @@ private final class Script {
     var eventDelivered = true
     /// Milliseconds the clock moves during the receive at each index.
     var delays: [Int: Int64] = [:]
+    /// The servers that see each data frame first, if there are any.
+    var pages: LiveTunnelPages?
     private var receives = 0
     init(_ chunks: [FixtureTunnelDNS.Received]) { self.chunks = chunks }
 
@@ -323,7 +325,7 @@ private final class Script {
         }, send: { bytes in
             self.sent.append(bytes)
             return self.sendResult
-        }, event: { self.events.append($0); return self.eventDelivered })
+        }, event: { self.events.append($0); return self.eventDelivered }, pages: pages)
     }
 }
 
@@ -398,6 +400,17 @@ struct FixtureTunnelDNSTests {
         #expect(script.sent == [LiveCSTPHeader.encode(.dpdResponse)] && script.events.isEmpty)
     }
 
+    @Test("beside pages, a question is still answered with its receipt, and so is DPD")
+    func besidePages() throws {
+        let script = Script([.bytes(frame(.data, Query().packet()) + frame(.dpdRequest)), .stopped])
+        script.pages = LiveTunnelPages(client: clientA, servers: [[198, 51, 100, 31]: .silent])
+        #expect(script.run() == .stopped)
+        #expect(script.events == [.answered(nonce: "n0123456789abcdef")] && script.sent.count == 2)
+        let reply = try #require(script.sent.first)
+        #expect(LiveCSTPHeader.parse(Array(reply.prefix(8)), maximumLength: 65_535)?.kind == .data)
+        #expect(script.sent.last == LiveCSTPHeader.encode(.dpdResponse))
+    }
+
     @Test("past the answer cap nothing more is answered and exhaustion is reported once")
     func cap() {
         let cap = LiveSlotServer.maximumAnswersPerTunnel
@@ -419,5 +432,82 @@ struct FixtureTunnelDNSTests {
         #expect(Script([.timedOut]).run() == .idle)
         #expect(Script([.closed]).run() == .closed)
         #expect(Script([.failed]).run() == .receiveFailed)
+    }
+}
+
+/// PRD #4's case for a DNS server that stops answering and answers again.
+@Suite("Fixture gateway: a DNS server that falls silent")
+struct FixtureSilentDNSTests {
+    private func presence() -> [UInt8] {
+        var query = Query()
+        (query.name, query.type) = ("a.fixture.test", 6)
+        return query.packet()
+    }
+
+    private func echo(_ payload: [UInt8]) -> [UInt8] {
+        var query = Query()
+        (query.destination, query.destinationPort) = ([192, 0, 2, 77], 7)
+        return query.packet(dns: payload)
+    }
+
+    @Test("it answers, is silent and answers again, and tells what came")
+    func phases() throws {
+        let inside = try #require(FixtureSilentDNS(client: "192.0.2.10", dns: dnsA))
+        let answer = try #require(inside.reply(to: presence()))
+        // An answer to this question, from the server, with the domain's record.
+        #expect(Array(answer[12..<16]) == [192, 0, 2, 53] && Array(answer[16..<20]) == clientA && sum16(Array(answer[..<20])) == 0)
+        #expect(word(answer, 28) == 0x1234 && answer[30] & 0x80 != 0 && answer[31] & 0x0F == 0 && word(answer, 34) == 1)
+        #expect(inside.reply(to: Query().packet()) != nil)
+        #expect(inside.told.presenceAnswered == 1 && inside.told.namesAnswered == ["n0123456789abcdef"])
+
+        inside.isSilent = true
+        var other = Query()
+        other.name = "nfedcba9876543210.a.fixture.test"
+        #expect(inside.reply(to: presence()) == nil && inside.reply(to: other.packet()) == nil)
+        other.type = 28
+        #expect(inside.reply(to: other.packet()) == nil)
+        #expect(inside.told.presenceUnanswered == 1 && inside.told.namesUnanswered == ["nfedcba9876543210"])
+        #expect(inside.told.presenceAnswered == 1 && inside.told.namesAnswered == ["n0123456789abcdef"])
+
+        inside.isSilent = false
+        #expect(inside.reply(to: presence()) != nil && inside.told.presenceAnswered == 2)
+    }
+
+    @Test("the echo service works while the DNS server is silent")
+    func echoes() throws {
+        let inside = try #require(FixtureSilentDNS(client: "192.0.2.10", dns: dnsA))
+        inside.isSilent = true
+        let back = try #require(inside.reply(to: echo([1, 2, 3])))
+        #expect(Array(back[12..<16]) == [192, 0, 2, 77] && Array(back[16..<20]) == clientA)
+        #expect(word(back, 20) == 7 && word(back, 22) == 50_000 && Array(back[28...]) == [1, 2, 3])
+        #expect(sum16([192, 0, 2, 77] + clientA + [0, 17] + be(11) + Array(back[20...])) == 0)
+        #expect(inside.reply(to: echo([UInt8](repeating: 0, count: 65))) == nil && inside.told.echoed == 1)
+        var damaged = echo([1, 2, 3])
+        damaged[damaged.count - 1] ^= 1
+        #expect(inside.reply(to: damaged) == nil && inside.told.echoed == 1)
+    }
+
+    @Test("frames in pieces are read, keep-alives answered while it is silent, and the end is told")
+    func frames() throws {
+        let inside = try #require(FixtureSilentDNS(client: "192.0.2.10", dns: dnsA))
+        inside.isSilent = true
+        let question = presence()
+        func run(_ stream: [UInt8], then last: FixtureTunnelDNS.Received) -> (FixtureTunnelDNS.End, [[UInt8]]) {
+            var left = stream[...], sent: [[UInt8]] = []
+            let end = inside.run(receive: { count in
+                guard !left.isEmpty else { return last }
+                let piece = left.prefix(min(count, 3))
+                left = left.dropFirst(piece.count)
+                return .bytes(Array(piece))
+            }, send: { sent.append($0); return true })
+            return (end, sent)
+        }
+        let data = LiveCSTPHeader.encode(.data, length: question.count) + question
+        let (end, sent) = run(data + LiveCSTPHeader.encode(.dpdRequest) + LiveCSTPHeader.encode(.disconnect), then: .failed)
+        #expect(end == .disconnected && sent == [LiveCSTPHeader.encode(.dpdResponse)] && inside.told.presenceUnanswered == 1)
+        #expect(run([], then: .closed).0 == .closed && run([], then: .stopped).0 == .stopped)
+        #expect(run(Array(data.prefix(4)), then: .closed).0 == .invalidFrame)
+        #expect(run(LiveCSTPHeader.encode(.data, length: 20), then: .closed).0 == .invalidFrame)
+        #expect(run([UInt8](repeating: 0, count: 8), then: .closed).0 == .invalidFrame)
     }
 }

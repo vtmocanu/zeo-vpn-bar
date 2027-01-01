@@ -18,12 +18,12 @@ struct RouteCardsTests {
         installed: Int = 3, protection: Int = 0, reused: Int = 0, skipped: [Report.Skipped] = [], overflow: Int = 0,
         failure: Report.Failure? = nil, dns: Report.DNSState? = nil, plan: Report.DNSPlan? = nil,
         domains: [Report.SkippedDNSDomain] = [], hold: Report.DNSHold? = nil, added: [String] = [], servers: [String] = [],
-        usesNames: Bool = true, usesRoutes: Bool = true
+        addedRoutes: [String] = [], usesNames: Bool = true, usesRoutes: Bool = true
     ) throws -> Report {
         try Report(installedRouteCount: installed, protectionRouteCount: protection, reusedHostRouteCount: reused, retainedProtectionCount: 0,
                    skipped: skipped, skippedOverflow: overflow, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: failure,
                    dns: dns, dnsPlan: plan, dnsSkippedDomains: domains, dnsHold: hold,
-                   addedDomains: added.map { try #require(DNSDomain(rawValue: $0)) },
+                   addedRoutes: addedRoutes.map { try prefix($0) }, addedDomains: added.map { try #require(DNSDomain(rawValue: $0)) },
                    ownDNSServers: servers.map { try #require(IPAddressLiteral(rawValue: $0)) }, usesGatewayNames: usesNames, usesGatewayRoutes: usesRoutes)
     }
 
@@ -40,6 +40,32 @@ struct RouteCardsTests {
 
     private static func lines(_ card: RouteCardsDisplay.Card, _ title: String) -> [String]? {
         card.parts.first { $0.title == title }?.lines
+    }
+
+    @Test("what the server offered is said once for each family, and nothing when it is unclear")
+    func offers() throws {
+        func routes(_ ipv4: AllTrafficOffer, _ ipv6: AllTrafficOffer, skipped: [Report.Skipped] = [], added: [String] = []) throws -> RouteCardsDisplay.Card {
+            let base = try ConnectionDetailsUITests.metadata()
+            return Self.cards(try Self.report(skipped: skipped, addedRoutes: added), metadata: try EngineNetworkMetadata(
+                ipv4: base.ipv4, ipv6: base.ipv6, mtu: base.mtu, dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [],
+                ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: base.gatewayAddress, overflow: [],
+                allTrafficIPv4: ipv4, allTrafficIPv6: ipv6)).routes
+        }
+        func sentences(_ card: RouteCardsDisplay.Card) -> [String] { card.parts.flatMap(\.notes) }
+        #expect(sentences(try routes(.none, .unclear)).isEmpty)
+        func noList(_ traffic: String) -> String {
+            "Zeo received no list of networks to include from this VPN. It would normally carry \(traffic), but Zeo does not do that yet."
+        }
+        let advice = " Add the networks you need under Routes and DNS in its settings."
+        #expect(sentences(try routes(.byProtocol, .byProtocol)) == [noList("all your traffic") + advice])
+        #expect(sentences(try routes(.byProtocol, .none)) == [noList("all your IPv4 traffic") + advice])
+        #expect(sentences(try routes(.none, .byProtocol)) == [noList("all your IPv6 traffic") + advice])
+        // Who has added some needs no advice.
+        #expect(sentences(try routes(.byProtocol, .none, added: ["198.51.100.0/24"])) == [noList("all your IPv4 traffic")])
+        let explicit = "This VPN reported a route for all IPv4 addresses. Zeo did not use it."
+        #expect(sentences(try routes(.explicit, .unclear)) == [explicit])
+        // The helper names the route too: still one sentence.
+        #expect(sentences(try routes(.explicit, .unclear, skipped: [.init(prefix: Self.prefix("0.0.0.0/0"), reason: .requiresFullTunnel)])) == [explicit])
     }
 
     @Test("the routes card has the helper's number, the gateway's ranges as asked for, the skips and the shared addresses")
@@ -178,7 +204,8 @@ struct RouteCardsTests {
         let waiting = ConnectionDetailsDisplay(details)
         var full = waiting
         let skips = [Report.SkippedDNSDomain(domain: try #require(DNSDomain(rawValue: "corp")), reason: .requiresVPNWideDNS)]
-        let skipped = [Report.Skipped(prefix: try Self.prefix("192.0.2.0/24"), reason: .localNetwork)]
+        let skipped = [Report.Skipped(prefix: try Self.prefix("0.0.0.0/0"), reason: .requiresFullTunnel),
+                       Report.Skipped(prefix: try Self.prefix("192.0.2.0/24"), reason: .localNetwork)]
         full.cards = Self.cards(try Self.report(protection: 1, skipped: skipped, dns: .configured, plan: Self.plan(), domains: skips), metadata: metadata, shared: [shared])
         var held = waiting
         let many = try (0..<32).map { Report.Skipped(prefix: try Self.prefix("192.0.2.\($0)/32"), reason: .overCap) }

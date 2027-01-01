@@ -58,6 +58,7 @@ enum FixtureSplitInclude: String, Decodable, CaseIterable {
 enum FixtureTunnelAddress: String, Decodable, CaseIterable {
     case first = "192.0.2.10"
     case second = "192.0.2.11"
+    case third = "192.0.2.12"
 }
 
 struct GatewaySetup: Decodable {
@@ -76,13 +77,16 @@ struct GatewaySetup: Decodable {
     /// tunnel and report each answered nonce to the lane. Only `true`, only
     /// beside `fixtureDNS`.
     var answerDNS: Bool? = nil
-    /// Only `true`, only beside `fixtureDNS`: hold the tunnel for up to
+    /// Only `true`, only beside `fixtureDNS` or a tunnel address: hold the tunnel for up to
     /// eleven minutes instead of two.
     var longHold: Bool? = nil
     /// Only `true`, only beside split includes: once the client connects
     /// anew, leave that connection unanswered until the client gives it up,
     /// answer the next one, and report the marker the lane sends then.
     var freezes: Bool? = nil
+    /// Only `true`, only beside `fixtureDNS`, for one connection: answer from
+    /// inside the tunnel, and stop and go on as the lane says (`SilentDNSWord`).
+    var silencesDNS: Bool? = nil
     /// Only beside `fixtureDNS`: take this many connections one after the
     /// other, each with its own sign-in, the next one when the lane says so.
     var connections: Int? = nil
@@ -90,6 +94,9 @@ struct GatewaySetup: Decodable {
     /// `FixtureCheckQuestion` from inside the tunnel and nothing else. No DNS
     /// is pushed.
     var answersCheck: Bool? = nil
+    /// PRD #138's root case: these servers are inside the tunnel, beside the
+    /// question of `answersCheck`. What they see goes to the lane.
+    var website: WebsiteCheckServers? = nil
     /// The lane's word for the next connection, and how long it may take: it
     /// watches for up to two minutes what a connection leaves behind.
     static let nextConnection = "next-connection", untilNext = Duration.seconds(240)
@@ -100,19 +107,23 @@ struct GatewaySetup: Decodable {
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress",
-                                             "fixtureDNS", "answerDNS", "longHold", "freezes", "connections", "answersCheck"])
+                                             "fixtureDNS", "answerDNS", "longHold", "freezes", "silencesDNS", "connections", "answersCheck", "website"])
         else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
               setup.certificateMode == nil || setup.clientCertificate,
               setup.tunnelAddress == nil || setup.splitIncludes != nil,
               setup.fixtureDNS == nil || setup.fixtureDNS == true && setup.splitIncludes?.contains(.firstDocumentation) == true,
-              setup.longHold == nil || setup.longHold == true && setup.fixtureDNS == true,
+              setup.longHold == nil || setup.longHold == true && (setup.fixtureDNS == true || setup.tunnelAddress != nil),
               setup.freezes == nil || setup.freezes == true && setup.splitIncludes != nil && setup.fixtureDNS == nil
                 && setup.certificateMode == nil,
+              setup.silencesDNS == nil || setup.silencesDNS == true && setup.fixtureDNS == true && setup.answerDNS == nil
+                && setup.connections == nil,
               setup.connections == nil || (2...4).contains(setup.connections ?? 0) && setup.fixtureDNS == true && setup.answerDNS == nil,
               setup.answersCheck == nil || setup.answersCheck == true && setup.splitIncludes?.contains(.secondDocumentation) == true
                 && setup.fixtureDNS == nil && setup.freezes == nil,
+              setup.website == nil || setup.website?.isValid == true && setup.splitIncludes != nil && setup.fixtureDNS == nil
+                && setup.freezes == nil && setup.answersCheck == nil,
               setup.answerDNS == nil || setup.answerDNS == true && setup.fixtureDNS == true else {
             throw FixtureFailure.configuration
         }
@@ -141,7 +152,8 @@ struct GatewayReady: Encodable {
 /// frame), the client disconnects, or the connection ends. A receipt goes
 /// to the lane only after its whole reply frame was sent. Any failure ends
 /// the fixture with an error, so no evidence is silently lost.
-func answerTunnelDNS(_ gateway: OpaquePointer, address: String, dns: LiveSlotDNS?, limits: FixtureTunnelDNS.Limits = .fixture) throws {
+func answerTunnelDNS(_ gateway: OpaquePointer, address: String, dns: LiveSlotDNS?, limits: FixtureTunnelDNS.Limits = .fixture,
+                     pages: LiveTunnelPages? = nil) throws {
     guard fake_gateway_data_phase(gateway) == 0, let dns else { throw FixtureFailure.gateway }
     let base = LiveSlotConfiguration.slotA
     let slot = LiveSlotConfiguration(name: base.name, port: base.port, username: base.username, password: base.password,
@@ -174,11 +186,57 @@ func answerTunnelDNS(_ gateway: OpaquePointer, address: String, dns: LiveSlotDNS
             case .exhausted: receipt = .exhausted
             }
             return (try? LaneMessage(kind: .progress, body: receipt.body).write(to: 3)) != nil
+        },
+        pages: pages,
+        seen: { seen in
+            guard let body = try? JSONEncoder().encode(WebsiteCheckReport(seen)) else { return false }
+            return (try? LaneMessage(kind: .progress, body: body).write(to: 3)) != nil
         })
     switch end {
     case .stopped, .disconnected, .closed: return
     case .idle, .frameTimedOut, .invalidFrame, .receiveFailed, .sendFailed, .receiptFailed: throw FixtureFailure.gateway
     }
+}
+
+extension WebsiteCheckReport {
+    init(_ report: LiveTunnelPages.Report) {
+        let (event, detail): (Event, String) = switch report.seen {
+        case .opened: (.opened, "")
+        case .began: (.began, "")
+        case .hello(let name): (.hello, name)
+        case .certificateArrived: (.certificateArrived, "")
+        case .afterCertificate(let bytes): (.afterCertificate, String(bytes))
+        case .certificateAccepted: (.certificateAccepted, "")
+        case .request(let host): (.request, host)
+        case .afterRequest(let bytes): (.afterRequest, String(bytes))
+        case .more: (.more, "")
+        case .repeated: (.repeated, "")
+        case .clientFinished: (.clientFinished, "")
+        case .reset: (.reset, "")
+        case .closed: (.closed, "")
+        case .failed(let failure): (.failed, "\(failure)")
+        case .refused(let code): (.refused, String(code))
+        }
+        self.init(address: report.address.map(String.init).joined(separator: "."), event: event, detail: detail, taken: report.taken)
+    }
+}
+
+/// The servers of PRD #138's root case, made for this process only. Keys and
+/// certificates stay in memory; the lane gets the certificates.
+func makePages(_ wanted: WebsiteCheckServers, client: String, tell: (WebsiteCheckCertificates) throws -> Void) throws -> LiveTunnelPages {
+    guard let client = WebsiteCheckServers.bytes(client) else { throw FixtureFailure.configuration }
+    let issuer = try LivePageIssuer()
+    var servers: [[UInt8]: LiveTunnelPages.Server] = [:]
+    for server in wanted.servers {
+        guard let address = WebsiteCheckServers.bytes(server.address) else { throw FixtureFailure.configuration }
+        if server.behaviour == .silent { servers[address] = .silent; continue }
+        let page = try LivePage(server.name, from: issuer, addresses: .init(issuer: server.issuer, state: server.state, list: server.list),
+                                leavesIssuerOut: server.behaviour == .pageWithoutIssuer)
+        try tell(WebsiteCheckCertificates(address: server.address, root: Data(page.copy(.root)), issuer: Data(page.copy(.issuer)),
+                                          server: Data(page.copy(.server))))
+        if server.behaviour != .certificateOnly { servers[address] = .page(page) }
+    }
+    return LiveTunnelPages(client: client, servers: servers)
 }
 
 /// How reading the tunnel ended.
@@ -269,6 +327,153 @@ func serveFreeze(_ gateway: OpaquePointer, headers: String) throws {
     }
 }
 
+/// The lane starts the program that signs in only after this gateway is ready,
+/// and that start can take longer on a busy Mac than one wait for a client, ten
+/// seconds. Only "nobody came" is waited for again, and only until `patience`
+/// is over; then it is the result.
+func firstRequest(patience: Duration = .seconds(30), now: () -> ContinuousClock.Instant = { .now },
+                  read: () -> Int32, stage: () -> Int32) -> Int32 {
+    let deadline = now().advanced(by: patience)
+    while true {
+        let result = read()
+        guard result == -ETIMEDOUT, stage() == 1, now() < deadline else { return result }
+    }
+}
+
+func firstRequestSelfTest() throws {
+    /// How often the gateway waited, and with what it ended.
+    func waits(_ results: [(result: Int32, stage: Int32)]) -> (Int, Int32) {
+        var count = 0, time = ContinuousClock.now
+        let end = firstRequest(now: { time }, read: {
+            count += 1
+            time = time.advanced(by: .seconds(10))
+            return results[min(count, results.count) - 1].result
+        }, stage: { results[min(count, results.count) - 1].stage })
+        return (count, end)
+    }
+    guard waits([(-ETIMEDOUT, 1)]) == (3, -ETIMEDOUT), waits([(-ETIMEDOUT, 1), (0, 4)]) == (2, 0), waits([(0, 4)]) == (1, 0),
+          // A client that came and said nothing, or went away, is no second chance.
+          waits([(-ETIMEDOUT, 3)]) == (1, -ETIMEDOUT), waits([(-ETIMEDOUT, 1), (-110, 3)]) == (2, -110) else {
+        throw FixtureFailure.protocolViolation
+    }
+}
+
+/// Takes one connection's sign-in and its tunnel request, and nothing else: a
+/// connection that does not bring the next request ends the gateway. It throws
+/// what it saw, so that the lane's record has it.
+func signIn(_ gateway: OpaquePointer, connection: Int) throws {
+    let login = """
+    <config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
+    <auth id="main"><form method="post" action="/">
+    <input type="text" name="username" label="User"/>
+    <input type="password" name="password" label="Password"/>
+    </form></auth></config-auth>
+    """
+    let complete = """
+    <config-auth client="vpn" type="complete" aggregate-auth-version="2">
+    <session-token>fixture-cookie</session-token><auth id="success"/></config-auth>
+    """
+    func next(_ request: Int) throws {
+        let result = request == 1 ? firstRequest(read: { fake_gateway_read_request(gateway) }, stage: { fake_gateway_stage(gateway) })
+            : fake_gateway_read_request(gateway)
+        guard result != 0 else { return }
+        let step: GatewayEnding.Step = switch fake_gateway_stage(gateway) {
+        case 1: .nobodyCame
+        case 2, 3: .noTLS
+        default: .noRequest
+        }
+        throw GatewayEnding(connection: connection, request: request, step: step, code: result)
+    }
+    for (request, response) in [(1, login), (2, complete)] {
+        try next(request)
+        let result = response.withCString { fake_gateway_respond(gateway, $0) }
+        guard result == 0 else { throw GatewayEnding(connection: connection, request: request, step: .answer, code: result) }
+    }
+    try next(3)
+    guard fake_gateway_request_contains(gateway, "CONNECT /CSCOSSLC/tunnel") == 1,
+          fake_gateway_request_contains(gateway, "fixture-cookie") == 1 else {
+        throw GatewayEnding(connection: connection, request: 3, step: .otherRequest)
+    }
+}
+
+/// A connection that is opened and closed without a byte, before the client's,
+/// ends the sign-in with exactly this.
+func signInSelfTest() throws {
+    var error: Int32 = 0
+    guard let gateway = fake_gateway_new_rsa(&error) else { throw FixtureFailure.gateway }
+    defer { fake_gateway_free(gateway) }
+    let stray = socket(AF_INET, SOCK_STREAM, 0)
+    guard stray >= 0 else { throw FixtureFailure.gateway }
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_port = fake_gateway_port(gateway).bigEndian
+    address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+    let connected = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(stray, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+    close(stray)
+    guard connected == 0 else { throw FixtureFailure.gateway }
+    do { try signIn(gateway, connection: 4) } catch let ending as GatewayEnding {
+        guard ending.connection == 4, ending.request == 1, ending.step == .noTLS, ending.code != 0 else { throw FixtureFailure.protocolViolation }
+        return
+    }
+    throw FixtureFailure.protocolViolation
+}
+
+/// PRD #4's case for a DNS server that stops answering. Serves the one
+/// connection until the client leaves or the lane stops it; true when the
+/// lane's stop was read here. A client that connects anew is not served, so
+/// the lane's next word then gets no answer.
+func serveSilentDNS(_ gateway: OpaquePointer, address: String) throws -> Bool {
+    guard fake_gateway_data_phase(gateway) == 0, let dns = LiveSlotConfiguration.pushedDNS["A"],
+          let inside = FixtureSilentDNS(client: address, dns: dns) else { throw FixtureFailure.gateway }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(600))
+    var isStopped = false
+    func follow() -> Bool {
+        guard let message = try? LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(5))) else { return false }
+        if message.kind == .stop {
+            isStopped = true
+            return true
+        }
+        guard message.kind == .progress, let word = SilentDNSWord(message.body) else { return false }
+        switch word {
+        case .silent: inside.isSilent = true
+        case .answers: inside.isSilent = false
+        case .tell: break
+        }
+        return (try? LaneMessage(kind: .setup, body: JSONEncoder().encode(inside.told)).write(to: 3)) != nil
+    }
+    let end = inside.run(receive: { count in
+        var buffer = [UInt8](repeating: 0, count: count)
+        while ContinuousClock.now < deadline {
+            let result = fake_gateway_data_recv(gateway, &buffer, UInt32(count), 1_000, 3)
+            switch result {
+            case 1...Int32(count): return .bytes(Array(buffer[..<Int(result)]))
+            case 0, -EPROTO: return .closed
+            case -ETIMEDOUT: continue
+            // The lane spoke. Nothing of the tunnel was read by this call.
+            case -ECANCELED:
+                guard follow() else { return .failed }
+                if isStopped { return .stopped }
+            default: return .failed
+            }
+        }
+        return .timedOut
+    }, send: {
+        // Without the lane's channel: a word must not cut a frame in two.
+        fake_gateway_data_send(gateway, $0, UInt32($0.count), 5_000, -1) == 0
+    })
+    switch end {
+    case .stopped:
+        try LaneMessage.requireEnd(from: 3)
+        fake_gateway_close_connection(gateway)
+        return true
+    case .disconnected, .closed: return false
+    case .idle, .frameTimedOut, .invalidFrame, .receiveFailed, .sendFailed, .receiptFailed: throw FixtureFailure.gateway
+    }
+}
+
 func serve(_ setup: GatewaySetup) throws {
     var error: Int32 = 0
     guard let gateway = fake_gateway_new_rsa(&error) else { throw FixtureFailure.gateway }
@@ -299,27 +504,7 @@ func serve(_ setup: GatewaySetup) throws {
         try stop()
         return
     }
-    let login = """
-    <config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
-    <auth id="main"><form method="post" action="/">
-    <input type="text" name="username" label="User"/>
-    <input type="password" name="password" label="Password"/>
-    </form></auth></config-auth>
-    """
-    let complete = """
-    <config-auth client="vpn" type="complete" aggregate-auth-version="2">
-    <session-token>fixture-cookie</session-token><auth id="success"/></config-auth>
-    """
-    func signIn() throws {
-        for response in [login, complete] {
-            guard fake_gateway_read_request(gateway) == 0,
-                  response.withCString({ fake_gateway_respond(gateway, $0) }) == 0 else { throw FixtureFailure.gateway }
-        }
-        guard fake_gateway_read_request(gateway) == 0,
-              fake_gateway_request_contains(gateway, "CONNECT /CSCOSSLC/tunnel") == 1,
-              fake_gateway_request_contains(gateway, "fixture-cookie") == 1 else { throw FixtureFailure.gateway }
-    }
-    try signIn()
+    try signIn(gateway, connection: 1)
     if setup.certificateMode == .helperCrash {
         guard fake_gateway_client_authenticated(gateway) == 1 else { throw FixtureFailure.gateway }
         try LaneMessage(kind: .progress, body: Data("cstp-connect-held".utf8)).write(to: 3)
@@ -340,15 +525,32 @@ func serve(_ setup: GatewaySetup) throws {
     """ + FixtureSplitInclude.headers(setup.splitIncludes ?? []) + (setup.fixtureDNS == true ? GatewaySetup.fixtureDNSHeaders : "")
     guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
     try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
-    for _ in 1..<(setup.connections ?? 1) {
-        let next = try LaneMessage.read(from: 3, deadline: .now.advanced(by: GatewaySetup.untilNext))
-        guard next.kind == .progress, next.body == Data(GatewaySetup.nextConnection.utf8) else { throw FixtureFailure.protocolViolation }
-        try signIn()
+    for connection in 2..<((setup.connections ?? 1) + 1) {
+        let word = try? LaneMessage.read(from: 3, deadline: .now.advanced(by: GatewaySetup.untilNext))
+        guard let word, word.kind == .progress, word.body == Data(GatewaySetup.nextConnection.utf8) else {
+            throw GatewayEnding(connection: connection, request: 0, step: .noWord)
+        }
+        try signIn(gateway, connection: connection)
         guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
         try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
     }
     if setup.answerDNS == true {
         try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue, dns: LiveSlotConfiguration.pushedDNS["A"])
+        try stop()
+        return
+    }
+    if setup.silencesDNS == true {
+        if try !serveSilentDNS(gateway, address: setup.assignedAddress.rawValue) { try stop() }
+        return
+    }
+    if let website = setup.website {
+        let pages = try makePages(website, client: setup.assignedAddress.rawValue) {
+            try LaneMessage(kind: .setup, body: JSONEncoder().encode($0)).write(to: 3)
+        }
+        // Whole packets, up to the tunnel's MTU. The question still works beside them.
+        try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue,
+            dns: LiveSlotDNS(server: FixtureCheckQuestion.server, domain: FixtureCheckQuestion.domain, answer: FixtureCheckQuestion.answer),
+            limits: .init(idleMilliseconds: 180_000, frameMilliseconds: 2_000, maximumFrameBytes: 1_400), pages: pages)
         try stop()
         return
     }
@@ -414,6 +616,10 @@ func selfTest() async throws {
           try GatewaySetup.decode(JSONSerialization.data(withJSONObject: base)).assignedAddress == .first else {
         throw FixtureFailure.protocolViolation
     }
+    // A third one, whose gateway stays long.
+    let third = base.merging(["splitIncludes": ["203.0.113.0/24"], "tunnelAddress": "192.0.2.12", "longHold": true]) { $1 }
+    let long = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: third))
+    guard long.assignedAddress == .third, long.longHold == true else { throw FixtureFailure.protocolViolation }
     // The re-point case's second profile: the upper /27 with the second address.
     var upper = base
     upper["splitIncludes"] = ["203.0.113.32/27"]
@@ -437,6 +643,15 @@ func selfTest() async throws {
     guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: answering)).answerDNS == true else {
         throw FixtureFailure.protocolViolation
     }
+    // A DNS server that stops answering: only `true`, only beside fixtureDNS, for one connection.
+    for (extra, isValid) in [(["silencesDNS": true], true), (["silencesDNS": false], false), (["silencesDNS": true, "connections": 2], false),
+                             (["silencesDNS": true, "answerDNS": true], false)] as [([String: Any], Bool)] {
+        let decoded = try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: pushed.merging(extra) { $1 }))
+        guard (decoded?.silencesDNS == true) == isValid else { throw FixtureFailure.protocolViolation }
+    }
+    guard (try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: base.merging(["silencesDNS": true]) { $1 }))) == nil else {
+        throw FixtureFailure.protocolViolation
+    }
     // Several connections: two to four, only beside fixtureDNS, never beside answers.
     for (extra, isValid) in [(["connections": 4], true), (["connections": 1], false), (["connections": 5], false),
                              (["connections": 2, "answerDNS": true], false)] as [([String: Any], Bool)] {
@@ -455,6 +670,33 @@ func selfTest() async throws {
             throw FixtureFailure.protocolViolation
         }
     }
+    // A website's servers: only valid ones, beside an include, alone.
+    let servers = WebsiteCheckServers([.init(.page, at: "198.51.100.31", name: "page.example.test", issuer: "http://203.0.113.41/issuer"),
+                                       .init(.pageWithoutIssuer, at: "198.51.100.33", name: "left.example.test"),
+                                       .init(.silent, at: "198.51.100.32", name: "silent.example.test"),
+                                       .init(.certificateOnly, at: "198.51.100.36", name: "control.example.test")])
+    let website = try JSONSerialization.jsonObject(with: JSONEncoder().encode(servers))
+    let unknownPlace = try JSONSerialization.jsonObject(with: JSONEncoder().encode(WebsiteCheckServers([
+        .init(.page, at: "192.0.2.53", name: "page.example.test")])))
+    for (extra, isValid) in [(["website": website, "splitIncludes": ["198.51.100.0/24"]], true), (["website": website], false),
+                             (["website": unknownPlace, "splitIncludes": ["198.51.100.0/24"]], false),
+                             (["website": website, "answersCheck": true, "splitIncludes": ["198.51.100.0/24"]], false),
+                             (["website": website, "freezes": true, "splitIncludes": ["198.51.100.0/24"]], false),
+                             (["website": website, "fixtureDNS": true, "splitIncludes": ["192.0.2.0/24"]], false)] as [([String: Any], Bool)] {
+        guard ((try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: base.merging(extra) { $1 }))) != nil) == isValid else {
+            throw FixtureFailure.protocolViolation
+        }
+    }
+    var told: [WebsiteCheckCertificates] = []
+    _ = try makePages(servers, client: "192.0.2.10") { told.append($0) }
+    // One issuer for all, a certificate of its own for each, and each fits into one message.
+    guard told.map(\.address) == ["198.51.100.31", "198.51.100.33", "198.51.100.36"], Set(told.map(\.root)).count == 1,
+          Set(told.map(\.server)).count == 3, told.allSatisfy({ !$0.root.isEmpty && !$0.issuer.isEmpty }),
+          try told.allSatisfy({ try LaneMessage(kind: .setup, body: JSONEncoder().encode($0)).body.count > 0 }) else {
+        throw FixtureFailure.protocolViolation
+    }
+    let seen = WebsiteCheckReport(LiveTunnelPages.Report(address: [198, 51, 100, 31], seen: .hello(name: "page.example.test"), taken: 7))
+    guard seen == WebsiteCheckReport(address: "198.51.100.31", event: .hello, detail: "page.example.test", taken: 7) else { throw FixtureFailure.protocolViolation }
     try TunnelDrain.selfTest()
     var freezing = base
     freezing["splitIncludes"] = ["198.51.100.0/24"]
@@ -480,7 +722,7 @@ func selfTest() async throws {
     do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: unlisted)); throw FixtureFailure.protocolViolation }
     catch is DecodingError {}
     var unknownAddress = second
-    unknownAddress["tunnelAddress"] = "192.0.2.12"
+    unknownAddress["tunnelAddress"] = "192.0.2.13"
     do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: unknownAddress)); throw FixtureFailure.protocolViolation }
     catch is DecodingError {}
     for refused: [String: Any] in [["splitIncludes": []], ["splitIncludes": ["198.51.100.0/24", "198.51.100.0/24"]],
@@ -524,6 +766,8 @@ func selfTest() async throws {
     try await store.load()
     _ = try await store.importClientIdentity(from: encrypted,
         passphrase: SecretBytes(copying: Array("fixture-passphrase".utf8)))
+    try firstRequestSelfTest()
+    try signInSelfTest()
     try DesktopRouteProbe.selfTest()
     try LiveGatewayMain.selfTest()
 }
@@ -572,7 +816,12 @@ do {
         try LaneMessage.configureSocket(3, timeoutSeconds: 120)
         let message = try LaneMessage.read(from: 3)
         guard message.kind == .setup else { throw FixtureFailure.protocolViolation }
-        try serve(GatewaySetup.decode(message.body))
+        do { try serve(GatewaySetup.decode(message.body)) } catch {
+            // The last word. The lane writes it into its record and stays red.
+            let ending = error as? GatewayEnding ?? GatewayEnding(connection: 0, request: 0, step: .elsewhere)
+            try? LaneMessage(kind: .progress, body: Data(ending.text.utf8)).write(to: 3)
+            throw error
+        }
     case .serveLive, .setupLive:
         break
     case .routeProbe:

@@ -957,7 +957,10 @@ struct LiveSetupProcessTests {
             #expect(child.exitStatus() == nil)
             #expect(child.errorLines().count <= 64)
         }
-        #expect(tools.now() - start < 2_000, "each drain is bounded")
+        // How much one drain reads is counted in the test above. This limit is
+        // only for a caller that is stuck: under Thread Sanitizer on a slow
+        // Mac the 10 MB here took almost 5 seconds.
+        #expect(tools.now() - start < 30_000, "the caller is not stuck")
         #expect(child.stop())
         #expect(child.exitStatus() != nil)
     }
@@ -973,7 +976,7 @@ struct LiveSetupProcessTests {
         #expect(tools.startFixture(stateDirectory: directory.path) == .ready(["A": "pin-sha256:a", "B": "pin-sha256:b"]))
         let start = tools.now()
         for _ in 0..<20 { tools.pause(milliseconds: 1) }
-        #expect(tools.now() - start < 2_000, "each pause's drain is bounded")
+        #expect(tools.now() - start < 30_000, "the caller is not stuck")
         let pid = try #require(tools.fixtureProcessID)
         #expect(tools.stopFixture())
         #expect(Self.gone(pid))

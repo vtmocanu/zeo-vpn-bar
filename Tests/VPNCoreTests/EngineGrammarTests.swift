@@ -291,10 +291,43 @@ struct EngineNetworkMetadataTests {
         try IPv4Assignment(address: address(raw), netmask: address("255.255.255.255"))
     }
 
+    @Test("an offer of all traffic needs an address of its family and a whole list of routes")
+    func offers() throws {
+        func make(_ ipv4: AllTrafficOffer, _ ipv6: AllTrafficOffer = .none, overflow: EngineNetworkOverflow = []) throws -> EngineNetworkMetadata {
+            try EngineNetworkMetadata(
+                ipv4: v4(), ipv6: nil, mtu: 1_400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [],
+                ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: address("203.0.113.1"), overflow: overflow,
+                allTrafficIPv4: ipv4, allTrafficIPv6: ipv6)
+        }
+        for offer in AllTrafficOffer.allCases {
+            #expect(try make(offer, overflow: [.dnsServers, .searchDomains, .splitDNSDomains]).allTrafficIPv4 == offer)
+            guard offer.isOffered else {
+                #expect(try make(offer, offer, overflow: .routePrefixes).allTrafficIPv6 == offer)
+                continue
+            }
+            #expect(throws: EngineNetworkMetadataError.invalidTrafficOffer) { try make(offer, overflow: .routePrefixes) }
+            #expect(throws: EngineNetworkMetadataError.invalidTrafficOffer) { try make(.none, offer) }
+        }
+        #expect(try make(.explicit) != make(.none) && make(.explicit).withoutOffers() == make(.none).withoutOffers())
+        // Who says nothing about it makes no offer.
+        let silent = try metadata(ipv4: v4())
+        #expect(silent.allTrafficIPv4 == .unclear && silent.allTrafficIPv6 == .unclear && !AllTrafficOffer.unclear.isOffered)
+        func covers(_ routes: [String], _ family: IPAddressLiteral.Family) -> Bool {
+            AllTrafficOffer.coversEverything(routes.compactMap(IPPrefix.init), family)
+        }
+        #expect(covers(["192.0.2.0/24", "0.0.0.0/0"], .ipv4) && covers(["0.0.0.0/1", "128.0.0.0/1"], .ipv4))
+        #expect(covers(["::/0"], .ipv6) && covers(["8000::/1", "::/1"], .ipv6))
+        #expect(!covers(["::/0"], .ipv4) && !covers(["0.0.0.0/0"], .ipv6) && !covers([], .ipv4))
+        #expect(!covers(["0.0.0.0/1"], .ipv4) && !covers(["0.0.0.0/32"], .ipv4) && !covers(["0.0.0.0/1", "8000::/1"], .ipv4))
+    }
+
     @Test
     func keysAndBoundsAreFrozen() {
         #expect(EngineNetworkMetadata.wireKeys == EngineNetworkMetadata.wireKeys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) })
-        #expect(EngineNetworkMetadata.wireKeys.count == 12)
+        #expect(EngineNetworkMetadata.wireKeys.count == 16)
+        #expect(EngineNetworkMetadata.plainWireKeys.count == 12)
+        #expect(EngineNetworkMetadata.maximumUnusedSearchDomains == 32)
+        #expect(EngineNetworkMetadata.maximumUnusedSearchDomainBytes == 1_024)
         #expect(EngineNetworkMetadata.ipv4Keys == ["address", "netmask"])
         #expect(EngineNetworkMetadata.ipv6Keys == ["address", "prefixLength"])
         #expect(EngineNetworkMetadata.maximumDNSServers == 3)
@@ -314,6 +347,32 @@ struct EngineNetworkMetadataTests {
             v6Include: [prefix("2001:db8::/32")]
         )
         #expect(record.mtu == 1_280)
+    }
+
+    @Test("unused search names: each once, none that is used, at most 32 and 1,024 bytes, and the mark only beside a full list")
+    func unusedSearchNames() throws {
+        func make(_ unused: [String], more: Bool = false) throws -> EngineNetworkMetadata {
+            try EngineNetworkMetadata(
+                ipv4: v4(), ipv6: nil, mtu: 1_400, dnsServers: [], defaultDomain: DNSDomain(rawValue: "first.example"),
+                splitDNSDomains: [#require(DNSDomain(rawValue: "split.example"))], ipv4SplitInclude: [], ipv4SplitExclude: [],
+                ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: address("203.0.113.1"), overflow: .searchDomains,
+                unusedSearchDomains: unused.map { try #require(DNSDomain(rawValue: $0)) }, moreUnusedSearchDomains: more)
+        }
+        let full = (0..<32).map { "n\($0).example" }
+        #expect(try make(["b.example", "a.example"]).unusedSearchDomains.map(\.rawValue) == ["b.example", "a.example"])
+        #expect(try make(full, more: true).moreUnusedSearchDomains)
+        for bad in [["a.example", "a.example"], ["first.example"], ["split.example"]] {
+            #expect(throws: EngineNetworkMetadataError.invalidUnusedSearchDomains) { try make(bad) }
+        }
+        #expect(throws: EngineNetworkMetadataError.invalidUnusedSearchDomains) { try make(["a.example"], more: true) }
+        #expect(throws: EngineNetworkMetadataError.tooManyEntries) { try make(full + ["one.example"]) }
+        // 64 bytes each: sixteen fill the list, and with the mark it may lack room for the longest name only.
+        let long = (0..<17).map { String(format: "n%02d", $0) + String(repeating: "c", count: 53) + ".example" }
+        #expect(long.allSatisfy { $0.utf8.count == 64 })
+        #expect(try make(Array(long.prefix(16)), more: true).unusedSearchDomains.count == 16)
+        #expect(throws: EngineNetworkMetadataError.tooManyEntries) { try make(long) }
+        #expect(try make(Array(long.prefix(13)), more: true).moreUnusedSearchDomains)
+        #expect(throws: EngineNetworkMetadataError.invalidUnusedSearchDomains) { try make(Array(long.prefix(12)), more: true) }
     }
 
     @Test

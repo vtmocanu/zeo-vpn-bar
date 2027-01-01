@@ -44,7 +44,7 @@ for arch in $archs; do
     # The searches themselves must work: these are always in the program.
     grep -q 'openvpn::TunBuilderClient::' "$work/symbols" || fail "$arch has no readable symbols"
     grep -q '_recv$' "$work/imports" || fail "$arch has no readable imports"
-    grep -q 'the server asks for all traffic' "$work/strings" || fail "$arch has no readable text"
+    grep -q 'a very wide route was left out' "$work/strings" || fail "$arch has no readable text"
     refuse "$work/symbols" 'openvpn::TunMac::' "$arch contains the library's macOS tunnel code"
     refuse "$work/strings" '/sbin/(route|ifconfig)|networksetup|scutil|ipconfig' "$arch contains a command that changes the network"
     refuse "$work/imports" '_(fork|vfork|system|popen|execl|execle|execlp|execv|execve|execvp|execvP|posix_spawn|posix_spawnp)$' \

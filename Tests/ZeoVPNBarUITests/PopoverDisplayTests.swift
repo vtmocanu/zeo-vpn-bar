@@ -74,8 +74,8 @@ struct PopoverDisplayTests {
             (.connected(Self.attempt), .connected, "Connected", nil),
             (.connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot: -25308]), .connected, "Connected, credential not saved", nil),
             (.disconnecting(Self.attempt), .working, "Disconnecting…", nil),
-            (.cleanupPending(Self.lease), .needsUser, "Cleanup still owed", "The helper has not released this profile yet"),
-            (.cleanupPending(Self.deletion), .needsUser, "Cleanup still owed", "This profile is being deleted."),
+            (.cleanupPending(Self.lease), .needsUser, "Cleanup not finished", "The last connection did not end completely"),
+            (.cleanupPending(Self.deletion), .needsUser, "Cleanup not finished", "This profile is being deleted."),
         ]
         for (state, mark, line, detail) in cases {
             let status = Status(state, isReconnecting: false)
