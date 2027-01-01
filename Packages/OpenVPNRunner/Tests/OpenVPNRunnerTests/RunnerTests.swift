@@ -19,6 +19,8 @@ private final class Program: @unchecked Sendable {
     private let done = DispatchSemaphore(value: 0)
     private let watchers = DispatchGroup()
     private var code: Int32?
+    /// When it ended. To be read only after `exitCode()`.
+    private(set) var ended: ContinuousClock.Instant?
 
     init(patience: Duration = .seconds(20)) throws {
         func pair(_ type: Int32) throws -> [Int32] {
@@ -37,10 +39,17 @@ private final class Program: @unchecked Sendable {
             code = OpenVPNRunnerMain.run(
                 arguments: ["runner", EngineRunnerProtocolContract.tunnelModeArgument], socket: control[1], tunnel: tunnel[1],
                 channel: channel[1], patience: patience, watchers: watchers)
+            ended = .now
             done.signal()
         }
         thread.stackSize = 8 << 20
         thread.start()
+    }
+
+    var isRunning: Bool {
+        guard done.wait(timeout: .now()) == .success else { return true }
+        done.signal()
+        return false
     }
 
     /// The exit code. Nil when it still runs after the time.
@@ -436,9 +445,11 @@ final class RunnerConnectionTests {
             clock = .now
         }
         try #require(server.logText.contains("PUSH_REPLY"))
+        #expect(program.isRunning)
         #expect(program.exitCode() == OpenVPNRunnerMain.fault)
         // It waited in the write for its 5 seconds. A fault would end it at once.
-        #expect(ContinuousClock.now - clock > .seconds(4))
+        let ended = try #require(program.ended)
+        #expect(ended - clock > .seconds(4))
     }
 
     /// The range goes to the app alone: the helper hears a fixed line.

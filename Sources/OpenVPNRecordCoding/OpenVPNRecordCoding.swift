@@ -39,7 +39,7 @@ public enum OpenVPNRecordCoding {
         var username: String?
         var forgetsPassword: Bool
         var challenge: Challenge?
-        var cipher: String
+        var cipher: String?
         var cbc: String
         var digest: String
         var requiresTLS13: Bool
@@ -84,7 +84,7 @@ public enum OpenVPNRecordCoding {
             clientKeyNeedsPassphrase: record.clientKeyNeedsPassphrase, controlKey: controlKey, controlKeyDirection: direction,
             asksForPassword: settings.asksForPassword, username: settings.username?.rawValue, forgetsPassword: settings.forgetsPassword,
             challenge: settings.challenge.map { Challenge(question: $0.question, showsAnswer: $0.showsAnswer) },
-            cipher: settings.cipher.rawValue, cbc: settings.cbc.rawValue, digest: settings.digest.rawValue,
+            cipher: settings.cipher?.rawValue, cbc: settings.cbc.rawValue, digest: settings.digest.rawValue,
             requiresTLS13: settings.requiresTLS13, compression: settings.compression?.rawValue,
             ping: settings.timing.ping, pingRestart: settings.timing.pingRestart, renegotiate: settings.timing.renegotiate,
             tunnelMTU: settings.tunnelMTU, mssfix: settings.mssfix?.size, mssfixMeasure: settings.mssfix?.measure.rawValue, routes: settings.routes.map(\.rawValue),
@@ -131,8 +131,8 @@ public enum OpenVPNRecordCoding {
               root.clientCertificate != nil || root.asksForPassword,
               root.controlKeyDirection.map({ $0 <= 1 && root.controlKey == "tls-auth" }) ?? true,
               root.challenge.map({ (1...OpenVPNSettings.Challenge.maximumBytes).contains($0.question.utf8.count) }) ?? true,
-              let cipher = OpenVPN.Cipher(rawValue: root.cipher), let cbc = OpenVPNSettings.CBCUse(rawValue: root.cbc),
-              cipher.isCBC == (cbc != .never), let digest = OpenVPN.Digest(rawValue: root.digest),
+              let cipher = optional(root.cipher, OpenVPN.Cipher.init), let cbc = OpenVPNSettings.CBCUse(rawValue: root.cbc),
+              (cipher?.isCBC == true) == (cbc != .never), let digest = OpenVPN.Digest(rawValue: root.digest),
               let username = optional(root.username, VPNUsername.init),
               let compression = optional(root.compression, OpenVPN.Compression.init),
               root.tunnelMTU.map(EngineNetworkMetadata.mtuRange.contains) ?? true,

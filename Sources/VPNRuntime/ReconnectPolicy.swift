@@ -69,7 +69,7 @@ public enum ReconnectPolicy {
              .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed, .engineCrashed,
              .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
              .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher,
-             .serverTooOld, .serverCompression, .handshakeFailed, .exclusionUnreadable:
+             .serverTooOld, .serverCompression, .exclusionUnreadable:
             return false
         #if ZEOVPN_ROUTE_SLICE
         // Lost or refused routes, or another connection in the way: trying

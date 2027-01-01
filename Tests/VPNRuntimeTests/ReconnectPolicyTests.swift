@@ -12,7 +12,7 @@ private let ineligible: [RuntimeFailureCause] = [
     .cleanupFailed, .credentialStoreFailure(status: -1), .pinMismatch, .samlRequired, .unsupportedForm,
     .runnerUntrusted, .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed,
     .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
-    .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .handshakeFailed,
+    .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression,
     .exclusionUnreadable(range: "a.example.com"),
 ]
 

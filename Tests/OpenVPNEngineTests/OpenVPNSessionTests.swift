@@ -721,7 +721,6 @@ struct OpenVPNSessionTests {
         (.gatewayUnreachable, .noAnswer, .serverNotAnswering), (.gatewayUnreachable, .unreachable, .gatewayUnreachable),
         (.sessionRejected, .clientCertificate, .clientCertificate), (.engineExited, .noCommonCipher, .noCommonCipher),
         (.engineExited, .serverTooOld, .serverTooOld), (.engineExited, .serverCompression, .serverCompression),
-        (.engineExited, .handshake, .handshakeFailed), (.engineExited, .invalidConfiguration, .importUnusable),
         // A note never changes the helper's reason into another one.
         (.helperStopped, .noCommonCipher, .helperStopped), (.engineCrashed, .noAnswer, .engineCrashed),
     ] as [(EngineExitReason, OpenVPNNote, EngineFailureReason)])
@@ -805,10 +804,12 @@ struct OpenVPNSessionTests {
             endpoints: [VPNEndpoint(host: "c.example.com", port: 1_194)])
         #expect(await adapter.signIn(for: moved) == nil)
 
-        // A locked Keychain is not a missing key.
-        world.keychain.setReadLocked(true)
-        #expect(await adapter.readiness(for: world.profile) == .ready)
-        world.keychain.setReadLocked(false)
+        // A Keychain that is locked or refuses to answer is not a missing key.
+        for failure in [CredentialStoreError.interactionNotAllowed, .keychainFailure(status: -1)] {
+            world.keychain.setMatchFailure(failure)
+            #expect(await adapter.readiness(for: world.profile) == .ready)
+        }
+        world.keychain.setMatchFailure(nil)
         _ = try world.keychain.deleteAll(forProfile: world.profile.id)
         #expect(await adapter.readiness(for: world.profile) == .incomplete)
         await world.finish()

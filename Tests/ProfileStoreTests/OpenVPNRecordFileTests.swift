@@ -85,7 +85,7 @@ import OpenVPNRecordCoding
         (#""schemaVersion":1"#, #""schemaVersion":1,"username":"a\nb""#),
     ])
     func aChangedFileIsUnreadable(old: String, new: String) throws {
-        let text = String(decoding: try OpenVPNRecordCoding.encode(record()), as: UTF8.self)
+        let text = String(decoding: try OpenVPNRecordCoding.encode(record { $0.cipher = .aes256GCM }), as: UTF8.self)
         let changed = text.replacing(old, with: new)
         #expect(changed != text)
         #expect(OpenVPNRecordCoding.decode(Data(changed.utf8)) == .unreadable)

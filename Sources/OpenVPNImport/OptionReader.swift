@@ -476,8 +476,8 @@ struct OptionReader {
             draft.cbc = !fallbackCipher.isCBC ? .never : newer != nil || list.isEmpty ? .fallback : .required
         } else if let newer {
             // Clients that negotiate still use an old `cipher` with a server
-            // that does not.
-            if let cipher, cipher.isCBC { (draft.cipher, draft.cbc) = (cipher, .fallback) } else { draft.cipher = newer }
+            // that does not. A list alone says nothing about such a server.
+            if let cipher, cipher.isCBC { (draft.cipher, draft.cbc) = (cipher, .fallback) } else if cipher != nil { draft.cipher = newer }
         } else if let old = list.first {
             draft.cipher = old
             draft.cbc = .required

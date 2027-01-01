@@ -66,7 +66,6 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case noCommonCipher
     case serverTooOld
     case serverCompression
-    case handshakeFailed
     /// The range in the server's own words, which are untrusted text.
     case exclusionUnreadable(range: String?)
     #if ZEOVPN_ROUTE_SLICE
@@ -106,7 +105,6 @@ public enum RuntimeFailureCause: Equatable, Sendable {
         case .noCommonCipher: self = .noCommonCipher
         case .serverTooOld: self = .serverTooOld
         case .serverCompression: self = .serverCompression
-        case .handshakeFailed: self = .handshakeFailed
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: self = .networkApplyFailed
         case .routeSliceBusy: self = .routeSliceBusy

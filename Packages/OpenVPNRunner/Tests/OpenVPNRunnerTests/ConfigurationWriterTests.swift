@@ -24,7 +24,7 @@ private func text(_ value: borrowing SecretBytes) -> String {
     @Test func aSmallProfileHasOnlyTheOptionsItNeeds() throws {
         let lines = try ConfigurationWriter.publicLines(start()).filter { !$0.hasPrefix("pull-filter") }
         #expect(lines == [
-            "client", "dev tun", "nobind", "remote 192.0.2.1 1194 udp", "cipher AES-256-GCM", "auth SHA1",
+            "client", "dev tun", "nobind", "remote 192.0.2.1 1194 udp", "auth SHA1",
             "tls-version-min 1.2", "<ca>\n\(certificate)</ca>", "remote-cert-tls server", "ping-restart 0",
         ])
     }
@@ -146,6 +146,13 @@ private func text(_ value: borrowing SecretBytes) -> String {
         var value = try start()
         value.mssfix = OpenVPN.SegmentLimit(size: 1_400, measure: measure)
         #expect(try ConfigurationWriter.publicLines(value).contains(line))
+    }
+
+    @Test func aCipherIsNamedOnlyWhenTheProfileHasOne() throws {
+        var value = try start()
+        #expect(try !ConfigurationWriter.publicLines(value).contains { $0.hasPrefix("cipher ") })
+        value.cipher = .aes256GCM
+        #expect(try ConfigurationWriter.publicLines(value).contains("cipher AES-256-GCM"))
     }
 
     @Test func cbcNeedsTheUsersYes() throws {
