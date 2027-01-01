@@ -31,12 +31,18 @@ private final class Signals: @unchecked Sendable {
     #expect(abandoned.wait(timeout: .now() + 10) == .success)
 }
 
-@Test func aSessionThatEndsAfterTheInterruptIsNotAbandoned() {
-    let signals = Signals(), watchdog = signals.watchdog(limit: 50, grace: 1_000)
+@Test func aSessionThatEndsAfterTheInterruptIsNotAbandoned() throws {
+    let signals = Signals(), limits = HeldTimers(), graces = HeldTimers()
+    let watchdog = StallWatchdog(limit: .seconds(120), timer: { limits.hold($1) }, graceTimer: { graces.hold($1) },
+                                 interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
     watchdog.arm()
-    #expect(signals.interrupted.wait(timeout: .now() + 10) == .success)
+    try #require(limits.count == 1)
+    limits.fire(0)
+    #expect(signals.interrupted.wait(timeout: .now()) == .success)
+    try #require(graces.count == 1)
     watchdog.finish()
-    #expect(signals.abandoned.wait(timeout: .now() + 2) == .timedOut)
+    graces.fire(0)
+    #expect(signals.abandoned.wait(timeout: .now()) == .timedOut)
 }
 
 @Test func aRescueRunsOnceAndASecondLimitThenExpires() {
@@ -55,44 +61,65 @@ private final class Signals: @unchecked Sendable {
     #expect(signals.abandoned.wait(timeout: .now() + 10) == .success)
 }
 
-@Test func aConfirmedReconnectAfterTheRescueEndsTheLimitAndTheNextOneHasItsOwnRescue() {
-    let signals = Signals(), rescued = DispatchSemaphore(value: 0)
-    let watchdog = StallWatchdog(limit: .milliseconds(300), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+@Test func aConfirmedReconnectAfterTheRescueEndsTheLimitAndTheNextOneHasItsOwnRescue() throws {
+    let signals = Signals(), rescued = DispatchSemaphore(value: 0), timers = HeldTimers()
+    let watchdog = StallWatchdog(limit: .seconds(120), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+                                 timer: { timers.hold($1) },
                                  interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
-    for _ in 0..<2 {
+    for first in [0, 2] {
         watchdog.arm()
+        try #require(timers.count == first + 1)
+        timers.fire(first)
         #expect(rescued.wait(timeout: .now() + 10) == .success)
+        // The limit after the rescue; it is over only after the confirmation.
+        try #require(timers.count == first + 2)
         watchdog.disarm()
+        timers.fire(first + 1)
+        #expect(!watchdog.expired && timers.count == first + 2)
     }
-    #expect(signals.interrupted.wait(timeout: .now() + 1) == .timedOut && !watchdog.expired)
+    #expect(signals.interrupted.wait(timeout: .now()) == .timedOut)
 }
 
 /// The rescue acted, then the reconnect was confirmed, then the loop ended
 /// because of the rescue: the reconnect it starts with has a limit and no
 /// rescue. Without the confirmation the running limit is not extended.
-@Test(arguments: [true, false]) func theLoopAfterARescueHasALimitAndNoSecondRescue(confirmed: Bool) {
-    let signals = Signals(), rescued = DispatchSemaphore(value: 0)
-    let watchdog = StallWatchdog(limit: .milliseconds(500), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+@Test(arguments: [true, false]) func theLoopAfterARescueHasALimitAndNoSecondRescue(confirmed: Bool) throws {
+    let signals = Signals(), rescued = DispatchSemaphore(value: 0), timers = HeldTimers()
+    let watchdog = StallWatchdog(limit: .seconds(120), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+                                 timer: { timers.hold($1) },
                                  interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
-    let started = DispatchTime.now()
     watchdog.arm()
+    try #require(timers.count == 1)
+    timers.fire(0)
     #expect(rescued.wait(timeout: .now() + 10) == .success)
+    try #require(timers.count == 2)
     if confirmed { watchdog.disarm() }
-    #expect(signals.interrupted.wait(timeout: started + 0.8) == .timedOut)
     watchdog.armAfterRescue()
+    // Confirmed: a new limit, and the one from before counts no more. Not
+    // confirmed: the running one stays the only one.
+    try #require(timers.count == (confirmed ? 3 : 2))
+    if confirmed { timers.fire(1) }
+    #expect(!watchdog.expired)
+    timers.fire(confirmed ? 2 : 1)
+    #expect(watchdog.expired && timers.count == (confirmed ? 3 : 2))
     #expect(signals.interrupted.wait(timeout: .now() + 10) == .success)
-    let took = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
-    #expect(confirmed ? took >= 1.25 : took < 1.25, "took \(took)")
-    #expect(watchdog.expired && rescued.wait(timeout: .now()) == .timedOut)
+    #expect(rescued.wait(timeout: .now() + 0.5) == .timedOut)
 }
 
 /// Timers that the test fires itself.
 private final class HeldTimers: @unchecked Sendable {
     private let lock = NSLock()
-    private var held: [@Sendable () -> Void] = []
+    private var held: [(@Sendable () -> Void)?] = []
     var count: Int { lock.withLock { held.count } }
     func hold(_ work: @escaping @Sendable () -> Void) { lock.withLock { held.append(work) } }
-    func fire(_ index: Int) { lock.withLock { held[index] }() }
+    /// Each fires once and is let go: it may hold the watchdog, which holds this.
+    func fire(_ index: Int) {
+        let work = lock.withLock {
+            defer { held[index] = nil }
+            return held[index]
+        }
+        work?()
+    }
 }
 
 /// A reconnect is asked for while one runs whose rescue is used: neither its
