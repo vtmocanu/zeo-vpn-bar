@@ -186,12 +186,9 @@ enum TunnelSession {
 
     private static let progressClass: copenconnect_progress_class_vfn = { opaque, code in
         guard let context = context(opaque) else { return }
-        if context.control.isCancelled {
-            // GlobalProtect says this before every reconnect and never before
-            // it signs out.
-            if code == Int32(COPENCONNECT_RECONNECT_DUE.rawValue) { context.control.repairBegan() }
-            return
-        }
+        // Before the look at the cancel, which a stop can overtake.
+        if code == Int32(COPENCONNECT_RECONNECT_DUE.rawValue) { context.control.repairBegins() }
+        guard !context.control.isCancelled else { return }
         context.progress(code)
     }
 }

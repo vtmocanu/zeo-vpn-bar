@@ -225,15 +225,26 @@ final class AuthControl: @unchecked Sendable {
         return goodbye != .none
     }
 
-    /// The library began to repair the connection in the moment of the stop:
-    /// there is no session left to say goodbye to on it.
-    func repairBegan() {
-        if hasBegunGoodbye { endInput(protocolViolation: false) }
+    /// The library says that GlobalProtect's connection is broken and that it
+    /// makes a new one. A stop that comes later finds nothing standing, and
+    /// one that came first does not wait for a goodbye. For AnyConnect the
+    /// same message can mean its UDP session; there the new connection tells.
+    func repairBegins() {
+        condition.lock()
+        defer { condition.unlock() }
+        guard !newConnectionIsRepair else { return }
+        isStanding = false
+        if goodbye == .underway { forceEnd(protocolViolation: false) }
     }
 
     private func endInput(protocolViolation: Bool) {
         condition.lock()
         defer { condition.unlock() }
+        forceEnd(protocolViolation: protocolViolation)
+    }
+
+    /// With the lock held.
+    private func forceEnd(protocolViolation: Bool) {
         guard !finished else { return }
         cancelled = true
         if goodbye == .underway { goodbye = .over }

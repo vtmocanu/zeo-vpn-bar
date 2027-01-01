@@ -131,15 +131,43 @@ private final class GoodbyeFixture {
     #expect(fixture.isShut(next, within: 10_000))
 }
 
-@Test func aRepairThatBeginsDuringTheGoodbyeForcesTheEnd() throws {
+/// The stop comes before or after the message; no order leaves it time.
+@Test(arguments: [false, true]) func aRepairAndAStopInEitherOrderForceTheEnd(stopFirst: Bool) throws {
     let fixture = try GoodbyeFixture(limit: .seconds(600), newConnectionIsRepair: false)
     let gateway = try fixture.connect()
     fixture.control.setStanding(true)
-    fixture.control.repairBegan()
-    #expect(!fixture.control.isCancelled)
-    try fixture.stop()
-    fixture.control.repairBegan()
+    if stopFirst { try fixture.stop() }
+    fixture.control.repairBegins()
+    if !stopFirst { try fixture.stop() }
+    #expect(fixture.control.hasBegunGoodbye == stopFirst)
     #expect(fixture.isShut(gateway, within: 10_000))
+    let next = try fixture.connect()
+    #expect(fixture.isShut(next, within: 10_000))
+}
+
+@Test func aRepairAndAStopAtTheSameTimeForceTheEnd() throws {
+    for _ in 0..<200 {
+        let fixture = try GoodbyeFixture(limit: .seconds(600), newConnectionIsRepair: false)
+        let gateway = try fixture.connect()
+        fixture.control.setStanding(true)
+        let control = fixture.control
+        let done = DispatchSemaphore(value: 0)
+        Thread { control.repairBegins(); done.signal() }.start()
+        try fixture.stop()
+        try #require(done.wait(timeout: .now() + 10) == .success)
+        #expect(fixture.isShut(gateway, within: 10_000))
+    }
+}
+
+/// AnyConnect's UDP session can break while its connection stands.
+@Test func aBrokenSessionOfAnyConnectLeavesTheConnectionStanding() throws {
+    let fixture = try GoodbyeFixture(limit: .seconds(600))
+    let gateway = try fixture.connect()
+    fixture.control.setStanding(true)
+    fixture.control.repairBegins()
+    try fixture.stop()
+    #expect(fixture.control.hasBegunGoodbye)
+    #expect(!fixture.isShut(gateway, within: 200))
 }
 
 /// The library may have freed its pipe by then, and the number may belong to
