@@ -2820,7 +2820,7 @@ struct RouteSliceDNSApprovalTests {
         Thread.detachNewThread { _ = network.withSection { _ in inside.signal(); leave.wait() } }
         do {
             defer { leave.signal() }
-            #expect(await eventually { inside.wait(timeout: .now()) == .success })
+            try #require(await eventually { inside.wait(timeout: .now()) == .success })
             #expect(try app.approve(lease, digest) == .starting)
             let starting = try app.network(lease)
             #expect(starting.dnsStarting == digest && starting.dnsProposal == nil && starting.dnsLastStart == nil)
@@ -2829,6 +2829,9 @@ struct RouteSliceDNSApprovalTests {
         let configured = try app.network(lease)
         #expect(configured.dns == .configured && configured.dnsLastStart == .init(digest: digest, end: .configured) && configured.dnsStarting == nil)
         #expect(configured.dnsPlan?.firstMatchDomain?.rawValue == "corp.test" && configured.dnsPlan?.matchDomainCount == 1)
+        let entry = try ResolverEntry(servers: [address("198.51.100.53")], matchDomains: [DNSDomain(rawValue: "corp.test")!], interfaceName: nil)
+        #expect(rig.store.keys.count == 1)
+        #expect(try rig.store.value(#require(rig.store.keys.first)) == .entry(entry))
         let kept = try app.approval()
         #expect(kept.proposal == nil && kept.approvals.map(\.isCurrent) == [true] && kept.approvals.map(\.names) == [proposal.names])
         #expect(kept.approvals.map(\.gateways) == [proposal.gateways])
@@ -2839,7 +2842,7 @@ struct RouteSliceDNSApprovalTests {
         #expect(await eventually { (try? app.withdraw()) == .withdrawn && rig.store.keys.isEmpty })
         let after = try app.approval()
         #expect(after.approvals.isEmpty && after.proposal?.reason == .takenBack)
-        #expect(try app.network(lease).dns != .configured)
+        #expect(await eventually { (try? app.network(lease)).map { $0.dns != .configured } == true })
     }
 }
 
