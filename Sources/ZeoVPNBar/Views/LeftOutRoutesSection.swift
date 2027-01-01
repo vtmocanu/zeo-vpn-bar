@@ -19,6 +19,7 @@ struct LeftOutRoutesSection: View {
                         Toggle(isOn: Binding { row.isOn } set: { editor.setCarried($0, row.route) }) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(verbatim: row.route.rawValue).font(.body.monospaced())
+                                if let meaning = row.offMeaning { EditorNote(meaning) }
                                 if let note = row.note { EditorNote(note) }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -31,7 +32,6 @@ struct LeftOutRoutesSection: View {
                 }
                 .editorCard()
             }
-            if let meaning = display.offMeaning { EditorNote(meaning) }
             FieldErrorText(error: editor.fieldErrors[.leftOutRoutes])
             addedRoutes(display)
             ForEach(display.warnings, id: \.self) { warning in

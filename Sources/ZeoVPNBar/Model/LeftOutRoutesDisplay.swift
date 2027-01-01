@@ -31,6 +31,9 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
         let route: IPPrefix
         let isOn: Bool
         let note: String?
+        /// Beside the switch itself, not behind the info button (PRD #4,
+        /// 2026-12-30): where the traffic of a route that is off can go.
+        let offMeaning: String?
         var id: String { route.rawValue }
     }
 
@@ -45,9 +48,6 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     let added: [AddedRow]
     /// Where the list comes from, or why it is short or empty.
     let source: String
-    /// Always visible, not behind the info button (PRD #4, 2026-12-30): where
-    /// the traffic of a route that is off can go. Nil while none is off.
-    let offMeaning: String?
     let addedMeaning: String
     /// The longer explanations of the list and its switches.
     let routesInfo: [String]
@@ -115,7 +115,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             } else {
                 note = nil
             }
-            return Row(route: route, isOn: isOn, note: note)
+            return Row(route: route, isOn: isOn, note: note, offMeaning: isAvailable && !isOn ? Self.off : nil)
         }
         self.added = NetworkPolicy.inAddressOrder(Array(added)).map { route in
             let note: String? = if let wider = off.first(where: { $0.contains(route) }) {
@@ -127,7 +127,6 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             } else { nil }
             return AddedRow(route: route, note: note)
         }
-        offMeaning = isAvailable && !leftOut.isEmpty ? Self.off : nil
         addedMeaning = usesGatewayRoutes ? Self.addedBeside : Self.addedAlone
         routesInfo = (!usesGatewayRoutes ? [Self.gatewayRoutesOff] : reported == nil ? [Self.meaning, Self.untilConnected] : [Self.meaning])
             + (isAvailable ? [Self.localNetworks] : [])

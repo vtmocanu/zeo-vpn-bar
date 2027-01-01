@@ -89,18 +89,20 @@ struct LeftOutRoutesTests {
         #expect(reaches.warnings.isEmpty && reaches.added.map(\.note) == [nil])
     }
 
-    @Test("where the traffic of a switched-off route can go stands in the tab itself, and added routes are beside the VPN's only when those are used")
+    @Test("where the traffic of a switched-off route can go stands beside its switch, and added routes are beside the VPN's only when those are used")
     func meanings() {
         func display(_ reported: ReportedNetwork?, off: Set<IPPrefix> = [], uses: Bool = true) -> LeftOutRoutesDisplay {
             LeftOutRoutesDisplay(reported: reported, shown: off, leftOut: off, usesGatewayRoutes: uses, isAvailable: true)
         }
         let one = routes("198.51.100.0/24")
         let off = "Off: its traffic may use another VPN or your normal network."
-        #expect(display(reported).offMeaning == nil && display(nil).offMeaning == nil)
-        #expect(display(reported, off: one).offMeaning == off && display(nil, off: one).offMeaning == off)
+        #expect(display(reported).rows.allSatisfy { $0.isOn && $0.offMeaning == nil })
+        for shown in [display(reported, off: one), display(nil, off: one)] {
+            #expect(shown.rows.contains { !$0.isOn } && shown.rows.allSatisfy { $0.offMeaning == ($0.isOn ? nil : off) })
+        }
         // One that is off still has a row, and its note says what that means.
         let alone = display(reported, off: one, uses: false)
-        #expect(alone.rows.count == 1 && alone.offMeaning == off)
+        #expect(alone.rows.map(\.offMeaning) == [off])
         #expect(alone.source == "Addresses you do not add may use another VPN or your normal network.")
         // Switched on again, with a smaller one inside it still off: not asked for either.
         let nested = LeftOutRoutesDisplay(reported: reported, shown: one, leftOut: routes("198.51.100.64/26"), usesGatewayRoutes: false, isAvailable: true)
