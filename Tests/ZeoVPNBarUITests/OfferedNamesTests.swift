@@ -100,6 +100,7 @@ struct OfferedNamesTests {
         defer { try? FileManager.default.removeItem(at: h.rig.paths.baseDirectory) }
         let editor = try #require(h.model.editorForNames(of: a.id))
         #expect(editor.opensAt == .routes && editor.opensAtNames && editor.offeredNames == nil && !editor.hasUnsavedChanges)
+        #expect(h.model.editor(for: a.id)?.opensAt == .general)
         func connect(_ id: ProfileID, _ metadata: EngineNetworkMetadata) {
             let attempt = AttemptID()
             var details = RuntimeConnectionDetails(attemptID: attempt)
