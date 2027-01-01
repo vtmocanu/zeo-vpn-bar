@@ -26,7 +26,8 @@ struct ProfileDetailView: View {
         display.cards = details.network.map {
             RouteCardsDisplay($0, metadata: details.metadata, shared: model.sharedAddresses(of: profile.id),
                               largeShare: model.largeShare(of: profile.id)?.text,
-                              savedNames: profile.networkPolicyExtension?.extraDomains ?? [], profileNames: profileNames)
+                              savedNames: profile.networkPolicyExtension?.extraDomains ?? [],
+                              asksGateway: profile.networkPolicyExtension?.usesGatewayNames ?? true, profileNames: profileNames)
         }
         return display
     }
