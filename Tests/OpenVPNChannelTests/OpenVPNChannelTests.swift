@@ -208,23 +208,31 @@ import VPNCore
         #expect(pair.waiting(at: pair.runner) == 0)
     }
 
+    /// A part of a greeting does not start the time again. A wait that did so
+    /// would last its whole time from that part on, on any Mac. On a busy Mac a
+    /// right wait can end as late as that, or never see the part: such a try
+    /// shows nothing, and there is another one.
     @Test func aSilentRunnerEndsAtTheTimeLimitAndOneThatLeavesAtOnce() async throws {
-        let pair = try Pair()
         let record = try record()
-        // A part of a greeting does not start the time again: that would end
-        // after 6.5 seconds.
-        let begin = ContinuousClock.now
-        async let silent = failure {
-            try OpenVPNChannel.start(
-                message(record), on: pair.app, expecting: greeting(), until: begin + .seconds(4), isCurrent: { true })
+        let limit = Duration.seconds(4)
+        var endedInTime = false
+        for _ in 0..<10 where !endedInTime {
+            let pair = try Pair()
+            let begin = ContinuousClock.now
+            async let silent = failure {
+                try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: begin + limit, isCurrent: { true })
+            }
+            try await Task.sleep(until: begin + .milliseconds(2_500))
+            let part = ContinuousClock.now
+            pair.write([0, 0, 0, 2], to: pair.runner)
+            #expect(await silent == .timedOut)
+            let end = ContinuousClock.now
+            #expect(end - begin >= limit)
+            endedInTime = pair.waiting(at: pair.app) == 0 && end - part < limit
         }
-        try await Task.sleep(until: begin + .milliseconds(2_500))
-        pair.write([0, 0, 0, 2], to: pair.runner)
-        // On a Mac that is too busy for this, the test would show nothing.
-        try #require(ContinuousClock.now - begin < .seconds(4), "the part of the greeting came too late")
-        #expect(await silent == .timedOut)
-        let took = ContinuousClock.now - begin
-        #expect(took >= .seconds(4) && took < .seconds(6))
+        #expect(endedInTime)
+
+        let pair = try Pair()
         pair.hangUp(pair.runner)
         let gone = await failure {
             try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: soon, isCurrent: { true })

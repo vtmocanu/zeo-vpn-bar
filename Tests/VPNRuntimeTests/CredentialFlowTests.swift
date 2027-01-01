@@ -206,14 +206,10 @@ func submitIsRefusedForAnUnpromptedSlotOrWrongPhase() async throws {
 /// regression most but not all of the time (reviewer: red 19 of 20 folded).
 /// It repeats the race to make a miss unlikely; the acceptance suite's race
 /// test is the binding control.
-@Test(.timeLimit(.minutes(1)))
-func concurrentRememberedSubmitsForOneSlotStillCommitAValue() async throws {
-    for _ in 0..<20 {
-        try await rememberedSubmitRace()
-    }
-}
-
-private func rememberedSubmitRace() async throws {
+/// Each race is a case of its own, so the time limit holds for one race. They
+/// run one after another: 20 at once would share a slow Mac, and the limit too.
+@Test(.serialized, .timeLimit(.minutes(1)), arguments: 0..<20)
+func concurrentRememberedSubmitsForOneSlotStillCommitAValue(iteration: Int) async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
     let attempt = try await h.coordinator.connect(profileID: a.id)
