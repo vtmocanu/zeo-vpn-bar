@@ -1655,15 +1655,18 @@ final class EngineSupervisor: @unchecked Sendable {
         }
     }
 
+    /// The metadata a scoped DNS authorization depends on (M3 D2c-2). Search
+    /// names that are not used, and their mark, are only shown: a server that
+    /// sends them at one reconnect and not at the next changes no name in use.
+    static func sameDNSPolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
+        Set(a.dnsServers) == Set(b.dnsServers) && Set(a.splitDNSDomains) == Set(b.splitDNSDomains)
+            && a.defaultDomain == b.defaultDomain
+            && a.overflow.subtracting(.searchDomains) == b.overflow.subtracting(.searchDomains)
+    }
+
     /// Whether two metadata values would yield the same route plan inputs
     /// (includes, excludes, assignments, gateway, route truncation). DNS-only
     /// changes, DNS overflow included, are not route-affecting.
-    /// The metadata a scoped DNS authorization depends on (M3 D2c-2).
-    static func sameDNSPolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
-        Set(a.dnsServers) == Set(b.dnsServers) && Set(a.splitDNSDomains) == Set(b.splitDNSDomains)
-            && a.defaultDomain == b.defaultDomain && a.overflow == b.overflow
-    }
-
     static func sameRoutePolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
         Set(a.ipv4SplitInclude) == Set(b.ipv4SplitInclude) && Set(a.ipv4SplitExclude) == Set(b.ipv4SplitExclude)
             && Set(a.ipv6SplitInclude) == Set(b.ipv6SplitInclude) && Set(a.ipv6SplitExclude) == Set(b.ipv6SplitExclude)
@@ -2065,9 +2068,10 @@ final class EngineSupervisor: @unchecked Sendable {
         // earlier run or attempt) names no domain, so it holds every
         // name. The approval was matched above with every name, so leaving
         // out the ones another VPN publishes never looks like a change of it.
-        // A name inside or around another VPN's still holds them all: which
-        // of the two resolvers macOS asks then is not measured.
-        let taken = Set(others.filter(\.holdsNames).flatMap(\.publishedDomains)), held = wantedPlan.matchDomains.filter(taken.contains)
+        // One inside or around another VPN's name is left out like the same
+        // name: which of the two resolvers macOS asks then is not measured.
+        let taken = Set(others.filter(\.holdsNames).flatMap(\.publishedDomains))
+        let held = wantedPlan.matchDomains.filter { mine in taken.contains { DNSDomainOverlap.overlaps(mine, $0) } }
         let plan = wantedPlan.without(held)
         // Asked for only after the proposal: what the user can approve does
         // not depend on which VPN is on.
@@ -2075,6 +2079,7 @@ final class EngineSupervisor: @unchecked Sendable {
             otherDrivers[lease].map { $0.attempt == attempt && $0.driver.holdsNames } ?? false
         })
             && !plan.matchDomains.isEmpty
+            // Nothing is left of these above; asked again of what goes in.
             && !taken.contains(where: { theirs in plan.matchDomains.contains { DNSDomainOverlap.overlaps($0, theirs) } })
         // Asked of the user's list itself, before any pin or guard, whichever
         // way a server or a partner would otherwise be admitted.
