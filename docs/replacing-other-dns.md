@@ -24,7 +24,7 @@ The examples use `office.example` for a VPN's name, `192.0.2.53` for its DNS ser
 Do this while your own setup works and the VPN is connected the old way:
 
 ```bash
-mkdir -p ~/dns-backup/moved
+mkdir -m 700 ~/dns-backup ~/dns-backup/moved
 scutil --dns > ~/dns-backup/dns-before.txt
 netstat -rn -f inet > ~/dns-backup/routes-before.txt
 ls -l /etc/resolver
@@ -32,6 +32,7 @@ networksetup -listallnetworkservices
 networksetup -getdnsservers "Wi-Fi" | tee ~/dns-backup/servers-wifi.txt
 ```
 
+- "File exists" for the first command means that the folder is there from an earlier try. Use another name, such as `dns-backup-2`, here and in all later commands, so that old and new copies do not mix.
 - "No such file or directory" for `/etc/resolver` means that you have no such files. Skip what this guide says about them.
 - Repeat the last command for each network service you use, with its name from the list and another file name. "There aren't any DNS Servers set" means that the service takes its servers from the network, which is the normal case.
 - An address that begins with `127.`, or `::1`, is this Mac itself. If a service or `dns-before.txt` lists one as DNS server, your Mac sends its questions to a program on this Mac. That is usually the forwarder, but it can be another program.
@@ -47,7 +48,7 @@ Do not begin if you do not know what rewrites your DNS settings, or how to start
 Keep this order: the new DNS server has to answer before the old one stops.
 
 1. Disconnect the VPN in the old program.
-2. Stop whatever rewrites DNS settings: a script, a launch agent, or a setting of the old VPN program. If it still runs, it undoes the next steps. Use the program's own way to stop it, if it has one. Services that you or your setup added are often files in `~/Library/LaunchAgents`, `/Library/LaunchAgents` (agents) or `/Library/LaunchDaemons` (daemons); newer programs can keep them inside the app.
+2. Stop whatever rewrites DNS settings: a script, a launch agent, or a setting of the old VPN program. If it still runs, it undoes the next steps. Leave the forwarder running for now. If one service does both and you cannot stop only the rewriting, names will fail from here until point 3 is done. In that case, if you go back, start that service before you set a DNS server on this Mac itself again. Use the program's own way to stop it, if it has one. Services that you or your setup added are often files in `~/Library/LaunchAgents`, `/Library/LaunchAgents` (agents) or `/Library/LaunchDaemons` (daemons); newer programs can keep them inside the app.
 3. Decide whether you still need the forwarder for other names.
    - **You do.** Keep it and the DNS servers as they are, only remove its rules for the VPN's names, restart it so that it reads the change, and go on with point 4 of this list.
    - **You do not.** Give each network service its normal servers back. `Empty` means "from the network":
@@ -56,12 +57,15 @@ Keep this order: the new DNS server has to answer before the old one stops.
      sudo networksetup -setdnsservers "Wi-Fi" Empty
      ```
 
-     If a service had fixed servers before you set up the forwarder, enter those instead. Then check that they answer, while the forwarder still runs: `scutil --dns` must list another server than this Mac itself for your network, and `dig @` with that server's address and `www.example.org` must give an address, for example `dig @192.0.2.1 www.example.org`. If not, do not go on: [go back](#going-back) from its point 5 on.
+     If a service had fixed servers before you set up the forwarder, enter those instead. Then check that they answer, while the forwarder still runs: `scutil --dns` must list another server than this Mac itself for your network, and `dig @` with that server's address and `www.example.org` must give an address, for example `dig @192.0.2.1 www.example.org`. If not, do not go on: make sure that the forwarder runs, then [go back](#going-back) from its point 5 on.
 4. Move your own files for the VPN's names out of `/etc/resolver`. Move only files that you or your setup created:
 
    ```bash
    sudo mv -n /etc/resolver/office.example ~/dns-backup/moved/
+   ls -l /etc/resolver ~/dns-backup/moved
    ```
+
+   The file must now be in `moved` and no longer in `/etc/resolver`. `mv -n` moves nothing, and says nothing, if a file with that name is already there.
 
 5. If you do not need the forwarder any more, stop it and the service that starts it again, in the way that belongs to how you installed it.
 
@@ -113,7 +117,10 @@ Use Zeo for some days before you delete the copies.
    ls -l ~/dns-backup/moved /etc/resolver
    sudo mkdir -p /etc/resolver
    sudo mv -n ~/dns-backup/moved/office.example /etc/resolver/
+   ls -l ~/dns-backup/moved /etc/resolver
    ```
+
+   Each file must be back in `/etc/resolver` and gone from `moved` before you go on.
 
 5. Set the DNS servers of each service as you noted them: `sudo networksetup -setdnsservers "Wi-Fi"`, followed by the noted addresses, or by `Empty` for a service that had none.
 6. Start your script or launch agent again, and connect the old way.
