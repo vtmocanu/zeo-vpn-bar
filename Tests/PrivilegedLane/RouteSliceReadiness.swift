@@ -614,11 +614,16 @@ func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: Inv
                 observation.refuse("not-configured"); prober.cancel(); return
             }
             let first = try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid)
+            let tunnel = if_nametoindex(interface), stoodFirst = tunnel != 0 && RootPilotEvidence.standing(tunnel)
             let windowEnd = c + NetworkSpikeProductionReadiness.window
             _ = wait(until: { RelayExchange.now() >= windowEnd }, deadline: .max)
             let atWindow = try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid)
             guard prober.join() else { observation.freeze(at: RelayExchange.now()); observation.refuse("prober-stuck"); return }
             let last = try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid)
+            // The server and its partner each had their own tunnel route at
+            // both ends of the window; without that the case is never quiet,
+            // and exposure is still reported.
+            if !stoodFirst || !RootPilotEvidence.standing(tunnel) { observation.refuse("host-route") }
             let until = RelayExchange.now()
             observation.freeze(at: until)
             observation.held(first == atWindow && atWindow == last, until: until)
