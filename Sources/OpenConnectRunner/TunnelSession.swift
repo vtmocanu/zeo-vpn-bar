@@ -135,7 +135,7 @@ enum TunnelSession {
     }
 
     private static let rejectForm: openconnect_process_auth_form_vfn = { opaque, _ in
-        context(opaque)?.failure = .sessionRejected
+        if let context = context(opaque), !context.control.hasBegunGoodbye { context.failure = .sessionRejected }
         return OC_FORM_RESULT_ERR
     }
 
@@ -221,7 +221,10 @@ final class TunnelLibraryContext {
         passphrase = try start.withCertificatePassphraseBytes { try RunnerSecretCell(copying: $0) }
     }
 
-    func fail(_ code: TunnelExitCode) { failure = code; control.interrupt() }
+    func fail(_ code: TunnelExitCode) {
+        if !control.hasBegunGoodbye { failure = code }
+        control.interrupt()
+    }
 
     func progress(_ code: Int32) {
         control.recordTrace("tunnel.progress.class=\(code)")
