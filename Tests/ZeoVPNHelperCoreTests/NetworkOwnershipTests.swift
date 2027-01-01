@@ -826,6 +826,24 @@ struct NetworkReleaseExecutorTests {
         #expect(rig.routes.rows.contains(RouteTableDouble.row(for: hostProtection("198.51.100.10"))))
     }
 
+    @Test("a delete without an answer, and then a row like ours from somebody else: it is never deleted; its record goes once the key is empty")
+    func identicalRowAfterTimeout() throws {
+        let (rig, a, _) = try sharedResolver()
+        let request = hostProtection("198.51.100.10"), row = RouteTableDouble.row(for: request), routes = rig.routes
+        let holder = rig.pending(a), key = rig.journaled(a)[0].key, keptRecord = rig.journaled(a)[1]
+        let facts = NetworkOwnership.ReleaseFacts(ledger: rig.fixture.coordinator, routes: routes, snapshot: rig.fixture.harness.snapshot)
+        routes.failures[.delete(request)] = .timedOut
+        // Ours went with the unanswered delete; the same row came back.
+        #expect(NetworkOwnership.removeProtections([key], holder: holder, facts: facts).map(\.phase) == [.removing])
+        routes.failures[.delete(request)] = nil
+        let mark = routes.operations.count
+        #expect(NetworkOwnership.removeProtections([key], holder: holder, facts: facts).map(\.phase) == [.removing])
+        #expect(NetworkOwnership.pruneRemoved(holder: holder, facts: facts).map(\.phase) == [.removing, .applied])
+        #expect(deletes(routes, from: mark).isEmpty && routes.rows.contains(row))
+        routes.drop(row)
+        #expect(NetworkOwnership.pruneRemoved(holder: holder, facts: facts) == [keptRecord] && rig.journaled(a) == [keptRecord])
+    }
+
     /// A owns the prefix B and C also want; both skip it as A's.
     private func contested() throws -> (ReleaseRig, F.Lease, F.Lease, F.Lease) {
         let rig = try ReleaseRig()

@@ -1650,6 +1650,72 @@ struct RouterChangeTests {
         #expect(rig.network.snapshot.view.protections.map(\.record) == [record(new)] && rig.status(a)?.engineState == .up)
         await end(rig, [a], default: defaultRoute)
     }
+
+    @Test("an old protection whose delete gets no answer: one try, no start meanwhile, the others follow the router; a row like it is not touched")
+    func unansweredRemoval() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        let old = hostProtection(resolver), new = hostProtection("198.51.100.54")
+        rig.routes.fail(.delete(old), with: .timedOut)
+        set(rig, resolvers: ["198.51.100.54"])
+        #expect(await eventually { rig.health == .quiescing })
+        rig.routes.fail(.delete(old), with: nil)
+        #expect(try rig.journaled(a) == [record(old).settled(.removing), record(new)])
+        changeRouter(rig)
+        let followed = record(hostProtection("198.51.100.54", via: "192.0.2.254", index: 5))
+        #expect(await eventually { (try? rig.journaled(a)) == [record(old).settled(.removing), followed] })
+        #expect(await looks(rig))
+        #expect(rig.deletes.filter { $0 == old }.count == 1 && has(rig, old) && rig.status(a)?.engineState == .up)
+        // Its key is empty: the record goes without another delete.
+        rig.routes.drop(RouteTableDouble.row(for: old))
+        #expect(await eventually { (try? rig.journaled(a)) == [followed] })
+        #expect(rig.deletes.filter { $0 == old }.count == 1)
+        await end(rig, [a], default: other)
+    }
+
+    @Test("an old protection that goes by itself during its removal is settled at once: the others follow the router and a new VPN starts")
+    func removalOvertaken() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: [covering])
+        let table = rig.routes, old = hostProtection(resolver), new = hostProtection("198.51.100.54")
+        // After the new one: its check, the look before `removing`, and the one after.
+        table.onRoutes = { [weak table] in
+            guard let table else { return }
+            let log = table.operations
+            guard let added = log.lastIndex(of: .add(new)), log[added...].filter({ $0 == .routes }).count == 3 else { return }
+            table.drop(RouteTableDouble.row(for: old))
+        }
+        set(rig, resolvers: ["198.51.100.54"])
+        #expect(await eventually { (try? rig.journaled(a)) == [record(new)] })
+        #expect(await looks(rig))
+        #expect(!rig.deletes.contains(old) && rig.health == .active)
+        changeRouter(rig)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(hostProtection("198.51.100.54", via: "192.0.2.254", index: 5))] })
+        try await rig.connect(b, v4: ["203.0.113.128/25"])
+        #expect(rig.status(a)?.engineState == .up && rig.status(b)?.engineState == .up)
+        await end(rig, [b, a], default: other)
+    }
+
+    @Test("a VPN leaves and the delete of a protection that another one holds gets no answer: that one still follows the router")
+    func unansweredRemovalAtRelease() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA), b = try rig.member(2, profileB, gateway: "203.0.113.200")
+        try await rig.connect(a, v4: [covering])
+        try await rig.connect(b, v4: ["203.0.113.0/26"])
+        let kept = hostProtection("203.0.113.1"), left = record(kept).settled(.removing)
+        #expect(try rig.journaled(a) == [record(hostProtection(resolver)), record(kept)])
+        rig.routes.fail(.delete(kept), with: .timedOut)
+        await rig.disconnect(b)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(hostProtection(resolver)), left] })
+        rig.routes.fail(.delete(kept), with: nil)
+        changeRouter(rig)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(moved), left] })
+        #expect(rig.status(a)?.engineState == .up && rig.health == .quiescing)
+        rig.routes.drop(RouteTableDouble.row(for: kept))
+        #expect(await eventually { (try? rig.journaled(a)) == [record(moved)] })
+        await rig.disconnect(a)
+        #expect(await eventually { (try? rig.fixture.journalEngine(a.lease)) == .some(nil) })
+        #expect(rig.routes.rows == [RouteTableDouble.row(for: other)] && rig.deletes.filter { $0 == kept }.count == 1)
+    }
 }
 
 @Suite("Route slice: a connected attempt's split routes are read back", .timeLimit(.minutes(1)))

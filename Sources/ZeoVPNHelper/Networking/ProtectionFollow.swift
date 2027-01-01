@@ -77,6 +77,7 @@ extension NetworkOwnership.Table {
         var result = ProtectionFollow()
         /// Every protection that is needed stands, so an old one may go.
         var isComplete = true
+        pruneRemoved(facts: facts)
         guard !view.tunnelRoutes.isEmpty || !view.protections.isEmpty, let resolvers = facts.snapshot.systemResolvers() else { return result }
         // Usually no VPN's route covers a server, and there is nothing to read.
         let targets = live.map(\.gatewayAddress) + resolvers
@@ -140,23 +141,53 @@ extension NetworkOwnership.Table {
         for deletion in isComplete ? plan.deletions : [] where !resolvers.isEmpty || gateways.contains(deletion.record.destination) {
             guard let attempt = attempt(of: deletion.holder) else { continue }
             let holder = NetworkOwnership.Attempt(leaseID: deletion.holder, attemptID: attempt)
-            let all = facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
-            let cleanup = ProtectionCleanup.run(all, keys: [deletion.record.key], table: facts.routes) {
-                facts.ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: $0)
-            }
-            guard cleanup.isClean else {
-                // Nobody needs it, so no VPN ends for it. A record that is
-                // still `applied` was not touched and is looked at again.
-                if !cleanup.remaining.contains(deletion.record) { result.unresolvedHolder = holder }
-                return result
-            }
+            let left = NetworkOwnership.removeProtections([deletion.record.key], holder: holder, facts: facts)
+            // Nobody needs it, so no VPN ends for it. A record that is still
+            // `applied` was not touched and is looked at again.
+            if left.contains(deletion.record) { return result }
             view.protections.removeAll { $0.record == deletion.record }
+            guard left.isEmpty else { result.unresolvedHolder = holder; return result }
         }
         return result
+    }
+
+    /// Prunes what earlier removals left open, for every attempt here.
+    func pruneRemoved(facts: NetworkOwnership.ReleaseFacts) {
+        for holder in attempts { _ = NetworkOwnership.pruneRemoved(holder: holder, facts: facts) }
     }
 }
 
 extension NetworkOwnership {
+    /// Removes the holder's protections in `keys` through the guarded cleanup
+    /// and returns those that the journal still has. One that is not `applied`
+    /// any more is no installed protection: the caller's table must drop it,
+    /// or every later plan is refused. Its delete is never sent again; it is
+    /// pruned once its key is empty (`pruneRemoved`).
+    static func removeProtections(_ keys: Set<String>, holder: Attempt, facts: ReleaseFacts) -> [LeaseJournalSnapshot.ProtectionRoute] {
+        let all = facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
+        let outcome = ProtectionCleanup.run(all, keys: keys, table: facts.routes) {
+            facts.ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: $0)
+        }
+        // The route can have gone although the removal stopped.
+        return outcome.isClean ? [] : pruneRemoved(holder: holder, facts: facts).filter { keys.contains($0.key) }
+    }
+
+    /// Takes the holder's `removing` records whose key is proven empty out of
+    /// the journal, and returns the records it has then. Whatever stands at
+    /// such a key may be somebody else's, also a row like ours: it is kept.
+    static func pruneRemoved(holder: Attempt, facts: ReleaseFacts) -> [LeaseJournalSnapshot.ProtectionRoute] {
+        let before = facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
+        let next = before.filter { record in
+            guard record.phase == .removing, let request = record.request,
+                  let rows = try? facts.routes.routes(of: request.prefix.address.family) else { return true }
+            return ProtectionRouteMatcher.observe(request, in: rows) != .absent
+        }
+        guard next != before, facts.ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: next) else {
+            return before
+        }
+        return next
+    }
+
     /// What became of one protection's write.
     enum Placement: Equatable, Sendable {
         /// Read back exactly, and journaled as `applied`.
