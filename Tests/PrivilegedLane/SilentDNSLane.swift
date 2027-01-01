@@ -35,7 +35,13 @@ enum SilentDNSJudge {
     /// Rounds on both sides of the time after which the app warns.
     static func showsGrace(_ rounds: [SilentDNSRound]) -> Bool { rounds.contains { !$0.isDegraded } && rounds.contains(where: \.isDegraded) }
 
-    /// Together with the question seen outside the tunnel: a reply came.
+    /// What a name that is not the VPN's showed: no answer in time is wrong,
+    /// while an answer whose question nobody saw proves nothing.
+    static func otherName(_ outcome: NetworkSpikeLookupOutcome, isQuick: Bool, hasLeft: Bool) -> Verdict {
+        guard isAnswered(outcome), isQuick else { return .wrong("other-name-without-a-quick-answer") }
+        return hasLeft ? .asExpected : .notShown("other-name-question-not-seen-outside-the-tunnel")
+    }
+
     /// A new name that nobody has: the answer is that it does not exist. An
     /// address is one too, from a server that invents them. Only an API that
     /// tells an answer from a missing one will do.
@@ -76,6 +82,10 @@ enum SilentDNSJudge {
         guard silence([early, late, late]) == .asExpected, showsGrace([early, late]), !showsGrace([early]), !showsGrace([late]),
               silence([early, round(.silent, after: grace)]) == .wrong("app-would-not-warn"),
               silence([round(.silent, degraded: true, after: grace - 1), late]) == .wrong("app-would-warn-too-early"),
+              otherName(.noSuchHost, isQuick: true, hasLeft: true) == .asExpected,
+              otherName(.noSuchHost, isQuick: true, hasLeft: false) == .notShown("other-name-question-not-seen-outside-the-tunnel"),
+              otherName(.noSuchHost, isQuick: false, hasLeft: true) == .wrong("other-name-without-a-quick-answer"),
+              otherName(.temporaryFailure, isQuick: true, hasLeft: false) == .wrong("other-name-without-a-quick-answer"),
               isAnswered(.noSuchHost), isAnswered(.negativeAnswer), isAnswered(.otherAnswer), !isAnswered(.temporaryFailure),
               !isAnswered(.serverFailure), !isAnswered(.noAnswer), !isAnswered(.otherFailure), !isAnswered(.deadline),
               silence([early, round(.answered)]) == .wrong("app-question-answered"),
@@ -108,8 +118,10 @@ enum SilentDNSJudge {
 ///   question for it leaves the Mac outside the tunnel. An encrypted question
 ///   would not be seen, and neither would one over TCP that is cut in two.
 /// - A name that is not the VPN's still gets a quick answer, that it does not
-///   exist, to a question seen outside the tunnel. Without one before the
-///   silence, as with encrypted questions, the case ends as inconclusive.
+///   exist, from the DNS server this Mac normally uses, and its question is
+///   seen outside the tunnel. If that server is a forwarder on this Mac, how it
+///   came to the answer is its own matter and not shown. Without all this before
+///   the silence, as with encrypted questions, the case ends as inconclusive.
 /// - In each phase the entry, the guard, the routes, the interface, the process
 ///   and the gateway's one connection are the same as before.
 ///
@@ -273,23 +285,24 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
         try requireUnchanged(phase)
     }
     /// One more try: a slow network is no fault of the VPN.
-    func isOtherNameQuick(_ phase: String) throws -> Bool {
+    func otherName(_ phase: String) throws -> SilentDNSJudge.Verdict {
+        var verdict = SilentDNSJudge.Verdict.asExpected
         for _ in 1...2 {
             let other = try lookUp([(.unmatched, .multiResolver)], phase)[0]
             _ = try capture.watch(.milliseconds(300))
-            // The system can say "no such host" by itself. Once the question
-            // has left the Mac, only a reply brings that result so soon.
+            // The system can say "no such host" without asking anybody.
             let hasLeft = seenControls.contains(other.label)
             measured("\(phase)-other-name-question-\(hasLeft ? "seen" : "not-seen")-outside-the-tunnel")
-            if hasLeft, SilentDNSJudge.isAnswered(other.outcome), other.seconds < quick { return true }
+            verdict = SilentDNSJudge.otherName(other.outcome, isQuick: other.seconds < quick, hasLeft: hasLeft)
+            if verdict == .asExpected { break }
         }
-        return false
+        return verdict
     }
 
     _ = try order(.begin(interface: interface))
     try step("server-answers")
     try requireAnswers("answers")
-    let isOtherShown = try isOtherNameQuick("answers")
+    let isOtherShown = try otherName("answers") == .asExpected
     if !isOtherShown { measured("other-name-not-shown-no-quick-answer-before-the-silence") }
 
     try step("server-silent")
@@ -310,7 +323,7 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
     try requireUnchanged("silent")
 
     try step("names-while-silent")
-    if isOtherShown, try !isOtherNameQuick("silent") { try require(.wrong("other-name-without-a-quick-answer"), "silent") }
+    if isOtherShown { try require(otherName("silent"), "silent") }
     let silent = try lookUp([(.fixture, .multiResolver), (.fixture, .getaddrinfo)], "silent")
     let told = try tell(.tell, "silent")
     // First that the questions came to the server: otherwise nothing was silent.
