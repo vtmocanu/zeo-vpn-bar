@@ -50,7 +50,8 @@ final class RunnerChannel: @unchecked Sendable {
     /// Waits for the greeting and sends the start, on a thread of its own. Nil
     /// when all of it is out. The start is gone from memory when this returns.
     func send(_ start: StartHolder, expecting greeting: OpenVPNGreeting, within limit: Duration) async -> OpenVPNChannelError? {
-        await withCheckedContinuation { continuation in
+        let handOver = HandOver<OpenVPNChannelError>()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             Thread.detachNewThread { [self] in
                 let failure = start.use { message -> OpenVPNChannelError? in
                     do throws(OpenVPNChannelError) {
@@ -59,9 +60,11 @@ final class RunnerChannel: @unchecked Sendable {
                         return nil
                     } catch { return error }
                 }
-                continuation.resume(returning: failure)
+                if let failure { handOver.put(failure) }
+                continuation.resume()
             }
         }
+        return handOver.take()
     }
 }
 
@@ -81,11 +84,14 @@ extension RunnerChannel {
 
     /// The range that a runner has named before it ended. Nil when there is none.
     func unreadableRange(within limit: Duration) async -> String? {
-        await withCheckedContinuation { continuation in
+        let handOver = HandOver<String>()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             Thread.detachNewThread { [self] in
-                continuation.resume(returning: try? OpenVPNChannel.receiveRange(from: descriptor, until: .now + limit))
+                if let range = try? OpenVPNChannel.receiveRange(from: descriptor, until: .now + limit) { handOver.put(range) }
+                continuation.resume()
             }
         }
+        return handOver.take()
     }
 
     private func readQuestion(until deadline: ContinuousClock.Instant) -> OpenVPNQuestion? {
@@ -94,7 +100,7 @@ extension RunnerChannel {
     }
 }
 
-/// Carries a move-only value out of the thread that makes it. The side that
+/// Carries a value, also a move-only one, out of the thread that makes it. The side that
 /// waits makes this, empty, before the thread starts, so the lock orders both
 /// sides. A value that nobody takes is dropped with this, and a secret in it is
 /// wiped then (``SecretBytes``).
