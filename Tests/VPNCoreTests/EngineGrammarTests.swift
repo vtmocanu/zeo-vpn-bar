@@ -308,6 +308,7 @@ struct EngineNetworkMetadataTests {
             #expect(throws: EngineNetworkMetadataError.invalidTrafficOffer) { try make(offer, overflow: .routePrefixes) }
             #expect(throws: EngineNetworkMetadataError.invalidTrafficOffer) { try make(.none, offer) }
         }
+        #expect(try make(.explicit) != make(.none) && make(.explicit).withoutOffers() == make(.none).withoutOffers())
         // Who says nothing about it makes no offer.
         let silent = try metadata(ipv4: v4())
         #expect(silent.allTrafficIPv4 == .unclear && silent.allTrafficIPv6 == .unclear && !AllTrafficOffer.unclear.isOffered)

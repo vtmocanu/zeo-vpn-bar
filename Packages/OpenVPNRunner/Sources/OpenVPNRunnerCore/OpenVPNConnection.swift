@@ -50,6 +50,9 @@ public enum OpenVPNConnectionEvent: Equatable, Sendable {
     case waiting, answered, reconnecting
     /// Once for each run.
     case network(OpenVPNNetworkReport, OpenVPNProtection)
+    /// The same settings with another offer of all traffic, which is only
+    /// passed on.
+    case offer(EngineNetworkMetadata)
     /// A reconnect agreed on another cipher, digest or compression.
     case protection(OpenVPNProtection)
     case connected
@@ -265,22 +268,27 @@ public final class OpenVPNConnection: @unchecked Sendable {
 
     /// The settings of a connection are fixed when it is first established. If
     /// a reconnect or a later message of the server brings others, the attempt
-    /// ends, and a new start gets them through all checks again.
+    /// ends, and a new start gets them through all checks again. An offer of
+    /// all traffic is not applied, so another one is only reported.
     private func establish() -> Int32 {
         if start.usesServerRoutes, let range = collector.unreadableExclusion {
             unreadableExclusion = range
             return COPENVPN_UNREAD_EXCLUSION
         }
         guard let protection, let report = try? collector.report() else { return -1 }
-        if let accepted, accepted != report { return COPENVPN_CHANGED }
+        if let accepted, !accepted.hasSameSettings(as: report) { return COPENVPN_CHANGED }
         // First the descriptor: settings are announced only for a tunnel that exists.
         let descriptor = fcntl(tunnel, F_DUPFD_CLOEXEC, 3)
         guard descriptor >= 0 else { return -1 }
         if accepted == nil {
             accepted = report
             onEvent(.network(report, protection))
-        } else if announced != protection {
-            onEvent(.protection(protection))
+        } else {
+            if accepted != report {
+                accepted = report
+                onEvent(.offer(report.metadata))
+            }
+            if announced != protection { onEvent(.protection(protection)) }
         }
         announced = protection
         return descriptor

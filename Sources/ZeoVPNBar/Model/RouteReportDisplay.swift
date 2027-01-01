@@ -70,7 +70,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         [(IPAddressLiteral.Family.ipv4, metadata.allTrafficIPv4), (.ipv6, metadata.allTrafficIPv6)].compactMap { family, offer in
             switch offer {
             case .explicit: reportedAll(family)
-            case .byProtocol: "This VPN sent no list of networks, which means all \(name(family)) addresses. Zeo did not use that."
+            case .byProtocol: "This VPN sent no list of networks to include. By its protocol, that means a route for all \(name(family)) addresses. Zeo did not use it."
             case .none, .unclear: nil
             }
         }

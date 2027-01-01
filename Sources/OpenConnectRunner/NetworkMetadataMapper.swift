@@ -87,6 +87,7 @@ enum NetworkMetadataMapper {
         func offer(_ family: IPAddressLiteral.Family, hasAddress: Bool) -> AllTrafficOffer {
             guard hasAddress else { return .none }
             guard engineProtocol == .anyConnect, !overflow.contains(.routePrefixes) else { return .unclear }
+            guard routeHeaders.includes == count(info.split_includes), routeHeaders.excludes == count(info.split_excludes) else { return .unclear }
             return routeHeaders.offer(of: include, family)
         }
         return try EngineNetworkMetadata(
@@ -105,15 +106,19 @@ enum NetworkMetadataMapper {
     /// What the headers of an AnyConnect server say about its route lists. The
     /// library reads their names with exact letters (OpenConnect 9.21
     /// cstp.c:621-641) and skips others without a word, so a list can be lost
-    /// that only the options still show. GlobalProtect has no such headers, and
+    /// that only the options still show. So can one entry, for lack of memory:
+    /// each header must have its entry. A name that does not begin with
+    /// `X-CSTP-` in these letters leaves no trace at all. A server or proxy
+    /// that changes the letters of all names brings no connection, as the
+    /// library then finds no MTU; one that changes only those of a route is
+    /// not noticed here. GlobalProtect has no such headers, and
     /// the library repairs a configuration that was cut off (gpst.c:242), so
     /// nothing tells there whether a list is whole.
     private struct RouteHeaders {
         private static let prefix = "X-CSTP-Split-", list = "X-CSTP-Split-Include"
-        private static let read: Set = [
-            "X-CSTP-Split-DNS", "X-CSTP-Split-Include", "X-CSTP-Split-Include-IP6", "X-CSTP-Split-Exclude", "X-CSTP-Split-Exclude-IP6",
-        ]
         var areAllSeen: Bool
+        private(set) var includes = 0
+        private(set) var excludes = 0
         private var hasList = false
         private var hasUnread = false
 
@@ -122,7 +127,12 @@ enum NetworkMetadataMapper {
         mutating func see(_ name: UnsafePointer<CChar>) {
             guard strncasecmp(name, Self.prefix, Self.prefix.utf8.count) == 0 else { return }
             if strncasecmp(name, Self.list, Self.list.utf8.count) == 0 { hasList = true }
-            if !Self.read.contains(String(cString: name)) { hasUnread = true }
+            switch String(cString: name) {
+            case "X-CSTP-Split-Include", "X-CSTP-Split-Include-IP6": includes += 1
+            case "X-CSTP-Split-Exclude", "X-CSTP-Split-Exclude-IP6": excludes += 1
+            case "X-CSTP-Split-DNS": break
+            default: hasUnread = true
+            }
         }
 
         /// By the protocol (draft-mavrogiannopoulos-openconnect, 2.2.5) no
@@ -134,6 +144,13 @@ enum NetworkMetadataMapper {
             if routes.contains(where: { $0.address.family == family }) { return .none }
             return hasList || !routes.isEmpty ? .unclear : .byProtocol
         }
+    }
+
+    /// As far as the scan of the options goes.
+    private static func count(_ first: UnsafeMutablePointer<oc_split_include>?) -> Int {
+        var (entry, count) = (first, 0)
+        while let current = entry, count <= 1_024 { (entry, count) = (current.pointee.next, count + 1) }
+        return count
     }
 
     private static func text(_ pointer: UnsafePointer<CChar>, limit: Int) throws -> String {

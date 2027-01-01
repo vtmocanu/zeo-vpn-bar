@@ -37,12 +37,12 @@ extension AppModel {
         guard let details = ProfileStatusDisplay.current(details, for: state) else { return [] }
         let notes = details.diagnostics.compactMap { OpenVPNNote(rawValue: $0.rawValue) }
         var notices: [StatusCardDisplay.Notice] = []
-        let isOffered = details.metadata.map { $0.allTrafficIPv4.isOffered || $0.allTrafficIPv6.isOffered } ?? false
-        if isOffered || notes.contains(.wideRoute) {
+        let offered = details.metadata.flatMap(offeredTraffic)
+        if offered != nil || notes.contains(.wideRoute) {
             notices.append(.init(
                 kind: .warning,
-                text: (isOffered ? "This server wants to carry all your traffic. Zeo does not do that yet."
-                    : "This server sends a very wide route. Zeo does not use it yet.")
+                text: (offered.map { "This server wants to carry \($0). Zeo does not do that yet." }
+                    ?? "This server sends a very wide route. Zeo does not use it yet.")
                     + (notes.contains(.noOtherRoute) ? " Besides the VPN's own network, it sends no route that Zeo can use." : "")))
         }
         // Not which way the traffic goes: that depends on the kind of route.
@@ -54,6 +54,17 @@ extension AppModel {
                 kind: .warning, text: "This server asks to block IPv4, IPv6 or DNS outside the VPN. Zeo does not do that."))
         }
         return notices
+    }
+
+    /// "All your traffic" when every family that the tunnel has is offered.
+    /// Otherwise the one that is. Nil without an offer.
+    private static func offeredTraffic(_ metadata: EngineNetworkMetadata) -> String? {
+        switch (metadata.allTrafficIPv4.isOffered, metadata.allTrafficIPv6.isOffered) {
+        case (false, false): nil
+        case (true, false) where metadata.ipv6 != nil: "all your IPv4 traffic"
+        case (false, true) where metadata.ipv4 != nil: "all your IPv6 traffic"
+        default: "all your traffic"
+        }
     }
 
     func openVPNRecord(_ id: ProfileID) -> OpenVPNRecord? {

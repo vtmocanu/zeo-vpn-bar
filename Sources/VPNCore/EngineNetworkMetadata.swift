@@ -187,8 +187,8 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     public let moreUnusedSearchDomains: Bool
     /// What the server offered for each family. For display only; no plan and
     /// no approval reads them.
-    public let allTrafficIPv4: AllTrafficOffer
-    public let allTrafficIPv6: AllTrafficOffer
+    public private(set) var allTrafficIPv4: AllTrafficOffer
+    public private(set) var allTrafficIPv6: AllTrafficOffer
 
     public init(
         ipv4: IPv4Assignment?,
@@ -284,6 +284,13 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
             used.overflow.remove(.splitDNSDomains)
         }
         return used
+    }
+
+    /// For comparisons: another offer alone is no other setting.
+    public func withoutOffers() -> Self {
+        var value = self
+        (value.allTrafficIPv4, value.allTrafficIPv6) = (.unclear, .unclear)
+        return value
     }
 
     private static func isUsableDNSServer(_ address: IPAddressLiteral) -> Bool {

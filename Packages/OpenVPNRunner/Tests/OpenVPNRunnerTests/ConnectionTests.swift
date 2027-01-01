@@ -113,6 +113,10 @@ final class Client: @unchecked Sendable {
         condition.withLock { events.compactMap { if case .protection(let value) = $0 { value } else { nil } } }
     }
 
+    var newOffers: [EngineNetworkMetadata] {
+        condition.withLock { events.compactMap { if case .offer(let value) = $0 { value } else { nil } } }
+    }
+
     var networkReports: Int {
         condition.withLock { events.count { if case .network = $0 { true } else { false } } }
     }
@@ -734,6 +738,20 @@ final class ConnectionTests {
         #expect(client.waitForConnection() != nil)
         try server.reload(adding: "push \"route 203.0.113.0 255.255.255.0\"")
         #expect(client.waitForEnd() == .settingsChanged)
+        #expect(client.networkReports == 1)
+    }
+
+    /// The second half makes it an offer of everything. No route that is
+    /// applied changes, so the connection stays.
+    @Test func aReconnectWithOnlyAnotherOfferStays() throws {
+        let server = try TestServer(keys, options: ["explicit-exit-notify 1", "push \"route 0.0.0.0 128.0.0.0\""])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        #expect(client.waitForConnection()?.0.metadata.allTrafficIPv4 == AllTrafficOffer.none)
+        try server.reload(adding: "push \"route 128.0.0.0 128.0.0.0\"")
+        #expect(client.waitForSecondConnection())
+        #expect(client.newOffers.map(\.allTrafficIPv4) == [.explicit])
         #expect(client.networkReports == 1)
     }
 

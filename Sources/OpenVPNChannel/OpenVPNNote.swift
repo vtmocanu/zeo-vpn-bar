@@ -2,11 +2,11 @@
 /// exit codes that every runner has. Each note is one fixed diagnostic line, so
 /// it holds no text of a server, and the app reads it back as this type.
 public enum OpenVPNNote: String, CaseIterable, Sendable {
-    /// A route that is too wide to be applied, and no clear offer to carry all
-    /// traffic. Such an offer is in the metadata.
+    /// A route that is too wide to be applied, or the wish to carry all
+    /// traffic. Whether that is a clear offer is in the metadata.
     case wideRoute = "openvpn: a very wide route was left out"
-    /// Only beside `wideRoute` or an offer: no route that is applied but the
-    /// one to the VPN's own network.
+    /// Only beside `wideRoute`: no route that is applied but the one to the
+    /// VPN's own network.
     case noOtherRoute = "openvpn: the server sends no other route that is used"
     case unreadableRoute = "openvpn: a route of the server could not be read"
     case otherSettingsLeftOut = "openvpn: proxy or WINS settings were left out"

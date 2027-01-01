@@ -823,19 +823,22 @@ private func mapPushed(
 
 /// Direct calls, for what a server of the tests cannot send.
 @Test func anOfferNeedsAllHeadersToBeSeen() throws {
-    let lists = PushedLists()
+    let lists = PushedLists(), include = "X-CSTP-Split-Include", exclude = "X-CSTP-Split-Exclude"
     #expect(try mapPushed(lists).allTrafficIPv4 == .unclear)
     #expect(try mapPushed(lists, options: ["X-CSTP-Version"]).allTrafficIPv4 == .byProtocol)
     #expect(try mapPushed(lists, options: ["X-CSTP-Version"]).allTrafficIPv6 == .none)
-    // The library skipped an entry, but its header is there.
-    #expect(try mapPushed(lists, options: ["X-CSTP-Split-Include"]).allTrafficIPv4 == .unclear)
     #expect(try mapPushed(lists, options: ["X-CSTP-Split-Tunnel"]).allTrafficIPv4 == .unclear)
-    #expect(try mapPushed(lists, options: ["X-CSTP-Split-DNS", "X-CSTP-Split-Exclude"]).allTrafficIPv4 == .byProtocol)
-    let many = [String](repeating: "X-CSTP-Other", count: 1_024)
-    #expect(try mapPushed(lists, options: many).allTrafficIPv4 == .byProtocol)
+    #expect(try mapPushed(lists, excludes: ["203.0.113.0/24"], options: ["X-CSTP-Split-DNS", exclude]).allTrafficIPv4 == .byProtocol)
+    // The library skipped an entry, but its header is there.
+    #expect(try mapPushed(lists, options: [include]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, options: [exclude]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: [include]).allTrafficIPv4 == .explicit)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: [include, include]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: [include, exclude]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: [include], engineProtocol: .globalProtect).allTrafficIPv4 == .unclear)
+    let many = [include] + [String](repeating: "X-CSTP-Other", count: 1_023)
     #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: many).allTrafficIPv4 == .explicit)
     #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: many + ["X-CSTP-Other"]).allTrafficIPv4 == .unclear)
-    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: many, engineProtocol: .globalProtect).allTrafficIPv4 == .unclear)
 }
 
 @Test func overflowNamesOnlyTheKindThatWasTruncated() throws {
@@ -1564,6 +1567,10 @@ private let anyConnectOffers = [
     // is lost without a mark, and only the names of the headers tell it from "no list".
     RouteOffer(testDescription: "a list under a name in other letters: unclear",
                sent: "X-CSTP-split-include: 198.51.100.0/255.255.255.0\r\n"),
+    // The limit of this: the library drops a name without the exact "X-CSTP-"
+    // before it says or keeps anything, so nobody can see that this is a list.
+    RouteOffer(testDescription: "only the list under a name all in small letters: not noticed",
+               sent: "x-cstp-split-include: 198.51.100.0/255.255.255.0\r\n", .byProtocol),
     // The same with an exception of an offer.
     RouteOffer(testDescription: "a default route and an exception under a name in other letters: unclear",
                sent: included(["0.0.0.0/0"]) + "X-CSTP-Split-exclude: 203.0.113.0/255.255.255.0\r\n", ipv4: ["0.0.0.0/0"]),
@@ -1581,6 +1588,20 @@ private let anyConnectOffers = [
     offer.expect(metadata)
     try stopTunnel(runner)
     #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+/// A proxy that writes all names in small letters brings no connection: the
+/// library finds no MTU. So it never looks like a server without a list.
+@Test func anAnyConnectAnswerWithAllNamesInSmallLettersIsNoConnection() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(headers: (headersWithoutRoutes + included(["198.51.100.0/24"])).lowercased()); runner.start()
+    try startTunnel(runner, gateway)
+    let event = try tunnelEvent(runner)
+    guard case .exited = event else { Issue.record("expected the end, not \(event)"); return }
     try runner.finish(); try gateway.finish()
 }
 

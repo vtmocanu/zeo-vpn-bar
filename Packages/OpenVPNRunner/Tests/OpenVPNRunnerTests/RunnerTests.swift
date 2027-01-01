@@ -348,6 +348,45 @@ struct VoiceTests {
         #expect(notes == [OpenVPNNote.wideRoute, .unreadableRoute, .oldCipher, .compression].map(\.rawValue))
         #expect(repairs == 2 * rounds)
     }
+
+    /// The helper gets the new one with the repair, and no second note.
+    @Test func anotherOfferComesWithTheReconnect() throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        var mine = ends
+        defer { for end in mine { close(end) } }
+        var limit = timeval(tv_sec: 5, tv_usec: 0)
+        let size = socklen_t(MemoryLayout<timeval>.size)
+        try #require(setsockopt(ends[0], SOL_SOCKET, SO_RCVTIMEO, &limit, size) == 0)
+        try #require(setsockopt(ends[1], SOL_SOCKET, SO_SNDTIMEO, &limit, size) == 0)
+        let voice = Voice(socket: ends[1], brake: Brake(channel: -1, watchers: DispatchGroup()))
+        func report(halves: [String]) throws -> OpenVPNNetworkReport {
+            var collector = NetworkCollector(gateway: try #require(IPAddressLiteral(rawValue: "192.0.2.1")))
+            var taken = collector.address("198.51.100.6", prefix: 24, isIPv6: false)
+            try #require(taken)
+            for half in halves {
+                taken = collector.route(half, prefix: 1, isIPv6: false, isExcluded: false)
+                try #require(taken)
+            }
+            return try collector.report()
+        }
+        let (first, second) = (try report(halves: ["0.0.0.0", "128.0.0.0"]), try report(halves: ["0.0.0.0"]))
+        #expect(first != second && first.hasSameSettings(as: second))
+        #expect(!first.hasSameSettings(as: try report(halves: [])))
+        // It closes its end.
+        let listener = Listener(ends[0])
+        mine = [ends[1]]
+        voice.say(.network(first, OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false)))
+        voice.say(.connected)
+        voice.say(.reconnecting)
+        voice.say(.offer(second.metadata))
+        voice.say(.connected)
+        shutdown(ends[1], SHUT_WR)
+        let events = try listener.all()
+        #expect(events.count { if case .diagnostic = $0 { true } else { false } } == 2)
+        #expect(events.contains(.up(first.metadata)) && events.last == .metadata(second.metadata))
+        #expect(first.metadata.allTrafficIPv4 == .explicit && second.metadata.allTrafficIPv4 == .none)
+    }
 }
 
 @Suite("The runner program with a server", .serialized, .enabled(if: TestServer.program != nil, "needs TestServer/build.sh"),
@@ -435,6 +474,7 @@ final class RunnerConnectionTests {
         let program = try Program()
         defer { program.finish() }
         try connect(program, attempt(server))
+        #expect(try program.event() == note(.wideRoute))
         #expect(try program.event() == .tlsConnected)
         guard case .up(let metadata) = try program.event() else { Issue.record("not up"); return }
         #expect(metadata.gatewayAddress.rawValue == TestServer.address)

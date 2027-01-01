@@ -3,7 +3,7 @@ import VPNCore
 
 /// What the server's settings amount to, for the helper and for the user.
 public struct OpenVPNNetworkReport: Equatable, Sendable {
-    public let metadata: EngineNetworkMetadata
+    public private(set) var metadata: EngineNetworkMetadata
     /// The server sent a route that is too wide to be applied, or wants to
     /// carry all traffic. Whether it offered that is in the metadata, for each
     /// family; this is also true for half of the addresses.
@@ -18,6 +18,13 @@ public struct OpenVPNNetworkReport: Equatable, Sendable {
     public let otherOmissions: Int
     /// The server wants IPv4, IPv6 or DNS outside the VPN blocked. Not applied.
     public let wantsBlocking: Bool
+
+    /// Whether nothing differs but what the server offers about all traffic.
+    func hasSameSettings(as other: Self) -> Bool {
+        var (mine, others) = (self, other)
+        (mine.metadata, others.metadata) = (metadata.withoutOffers(), other.metadata.withoutOffers())
+        return mine == others
+    }
 }
 
 /// Collects one set of settings from the library's calls. A value that has no
