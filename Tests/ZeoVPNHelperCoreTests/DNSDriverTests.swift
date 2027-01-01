@@ -582,6 +582,8 @@ struct DNSDriverTests {
         driver.onEvidence = { driver.control.requestStop(); stopped.set(true) }
         rig.readActivation = { stopped.value ? .ownerGone : activationRead() }
         rig.start()
+        // Also when the evidence that asks for the stop never comes.
+        defer { stop(rig) }
         try #require(rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
         // No revoke ran: the published entry and both guards wait for the claimant.
         #expect(stopped.value && rig.seen.value.acceptedPolls == 0)
@@ -1021,13 +1023,13 @@ struct DNSDriverTests {
         let isPollOver = Locked(false)
         rig.driver.onLabel = { _ in if control.epoch.reconnecting { isPollOver.set(true) } }
         rig.start()
+        defer { stop(rig) }
         try #require(rig.await { isPollOver.value })
         #expect(rig.seen.value.acceptedPolls == 0 && rig.driver.label == .none)
         rig.clock.advance(.seconds(11))
         #expect(rig.await { rig.seen.value.state == .dnsFailed(.notReady) })
         #expect(rig.seen.value.acceptedPolls == 0)
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
-        stop(rig)
     }
 
     @Test("a finished driver sleeps: no steps without a stop or a reconnect")
