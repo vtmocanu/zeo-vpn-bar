@@ -385,8 +385,10 @@ struct DNSDriverTests {
         }
         rig.start()
         #expect(rig.await { rig.seen.value.state == .dnsFailed(.routeLost) })
+        // The driver publishes its diagnosis after the section.
+        #expect(rig.await { rig.driver.snapshot.diagnosis?.failure == .routeLost })
         #expect(!labels.value.contains(.dnsConfigured) && rig.store.keys.isEmpty && rig.table.rows.isEmpty)
-        #expect(rig.driver.snapshot.diagnosis?.failure == .routeLost && rig.outsideWrites.value == 0)
+        #expect(rig.outsideWrites.value == 0)
     }
 
     @Test("while the network section stays busy, an observed route loss shows cleanup pending, never configured, and the guards stay")
