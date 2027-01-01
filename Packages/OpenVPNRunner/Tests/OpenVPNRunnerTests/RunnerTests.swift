@@ -427,10 +427,15 @@ final class RunnerConnectionTests {
         try program.fillTheHelper()
         try connect(program, attempt(server))
         // The server has sent its settings, so the runner has something to say.
+        // The time is from before the look that finds them, so a pause of this
+        // test cannot make the wait look shorter.
         let deadline = ContinuousClock.now + .seconds(20)
-        while !server.logText.contains("PUSH_REPLY"), ContinuousClock.now < deadline { usleep(20_000) }
+        var clock = ContinuousClock.now
+        while !server.logText.contains("PUSH_REPLY"), clock < deadline {
+            usleep(20_000)
+            clock = .now
+        }
         try #require(server.logText.contains("PUSH_REPLY"))
-        let clock = ContinuousClock.now
         #expect(program.exitCode() == OpenVPNRunnerMain.fault)
         // It waited in the write for its 5 seconds. A fault would end it at once.
         #expect(ContinuousClock.now - clock > .seconds(4))

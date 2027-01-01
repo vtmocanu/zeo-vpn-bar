@@ -721,6 +721,7 @@ struct OpenVPNSessionTests {
         (.gatewayUnreachable, .noAnswer, .serverNotAnswering), (.gatewayUnreachable, .unreachable, .gatewayUnreachable),
         (.sessionRejected, .clientCertificate, .clientCertificate), (.engineExited, .noCommonCipher, .noCommonCipher),
         (.engineExited, .serverTooOld, .serverTooOld), (.engineExited, .serverCompression, .serverCompression),
+        (.engineExited, .handshake, .handshakeFailed), (.engineExited, .invalidConfiguration, .importUnusable),
         // A note never changes the helper's reason into another one.
         (.helperStopped, .noCommonCipher, .helperStopped), (.engineCrashed, .noAnswer, .engineCrashed),
     ] as [(EngineExitReason, OpenVPNNote, EngineFailureReason)])
@@ -803,6 +804,13 @@ struct OpenVPNSessionTests {
             id: world.profile.id, displayName: "Work VPN", backend: .openVPN,
             endpoints: [VPNEndpoint(host: "c.example.com", port: 1_194)])
         #expect(await adapter.signIn(for: moved) == nil)
+
+        // A locked Keychain is not a missing key.
+        world.keychain.setReadLocked(true)
+        #expect(await adapter.readiness(for: world.profile) == .ready)
+        world.keychain.setReadLocked(false)
+        _ = try world.keychain.deleteAll(forProfile: world.profile.id)
+        #expect(await adapter.readiness(for: world.profile) == .incomplete)
         await world.finish()
 
         // The server asks for a name that Zeo does not know yet.

@@ -130,6 +130,11 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The server is too old for a safe connection.", "Ask your VPN administrator to update the server.")
         case .serverCompression:
             self.init("The server demands compression that this profile does not allow.", "Ask your VPN administrator for a new file.")
+        case .handshakeFailed:
+            self.init(
+                "The server answered, but no secure connection could be set up.",
+                "Try again. If it happens again, ask your VPN administrator."
+            )
         case .exclusionUnreadable(let range):
             let name = GatewayDisplayText(range ?? "", maximumCharacters: 96).value
             // Nothing but signs that cannot be shown is no name either.

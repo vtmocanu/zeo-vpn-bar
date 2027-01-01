@@ -23,8 +23,8 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     case ipChangedOnReconnect
     case sessionRejected
     case invalidAuthResult
-    /// By the app only: the settings or a key of an import are missing, or do
-    /// not belong together.
+    /// The settings or a key of an import are missing, do not belong together,
+    /// or the engine cannot use them.
     case importUnusable
     /// By the app only: the Keychain is locked, so a key of an import cannot
     /// be read now.
@@ -47,6 +47,8 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     case serverTooOld
     /// The server insists on a compression that is not allowed.
     case serverCompression
+    /// The server answered, but no secure connection came about, or not in time.
+    case handshakeFailed
     #if ZEOVPN_ROUTE_SLICE
     /// The helper could not apply or keep the route plan; the report's
     /// failure token says why.

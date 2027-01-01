@@ -63,7 +63,7 @@ In the window you can:
 - Open Helper, under This Mac in the sidebar, to see the privileged helper's state and its next step, and to install, remove, resume or recover it, once a build includes the live helper lane. The page refreshes when you return to the app and on Check Again. The sidebar item shows the state in short, with a mark after a failed action. A profile's page shows one line with Open Helper only while the helper prevents connecting.
 - Restore damaged profile storage from a valid backup, and restore or discard damaged cleanup records. Each problem has its own block with its actions, or the reason why a restore is not offered. You can also remove a retained copy of a restored file; removing that copy only works in the same session, not after a relaunch.
 
-In an unsigned build the embedded helper exits at once. Such a build reports "not included in this build", offers no helper actions and never shows Connect for an OpenConnect profile, because that engine needs the helper. An OpenVPN profile cannot connect in any build: it has no engine yet. Launching a second instance of the app is not prevented.
+In an unsigned build the embedded helper exits at once. Such a build reports "not included in this build", offers no helper actions and never shows Connect for an OpenConnect profile, because that engine needs the helper. An OpenVPN profile cannot connect in a normal build: it has no engine there yet. Launching a second instance of the app is not prevented.
 
 In a build with a usable helper, Connect offers a secure prompt for any missing
 login password or certificate passphrase. Remember starts unchecked, except
@@ -99,7 +99,7 @@ an unsigned app does not provide the helper needed to reach them.
 
 ### OpenVPN files
 
-Only a build that defines `ZEOVPN_OPENVPN` has this import, and no normal build does yet. It saves an OpenVPN file as a profile. **In a build that has only the import, such a profile cannot connect**: the engine is not part of the app, and the profile says "OpenVPN engine not installed". For a build with the engine, see [Connecting with OpenVPN](#connecting-with-openvpn).
+Only a build that defines `ZEOVPN_OPENVPN` has this import, and no normal build does yet. It saves an OpenVPN file as a profile. **Such a profile connects only if the app also contains the OpenVPN program.** Without it the build still offers Connect, but the attempt fails. For a build with the program, see [Connecting with OpenVPN](#connecting-with-openvpn).
 
 Choose "Import OpenVPN File…" below the profile list, or "OpenVPN file" on the setup page. In such a build the editor of a new profile no longer offers OpenVPN, because an OpenVPN profile comes only from a file. If the file names other files, such as a certificate or a key, the window asks for each of them; the app opens none by itself. A PKCS#12 file (`pkcs12`) also needs its passphrase. If the OpenVPN file has no `ca`, the other certificates in the PKCS#12 file decide which server is accepted, and the window names them.
 

@@ -566,6 +566,8 @@ actor OpenVPNSession: EngineSession {
         case (.engineExited, .noCommonCipher?): .noCommonCipher
         case (.engineExited, .serverTooOld?): .serverTooOld
         case (.engineExited, .serverCompression?): .serverCompression
+        case (.engineExited, .handshake?): .handshakeFailed
+        case (.engineExited, .invalidConfiguration?): .importUnusable
         default: EngineFailureReason(status.exitReason)
         }
     }

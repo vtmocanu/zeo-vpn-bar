@@ -240,6 +240,7 @@ enum RuntimeText {
         case .noCommonCipher: return "the server and this profile have no common encryption"
         case .serverTooOld: return "the server is too old"
         case .serverCompression: return "the server demands compression that this profile does not allow"
+        case .handshakeFailed: return "no secure connection to the server could be set up"
         case .exclusionUnreadable: return "the server keeps a range out of the VPN that the app cannot read"
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: return "the route plan failed"

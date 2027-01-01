@@ -351,6 +351,7 @@ extension AppModel {
         case .noCommonCipher: return "noCommonCipher"
         case .serverTooOld: return "serverTooOld"
         case .serverCompression: return "serverCompression"
+        case .handshakeFailed: return "handshakeFailed"
         case .exclusionUnreadable: return "exclusionUnreadable"
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: return "networkApplyFailed"
