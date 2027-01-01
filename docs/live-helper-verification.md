@@ -391,8 +391,9 @@ a real change of network or of the default route.
 runs one case alone (PRD #4, issue #144), with stand-in gateways and
 documentation addresses. Two VPNs cover two documentation resolvers, and each
 resolver has a protection route. Then one of the two is no longer a resolver
-of the Mac, and the test refuses the one removal that the helper asks for. The
-refusal is the only thing that is not real. The route must stay as it was and
+of the Mac, and the test refuses the one removal that the helper asks for. Two
+things are not real: the change of resolvers, which the test makes in its own
+list of resolvers, and the refusal. The route must stay as it was and
 its record must say `removing`; the other protection must still follow the way
 out to another router within 15 seconds, and both VPNs must stay. A third VPN
 must be refused, and the helper must not write at the old route's address
