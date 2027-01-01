@@ -3463,6 +3463,9 @@ class Runner:
         while True:
             # A lost fixture ends the wait at once; Host.sleep reads no event.
             self.session.poll()
+            # Before the look at the fault: the reader thread can add a wrong
+            # receipt and then the right one at any moment here.
+            count = self.session.receipts.count((slot, nonce))
             if self.session.fixture_lost:
                 raise self.session.lost_stop()
             if self.session.receipt_fault:
@@ -3471,7 +3474,6 @@ class Runner:
             if left <= 0:
                 raise CheckFailed(f"lookup ({name}): answered, but no receipt from {slot}'s fixture within "
                                   f"{DNS_SETTLE} s")
-            count = self.session.receipts.count((slot, nonce))
             if count:
                 break
             self.host.sleep(min(0.2, left))
