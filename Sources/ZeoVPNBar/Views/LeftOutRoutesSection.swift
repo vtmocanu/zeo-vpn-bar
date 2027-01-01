@@ -31,6 +31,7 @@ struct LeftOutRoutesSection: View {
                 }
                 .editorCard()
             }
+            if let meaning = display.offMeaning { EditorNote(meaning) }
             FieldErrorText(error: editor.fieldErrors[.leftOutRoutes])
             addedRoutes(display)
             ForEach(display.warnings, id: \.self) { warning in

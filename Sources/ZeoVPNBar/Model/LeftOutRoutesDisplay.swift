@@ -45,9 +45,9 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     let added: [AddedRow]
     /// Where the list comes from, or why it is short or empty.
     let source: String
-    /// What the switch beside a route does. Nil without such a switch, and
-    /// when the VPN's routes are not used: the rows then say it themselves.
-    let switchMeaning: String?
+    /// Always visible, not behind the info button (PRD #4, 2026-12-30): where
+    /// the traffic of a route that is off can go. Nil while none is off.
+    let offMeaning: String?
     let addedMeaning: String
     /// The longer explanations of the list and its switches.
     let routesInfo: [String]
@@ -60,6 +60,10 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
 
     static let meaning = "Each route below has its own switch. On: this VPN may carry the route. Off: its addresses are left out of this VPN, also from its wider routes. "
         + "They may then use another VPN, or your normal network outside any VPN, or have no route at all."
+
+    static let off = "Off: its traffic may use another VPN or your normal network."
+    /// Under the switch for the VPN's own routes when that is off.
+    static let notAdded = "Addresses you do not add may use another VPN or your normal network."
 
     static let addedBeside = "Routes to use beside the ones the VPN reports."
     static let addedAlone = "Only added routes are requested."
@@ -123,14 +127,14 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             } else { nil }
             return AddedRow(route: route, note: note)
         }
-        switchMeaning = usesGatewayRoutes && !rows.isEmpty ? Self.meaning : nil
+        offMeaning = isAvailable && !leftOut.isEmpty ? Self.off : nil
         addedMeaning = usesGatewayRoutes ? Self.addedBeside : Self.addedAlone
         routesInfo = (!usesGatewayRoutes ? [Self.gatewayRoutesOff] : reported == nil ? [Self.meaning, Self.untilConnected] : [Self.meaning])
             + (isAvailable ? [Self.localNetworks] : [])
         source = if !isAvailable {
             "This version of the app cannot change routes. What is set here is kept, and has no effect."
         } else if !usesGatewayRoutes {
-            "The routes this VPN reports are not used."
+            Self.notAdded
         } else if reported == nil {
             "Connect once to see the routes this VPN reports."
         } else if known.isEmpty {

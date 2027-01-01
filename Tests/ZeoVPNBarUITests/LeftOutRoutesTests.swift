@@ -89,18 +89,19 @@ struct LeftOutRoutesTests {
         #expect(reaches.warnings.isEmpty && reaches.added.map(\.note) == [nil])
     }
 
-    @Test("the switch beside a route is explained only where there is one, and added routes are beside the VPN's only when those are used")
+    @Test("where the traffic of a switched-off route can go stands in the tab itself, and added routes are beside the VPN's only when those are used")
     func meanings() {
         func display(_ reported: ReportedNetwork?, off: Set<IPPrefix> = [], uses: Bool = true) -> LeftOutRoutesDisplay {
             LeftOutRoutesDisplay(reported: reported, shown: off, leftOut: off, usesGatewayRoutes: uses, isAvailable: true)
         }
         let one = routes("198.51.100.0/24")
-        #expect(display(reported).switchMeaning?.hasPrefix("Each route below has its own switch.") == true)
-        #expect(display(nil, off: one).switchMeaning != nil)
-        #expect(display(nil).switchMeaning == nil)
+        let off = "Off: its traffic may use another VPN or your normal network."
+        #expect(display(reported).offMeaning == nil && display(nil).offMeaning == nil)
+        #expect(display(reported, off: one).offMeaning == off && display(nil, off: one).offMeaning == off)
         // One that is off still has a row, and its note says what that means.
         let alone = display(reported, off: one, uses: false)
-        #expect(alone.rows.count == 1 && alone.switchMeaning == nil)
+        #expect(alone.rows.count == 1 && alone.offMeaning == off)
+        #expect(alone.source == "Addresses you do not add may use another VPN or your normal network.")
         // Switched on again, with a smaller one inside it still off: not asked for either.
         let nested = LeftOutRoutesDisplay(reported: reported, shown: one, leftOut: routes("198.51.100.64/26"), usesGatewayRoutes: false, isAvailable: true)
         #expect(nested.rows.map(\.isOn) == [true, false])
@@ -394,7 +395,8 @@ struct LeftOutRoutesTests {
         editor.usesGatewayNames = false
         #expect(editor.leavesOutNamesNewly)
         editor.removeAddedName(name)
-        #expect(!editor.leavesOutNamesNewly)
+        // Without any name there is nothing to approve.
+        #expect(!editor.leavesOutNamesNewly && !editor.hasChangedServers)
     }
 
     @Test("DNS servers of the user's own keep their order, are saved, and one that cannot be used says why")
