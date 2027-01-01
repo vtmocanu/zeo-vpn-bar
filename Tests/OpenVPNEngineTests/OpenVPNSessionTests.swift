@@ -1053,6 +1053,7 @@ struct OpenVPNSessionTests {
         await world.start()
         #expect(await eventually { world.heard.kinds == [.failed(.nameNotAnswered)] })
         #expect(world.helper.starts.isEmpty)
+        await world.finish()
     }
 
     /// Silence of any name is what the user hears, if no server was tried.
@@ -1063,6 +1064,7 @@ struct OpenVPNSessionTests {
         }, lookupLimits: .init(severalServers: .milliseconds(50)))
         await world.start()
         #expect(await eventually { world.heard.kinds == [.failed(.nameNotAnswered)] })
+        await world.finish()
     }
 
     /// The first server was tried, so its end stays the reason.

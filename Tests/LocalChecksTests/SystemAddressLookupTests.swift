@@ -45,6 +45,16 @@ struct SystemAddressLookupTests {
         }
     }
 
+    @Test func anAddressThatComesAfterTheEndIsTooLate() async {
+        let lookup = FakeLookup()
+        lookup.addAtFinish(Self.texts[0])
+        let waiting = Task { await SystemAddressLookup.addresses(from: lookup) }
+        await lookup.isRead(upTo: .max)
+        waiting.cancel()
+        #expect(await waiting.value == nil)
+        #expect(lookup.timesFinished == 1)
+    }
+
     /// What has come before the time was up is used.
     @Test func addressesThatCameBeforeTheEndCount() async {
         let lookup = FakeLookup()

@@ -13,8 +13,9 @@ public enum SystemAddressLookup {
 
     static func addresses(from lookup: any HostLookup) async -> [IPAddressLiteral]? {
         // More than there can be: it waits until the system has said all.
-        _ = await lookup.progress(beyond: .max)
-        let last = await lookup.finish()
+        let last = await lookup.progress(beyond: .max)
+        // What arrives between the two came too late.
+        _ = await lookup.finish()
         return last.addresses.isEmpty && last.state == .open ? nil : last.addresses
     }
 }
