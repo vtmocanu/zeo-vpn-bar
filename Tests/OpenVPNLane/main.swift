@@ -1,7 +1,7 @@
 import Darwin
 import RunnerTrust
 
-#if DEBUG
+#if DEBUG || ZEOVPN_OPENVPN_LANE
 for identity in [GeneratedRunnerIdentity.identity, GeneratedRunnerIdentity.openVPN].compactMap(\.self) {
     RunnerIdentityRegistry.install(identity)
 }

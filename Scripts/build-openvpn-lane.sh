@@ -3,10 +3,14 @@
 # of a signed app, for this Mac only. Nothing of it is installed or released,
 # and nothing is registered or started here.
 #
-#   Scripts/build-openvpn-lane.sh compile           compiles the program
-#   Scripts/build-openvpn-lane.sh assemble FOLDER   makes FOLDER/lane.noindex/ZeoVPNBar.app
+#   Scripts/build-openvpn-lane.sh compile             compiles the program
+#   Scripts/build-openvpn-lane.sh try-signing FOLDER  signs a small file
+#   Scripts/build-openvpn-lane.sh assemble FOLDER     makes FOLDER/lane.noindex/ZeoVPNBar.app
 #
-# Both take ZEOVPN_LIVE_SHA and ZEOVPN_LIVE_RUN of a run that build-live-app.sh
+# try-signing shows, before any VPN is ended, that macOS signs without asking.
+# Its file has another identifier than the app, and is deleted at once.
+#
+# All take ZEOVPN_LIVE_SHA and ZEOVPN_LIVE_RUN of a run that build-live-app.sh
 # has built with ZEOVPN_OPENVPN=1. The compiled program is not signed with an
 # identity, so no helper talks to it. The copy is: a program with the app's
 # identifier, which any program of this user could start. So it is made late,
@@ -27,12 +31,14 @@ mode="${1:-}"
 case "$mode" in
     compile) [[ "$#" -eq 1 ]] || fail 'compile takes no arguments' ;;
     assemble) [[ "$#" -eq 2 && "$2" == /* ]] || fail 'assemble takes the absolute path of a folder' ;;
-    *) fail 'expected compile or assemble FOLDER' ;;
+    try-signing) [[ "$#" -eq 2 && "$2" == /* ]] || fail 'try-signing takes the absolute path of a folder' ;;
+    *) fail 'expected compile, try-signing FOLDER or assemble FOLDER' ;;
 esac
 
 name='io.github.vtmocanu.zeo-vpn-bar'
 program=ZeoVPNOpenVPNLane
 marker='ZEOVPN-OPENVPN-PROOF-BUILD-v1'
+adhoc_marker='ZEOVPN-ADHOC-RUNNER-VERIFIER-v1'
 built="$root/.build/live-app/$sha/$run"
 app="$built/DerivedData/Build/Products/Integration/ZeoVPNBar.app"
 output="$root/.build/openvpn-lane.noindex/$sha/$run"
@@ -95,16 +101,18 @@ if [[ "$mode" == compile ]]; then
         ZEO_OPENVPN_ENGINE=YES CONFIGURATION=Integration DEVELOPMENT_TEAM="$team" TEMP_DIR="$temporary/identity" \
         SWIFT_ACTIVE_COMPILATION_CONDITIONS='' OTHER_SWIFT_FLAGS='-DZEOVPN_OPENVPN -DZEO_SIGNED_INTEGRATION' \
         "$source/Scripts/generate-runner-identity.sh" generate
-    # A debug build: the program uses inner parts of the app's modules.
+    # A release build, as the app is: a debug one would check the runners by
+    # their hashes alone. The program uses inner parts of the app's modules.
     (
         cd "$source"
-        Scripts/native-swift/swift build --scratch-path "$output/scratch" --product "$program" \
+        Scripts/native-swift/swift build -c release --scratch-path "$output/scratch" --product "$program" -Xswiftc -enable-testing \
             -Xswiftc -DZEOVPN_LIVE_XPC -Xswiftc -DZEO_SIGNED_INTEGRATION \
             -Xswiftc -DZEOVPN_OPENVPN -Xswiftc -DZEOVPN_OPENVPN_LANE
     ) >"$output/build.log" 2>&1 || { unfinished=''; fail "the program was not built; see $output/build.log"; }
-    cp "$output/scratch/debug/$program" "$output/$program"
+    cp "$output/scratch/release/$program" "$output/$program"
     strings -a "$output/$program" >"$temporary/strings"
     grep -qF -- "$marker" "$temporary/strings" || fail 'the program has no marker'
+    ! grep -qF -- "$adhoc_marker" "$temporary/strings" || fail 'the program checks the runners as a development build does'
     # The copy loads nothing that is not the system's.
     otool -L "$output/$program" >"$temporary/libraries"
     if sed 1d "$temporary/libraries" | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)' >"$temporary/others"; then
@@ -121,6 +129,21 @@ fi
 folder="$2"
 [[ -d "$folder" && ! -L "$folder" ]] || fail 'the folder is not there'
 [[ "$(stat -f '%u %Lp' "$folder")" == "$(id -u) 700" ]] || fail 'the folder must belong to you, with mode 0700'
+
+# Exactly the certificate that signed the app, not one with a like name.
+codesign -d --extract-certificates="$temporary/leaf" "$app" 2>/dev/null || fail 'the certificate of the app cannot be read'
+certificate="$(shasum -a 1 "$temporary/leaf0")"
+certificate="${certificate%% *}"
+[[ "$certificate" =~ ^[0-9a-f]{40}$ ]] || fail 'the certificate of the app has no hash'
+if [[ "$mode" == try-signing ]]; then
+    printf 'nothing\n' >"$temporary/file"
+    codesign --sign "$certificate" --identifier openvpn-lane-signing-check --timestamp=none "$temporary/file" 2>"$temporary/sign.log" \
+        || fail 'macOS does not sign now'
+    codesign --verify --strict "$temporary/file" 2>/dev/null || fail 'the signature of the small file is not right'
+    printf 'ready\n'
+    exit 0
+fi
+
 [[ -f "$output/$program" && -f "$output/program.sha256" && -f "$output/nested.sha256" && -f "$output/app.cdhash" ]] \
     || fail 'the program is not compiled'
 [[ "$(cat "$output/app.cdhash")" == "$app_hash" ]] || fail 'the app is not the one that the program was compiled for'
@@ -134,11 +157,6 @@ mkdir -m 0700 "$place"
 unfinished="$place"
 copy="$place/ZeoVPNBar.app"
 
-# Exactly the certificate that signed the app, not one with a like name.
-codesign -d --extract-certificates="$temporary/leaf" "$app" 2>/dev/null || fail 'the certificate of the app cannot be read'
-certificate="$(shasum -a 1 "$temporary/leaf0")"
-certificate="${certificate%% *}"
-[[ "$certificate" =~ ^[0-9a-f]{40}$ ]] || fail 'the certificate of the app has no hash'
 codesign -d --entitlements - --xml "$app" >"$temporary/app.entitlements" 2>/dev/null || fail 'the entitlements of the app cannot be read'
 group="$(plutil -extract keychain-access-groups.0 raw -o - "$temporary/app.entitlements")" || fail 'the app has no Keychain group'
 [[ "$group" == *".$name" ]] || fail 'the Keychain group of the app is unexpected'

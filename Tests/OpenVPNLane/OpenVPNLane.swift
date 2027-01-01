@@ -1,4 +1,4 @@
-#if DEBUG
+#if DEBUG || ZEOVPN_OPENVPN_LANE
 import CredentialStore
 import CredentialStoreTestSupport
 import Darwin
@@ -8,6 +8,7 @@ import LocalAuthentication
 import OpenVPNImport
 import PrivilegedIPC
 import ProfileStore
+import RunnerTrust
 import Security
 import VPNCore
 import VPNRuntime
@@ -27,6 +28,8 @@ enum OpenVPNLane {
 
     static func run(_ arguments: [String]) -> Never {
         guard arguments.count == 3, arguments[1] == "--openvpn-proof", geteuid() != 0, let folder = privateFolder(arguments[2]) else { exit(EX_USAGE) }
+        // It must check a runner as the installed app does, not by hash alone.
+        guard RunnerVerifier.path == .signed else { exit(EX_CONFIG) }
         FileHandle.standardError.write(Data((marker + "\n").utf8))
         // The other side may be gone before an answer is written.
         signal(SIGPIPE, SIG_IGN)
@@ -87,6 +90,8 @@ actor OpenVPNProof {
         var sameConnection: Bool?
         /// Which connection of this profile it is, counted from 1.
         var since: Int?
+        /// Whether the version agreed on with the helper has OpenVPN.
+        var openVPN: Bool?
         /// How many approvals of names the helper keeps for the profile.
         var approvals: Int?
 
@@ -226,14 +231,18 @@ actor OpenVPNProof {
     private func approvalOfOther() async -> Answer {
         do {
             let found = try await client.dnsApproval(DNSApprovalRequest(profileID: other))
-            return Answer(result: "read", version: "0x" + String(await client.selectedProtocolVersion, radix: 16), approvals: found.approvals.count)
+            let version = await client.selectedProtocolVersion
+            return Answer(
+                result: "read", version: "0x" + String(version, radix: 16), openVPN: PrivilegedIPCWireContract.hasOpenVPN(version),
+                approvals: found.approvals.count)
         } catch { return Answer(result: "failed", reason: "\(error)") }
     }
 
-    /// Whether macOS keeps this program out of the group that holds the app's
-    /// saved passwords. It looks for nothing there: it tries to add a made-up
-    /// item, which macOS refuses to a program without the group's entitlement.
-    /// This Keychain shows no password window, and a question is forbidden too.
+    /// Whether macOS lets this program use the group that holds the app's saved
+    /// passwords. It asks for one made-up name and for no data, and a question
+    /// to the user is forbidden. macOS answers "missing entitlement" to a
+    /// program that may not use the group and "not found" to one that may; only
+    /// the first one counts.
     private func keychain() -> Answer {
         guard let text = try? String(contentsOf: folder.appending(path: "keychain-group"), encoding: .utf8),
               case let group = text.trimmingCharacters(in: .newlines), let app = Bundle.main.bundleIdentifier, group.hasSuffix("." + app) else {
@@ -241,21 +250,13 @@ actor OpenVPNProof {
         }
         let context = LAContext()
         context.interactionNotAllowed = true
-        let item: [CFString: Any] = [
+        let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword, kSecUseDataProtectionKeychain: true, kSecAttrSynchronizable: false,
             kSecAttrAccessGroup: group, kSecAttrService: "openvpn-lane-check", kSecAttrAccount: UUID().uuidString,
+            kSecMatchLimit: kSecMatchLimitOne, kSecReturnData: false, kSecUseAuthenticationContext: context,
         ]
-        let new = item.merging([
-            kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly, kSecValueData: Data("made up".utf8),
-            kSecUseAuthenticationContext: context,
-        ]) { $1 }
-        switch SecItemAdd(new as CFDictionary, nil) {
-        case errSecMissingEntitlement: return Answer(result: "kept-out")
-        case errSecSuccess:
-            let deleted = SecItemDelete(item as CFDictionary)
-            return Answer(result: "can-write", reason: deleted == errSecSuccess ? "the made-up item was deleted again" : "the made-up item is still there: \(deleted)")
-        case let status: return .blocked("macOS gave another answer: \(status)")
-        }
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        return status == errSecMissingEntitlement ? Answer(result: "kept-out") : Answer(result: "not-kept-out", reason: "macOS answered \(status)")
     }
 
     // MARK: Connections
