@@ -2341,7 +2341,10 @@ struct RouteSliceDNSApprovalTests {
         rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dns == .configured })
 
-        #expect(withdraw(rig) == .cleaningUp)
+        // The driver removes its entry only inside the network section, so
+        // while the test holds that, the entry is still there.
+        let answer = rig.fixture.supervisor.network.withSection { _ in withdraw(rig) } ?? nil
+        #expect(answer == .cleaningUp)
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dns == .failed })
         #expect(await eventually { withdraw(rig) == .withdrawn } && approval(rig)?.approvals.isEmpty == true)
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && sliceStatus(rig.fixture, lease, attempt: 2)?.engineState == .up)
@@ -2375,7 +2378,10 @@ struct RouteSliceDNSApprovalTests {
         try rig.grant()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
-        #expect(withdraw(rig) == .cleaningUp)
+        // The driver removes its entry only inside the network section, so
+        // while the test holds that, the entry is still there.
+        let answer = rig.fixture.supervisor.network.withSection { _ in withdraw(rig) } ?? nil
+        #expect(answer == .cleaningUp)
         #expect(await eventually { rig.status(lease)?.network?.dns == .failed } && withdraw(rig) == .withdrawn)
         try rig.grant()
         try await connectAgain(rig, lease, attempt: 2, launch: 1)
