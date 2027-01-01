@@ -6,7 +6,7 @@ import VPNCore
 @testable import OpenVPNRunnerCore
 
 /// One connection on a thread of its own, with a socket pair as its tunnel.
-private final class Client: @unchecked Sendable {
+final class Client: @unchecked Sendable {
     let connection: OpenVPNConnection
     /// The test's end of the tunnel. Packets have the four-byte utun header.
     let tunnel: Int32
@@ -15,8 +15,9 @@ private final class Client: @unchecked Sendable {
     private var events: [OpenVPNConnectionEvent] = []
     private var end: OpenVPNConnectionEnd?
 
-    init(_ keys: TestKeys, _ server: TestServer, tcp: Bool = false, stopFirst: Bool = false,
-         change: (inout OpenVPNStart) throws -> Void = { _ in }) throws {
+    init(_ keys: TestKeys, _ server: TestServer, tcp: Bool = false, host: String? = nil, stopFirst: Bool = false,
+         change: (inout OpenVPNStart) throws -> Void = { _ in },
+         during: @escaping @Sendable (OpenVPNConnectionEvent) -> Void = { _ in }) throws {
         var ends: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &ends) == 0)
         tunnel = ends[0]
@@ -26,8 +27,11 @@ private final class Client: @unchecked Sendable {
         try change(&start)
         let box = Box()
         connection = try #require(OpenVPNConnection(
-            gateway: gateway, allowsCBC: start.allowsCBC, allowsCompression: start.compression?.needsConsent == true, tunnel: otherEnd,
-            onEvent: { box.client?.add($0) }))
+            gateway: gateway, host: host, allowsCBC: start.allowsCBC, allowsCompression: start.compression?.needsConsent == true, tunnel: otherEnd,
+            onEvent: { event in
+                box.client?.add(event)
+                during(event)
+            }))
         box.client = self
         if stopFirst { connection.stop() }
         let request = Request(start)
@@ -89,12 +93,18 @@ private final class Client: @unchecked Sendable {
     func waitForConnection() -> (OpenVPNNetworkReport, OpenVPNProtection)? {
         let connected: Bool? = wait { events.contains(.connected) ? true : end != nil ? false : nil }
         guard connected == true else { return nil }
-        for case .network(let report, let protection) in events { return (report, protection) }
-        return nil
+        return condition.withLock {
+            for case .network(let report, let protection) in events { return (report, protection) }
+            return nil
+        }
     }
 
     func waitForSecondConnection() -> Bool {
         wait { events.count { $0 == .connected } > 1 ? true : end != nil ? false : nil } ?? false
+    }
+
+    func waitForReconnecting() -> Bool {
+        wait { events.contains(.reconnecting) ? true : end != nil ? false : nil } ?? false
     }
 
     /// What reconnects agreed on, where it was something else than before.
@@ -106,6 +116,10 @@ private final class Client: @unchecked Sendable {
         condition.withLock { events.count { if case .network = $0 { true } else { false } } }
     }
 
+    var isStillInItsFirstConnection: Bool {
+        condition.withLock { end == nil && !events.contains(.reconnecting) && events.count { $0 == .connected } == 1 }
+    }
+
     func finish() {
         connection.stop()
         _ = waitForEnd()
@@ -114,6 +128,21 @@ private final class Client: @unchecked Sendable {
     }
 
     func send(_ packet: [UInt8]) { _ = Darwin.send(tunnel, packet, packet.count, 0) }
+
+    /// Asks an address that nobody has.
+    func use(seconds: Double, until isDone: () -> Bool = { false }) throws {
+        let own = try #require(waitForConnection()?.0.metadata.ipv4?.address.rawValue)
+        let question = packet(from: own, to: "198.51.100.200", payload: [1])
+        let deadline = Date(timeIntervalSinceNow: seconds)
+        while Date() < deadline, !isDone() {
+            send(question)
+            usleep(300_000)
+        }
+    }
+
+    var hasEnded: Bool { condition.withLock { end != nil } }
+
+    var connections: Int { condition.withLock { events.count { $0 == .connected } } }
 
     func receive() -> [UInt8]? {
         var limit = timeval(tv_sec: 0, tv_usec: 300_000)
@@ -185,6 +214,7 @@ final class ConnectionTests {
         #expect(report.metadata.gatewayAddress.rawValue == TestServer.address)
         #expect(report.wantsAllTraffic)
         #expect(report.otherOmissions == 1)
+        #expect(!report.wantsBlocking)
         #expect(protection == OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false))
         try exchange(first, second)
         first.connection.stop()
@@ -236,11 +266,40 @@ final class ConnectionTests {
     @Test func theOldServerIsRefusedWithoutTheUsersYes() throws {
         let server = try TestServer(keys, options: Self.oldServer)
         defer { server.stop() }
+        // With the yes the same server carries packets.
+        func withTheYes(_ start: inout OpenVPNStart) {
+            start.cipher = .aes128CBC
+            start.allowsCBC = true
+            start.compression = .lzo
+        }
+        let old = try Client(keys, server, change: withTheYes)
+        defer { old.finish() }
+        let other = try Client(keys, server, change: withTheYes)
+        defer { other.finish() }
+        try exchange(old, other)
+
         let client = try Client(keys, server)
         defer { client.finish() }
+        guard let (report, protection) = client.waitForConnection() else {
+            let end = client.waitForEnd()
+            #expect(end == .noCommonCipher || end == .compression)
+            return
+        }
         // Nothing tells this client the server's cipher, so it may believe that
-        // it is connected. It must not carry a packet, and never with AES-CBC.
-        if let (_, protection) = client.waitForConnection() { #expect(!protection.cipher.isCBC) }
+        // it is connected. No packet gets through to it or from it.
+        #expect(!protection.cipher.isCBC)
+        let its = try #require(report.metadata.ipv4?.address.rawValue)
+        let olds = try #require(old.waitForConnection()?.0.metadata.ipv4?.address.rawValue)
+        let payload = [UInt8](repeating: 0x3C, count: 600)
+        let toIt = packet(from: olds, to: its, payload: payload), fromIt = packet(from: its, to: olds, payload: payload)
+        for _ in 0..<5 {
+            old.send(toIt)
+            #expect(client.receive() != toIt)
+            client.send(fromIt)
+            #expect(old.receive() != fromIt)
+        }
+        // The old connection still works, so the server was there all the time.
+        try exchange(old, other)
     }
 
     @Test(arguments: [
@@ -395,6 +454,35 @@ final class ConnectionTests {
         #expect(client.networkReports == 0)
     }
 
+    /// A server that is silent does not use up the time for the next one.
+    @Test func aSilentServerEndsTheRunLongBeforeTheTimeLimit() throws {
+        let server = try TestServer(keys)
+        server.stop()
+        // The port stays open and says nothing. A closed one would refuse at
+        // once, and no time limit would be needed.
+        let silent = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(silent) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        address.sin_port = server.port.bigEndian
+        let isBound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(silent, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+        }
+        try #require(isBound)
+        let clock = ContinuousClock.now
+        let client = try Client(keys, server) {
+            $0.connectTimeoutSeconds = 60
+            $0.answerTimeoutSeconds = 1
+        }
+        defer { client.finish() }
+        #expect(client.waitForEnd() == .noAnswer)
+        #expect(ContinuousClock.now - clock < .seconds(20))
+        // The client did ask.
+        var buffer = [UInt8](repeating: 0, count: 2_048)
+        #expect(recv(silent, &buffer, buffer.count, MSG_DONTWAIT) > 0)
+    }
+
     @Test(arguments: [false, true])
     func aStopWinsOverAnInvalidConfiguration(stops: Bool) throws {
         var callbacks = copenvpn_callbacks()
@@ -402,7 +490,36 @@ final class ConnectionTests {
         defer { copenvpn_free(session) }
         if stops { copenvpn_stop(session) }
         var options = copenvpn_options()
-        #expect(copenvpn_run(session, &options) == (stops ? COPENVPN_END_STOPPED : COPENVPN_END_INVALID_CONFIGURATION))
+        #expect(copenvpn_prepare(session, &options) && !copenvpn_prepare(session, &options))
+        #expect(copenvpn_run(session) == (stops ? COPENVPN_END_STOPPED : COPENVPN_END_INVALID_CONFIGURATION))
+    }
+
+    @Test func aRunNeedsWhatItIsPreparedWith() throws {
+        var callbacks = copenvpn_callbacks()
+        let session = try #require(copenvpn_create(&callbacks))
+        defer { copenvpn_free(session) }
+        #expect(copenvpn_run(session) == COPENVPN_END_OTHER)
+    }
+
+    /// With the server's own log line for each: the library repeats the words
+    /// that the server sent.
+    @Test(arguments: [
+        ("a.invalid 255.255.255.255 vpn_gateway", true, nil), ("a.invalid 255.255.255.255 net_gateway", true, "a.invalid"),
+        ("a.invalid 255.255.255.255 net_gateway", false, nil), ("VPN.example.com 255.255.255.255 net_gateway", true, nil),
+    ] as [(String, Bool, String?)])
+    func aRouteWithANameIsLeftOutOrEndsTheConnection(route: String, hasOtherRoute: Bool, range: String?) throws {
+        let server = try TestServer(keys, options: ["push \"route \(route)\""] + (hasOtherRoute ? ["push \"route 203.0.113.0 255.255.255.0\""] : []))
+        defer { server.stop() }
+        let client = try Client(keys, server, host: "vpn.example.com")
+        defer { client.finish() }
+        if let range {
+            #expect(client.waitForEnd() == .unreadableExclusion)
+            #expect(client.connection.unreadableExclusion == range && client.networkReports == 0)
+        } else {
+            let report = try #require(client.waitForConnection()?.0)
+            #expect(report.unreadableRoutes == 1)
+            #expect(report.metadata.ipv4SplitInclude.count == (hasOtherRoute ? 2 : 1))
+        }
     }
 
     @Test func aSecondRunDoesNothing() throws {
@@ -416,15 +533,108 @@ final class ConnectionTests {
         #expect(client.waitForEnd() == .stopped)
     }
 
-    @Test func aReconnectNegotiatesAgainAndKeepsTheSettings() throws {
-        let server = try TestServer(keys, options: ["explicit-exit-notify 1"])
+    /// Over TCP the client sees the restart at the closed connection.
+    @Test(arguments: [false, true])
+    func aReconnectNegotiatesAgainAndKeepsTheSettings(tcp: Bool) throws {
+        let server = try TestServer(keys, tcp: tcp, options: tcp ? [] : ["explicit-exit-notify 1"])
         defer { server.stop() }
-        let client = try Client(keys, server)
+        let client = try Client(keys, server, tcp: tcp)
         defer { client.finish() }
-        #expect(client.waitForConnection() != nil)
+        try #require(client.waitForConnection() != nil)
         server.restart()
         #expect(client.waitForSecondConnection())
         #expect(client.networkReports == 1)
+    }
+
+    /// Nobody tells the client. It notices the silence itself, tries until the
+    /// server is back, and gets the same address, because the server replaces
+    /// the earlier connection of the same certificate.
+    @Test func aSilenceLeadsBackToAConnection() throws {
+        let server = try TestServer(keys, oneClient: true, options: ["keepalive 1 3"])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        try #require(client.isStillInItsFirstConnection)
+        server.freeze()
+        #expect(client.waitForReconnecting())
+        server.thaw()
+        #expect(client.waitForSecondConnection())
+        #expect(client.networkReports == 1)
+    }
+
+    /// Neither the file nor the server can switch the check off.
+    @Test(arguments: [false, true])
+    func aServerThatIsUsedInVainIsNoticedWithoutTheLibrarysCheck(pushed: Bool) throws {
+        let server = try TestServer(keys, oneClient: true, pings: false, options: pushed ? ["push \"ping-restart 0\""] : [])
+        defer { server.stop() }
+        let client = try Client(keys, server) {
+            if !pushed { $0.timing.pingRestart = 0 }
+            $0.silenceTimeoutSeconds = 3
+        }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        try #require(client.isStillInItsFirstConnection)
+        server.freeze()
+        try client.use(seconds: 15) { !client.isStillInItsFirstConnection }
+        #expect(!client.isStillInItsFirstConnection)
+        server.thaw()
+        #expect(client.waitForSecondConnection())
+        #expect(client.networkReports == 1)
+    }
+
+    /// Its server sends no pings, so nothing at all arrives. The library's own
+    /// limit would be 40 seconds.
+    @Test func aTunnelThatNobodyUsesStaysUp() throws {
+        let server = try TestServer(keys, oneClient: true, pings: false)
+        defer { server.stop() }
+        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 3 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        usleep(48_000_000)
+        #expect(client.isStillInItsFirstConnection)
+    }
+
+    @Test func aServerThatPingsIsNotSilent() throws {
+        let server = try TestServer(keys)
+        defer { server.stop() }
+        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 3 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        try client.use(seconds: 8)
+        #expect(client.isStillInItsFirstConnection)
+    }
+
+    /// The server works, only the machine that is asked does not answer.
+    @Test func useInVainReconnectsOnlyOnce() throws {
+        let server = try TestServer(keys, oneClient: true, pings: false)
+        defer { server.stop() }
+        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 3 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        try client.use(seconds: 15) { client.connections > 1 }
+        try #require(client.connections == 2)
+        try client.use(seconds: 8)
+        #expect(client.connections == 2)
+        #expect(!client.hasEnded)
+    }
+
+    @Test(arguments: ["block-ipv6", "block-ipv4", "block-outside-dns"])
+    func theWishToBlockOtherTrafficIsReported(option: String) throws {
+        let server = try TestServer(keys, options: ["push \"\(option)\""])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        let report = try #require(client.waitForConnection()?.0)
+        #expect(report.wantsBlocking)
+        #expect(report.otherOmissions == 0)
+    }
+
+    /// Where the Mac has slept since its start, the other clock is ahead.
+    @Test func theLimitsUseTheClockThatStopsDuringSleep() {
+        let before = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let clock = copenvpn_clock_nanoseconds()
+        #expect((before...clock_gettime_nsec_np(CLOCK_UPTIME_RAW)).contains(clock))
     }
 
     @Test func aReconnectWithAnotherCipherIsReported() throws {
@@ -503,18 +713,34 @@ final class ConnectionTests {
         #expect(report.metadata.overflow == .splitDNSDomains)
     }
 
-    @Test func noDescriptorIsLeftOpen() throws {
-        let server = try TestServer(keys)
-        defer { server.stop() }
-        func openDescriptors() -> Int { (0..<Int32(1_024)).count { fcntl($0, F_GETFD) != -1 } }
-        func once() throws {
-            let client = try Client(keys, server)
-            #expect(client.waitForConnection() != nil)
-            client.finish()
+    /// In a process of its own: other suites open descriptors meanwhile.
+    @Test func noDescriptorIsLeftOpen() async {
+        await #expect(processExitsWith: .success) {
+            let keys = try TestKeys()
+            defer { keys.remove() }
+            let server = try TestServer(keys)
+            defer { server.stop() }
+            // The lowest count of half a second: a connection's thread gives up
+            // the last ones a moment after its end.
+            func openDescriptors() -> Int {
+                (0..<25).map { _ in
+                    usleep(20_000)
+                    return (0..<Int32(1_024)).count { fcntl($0, F_GETFD) != -1 }
+                }.min() ?? 0
+            }
+            func once() throws {
+                let client = try Client(keys, server)
+                defer { client.finish() }
+                try #require(client.waitForConnection() != nil)
+            }
+            try once()
+            let before = openDescriptors()
+            for _ in 0..<3 { try once() }
+            // The count sees one that is left open.
+            let one = open("/dev/null", O_RDONLY | O_CLOEXEC)
+            try #require(one >= 0 && openDescriptors() > before)
+            close(one)
+            try #require(openDescriptors() <= before)
         }
-        try once()
-        let before = openDescriptors()
-        for _ in 0..<3 { try once() }
-        #expect(openDescriptors() <= before)
     }
 }

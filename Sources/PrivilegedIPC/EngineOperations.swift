@@ -15,6 +15,8 @@ public enum EngineWireLimits {
     public static let diagnosticsMaximumLines = 16
     /// Where the count of diagnostic lines stops: then it only says "at least".
     public static let diagnosticsMaximumCount: UInt64 = 1_000_000_000
+    /// The random number that an OpenVPN start is answered with.
+    public static let openVPNNumberBytes = 32
 }
 
 public enum EngineState: String, CaseIterable, Sendable {
@@ -90,6 +92,8 @@ public enum EngineRequestError: Error, Equatable, Sendable {
     case invalidExtraDomains
     case invalidDNSServers
     case invalidGateways
+    /// Not an IPv4 address.
+    case unsupportedGateway
 }
 
 /// Why an engine result value was refused.
@@ -98,6 +102,7 @@ public enum EngineResultError: Error, Equatable, Sendable {
     case inconsistentStatus
     case tooManyDiagnostics
     case inconsistentDiagnosticsCount
+    case invalidNumber
 }
 
 /// An AnyConnect client certificate for one engine: the encrypted PKCS#12
@@ -258,7 +263,7 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// ``EngineRequestError/invalidGateways``.
     package static func validateGateways(_ gateways: ProfileGateways?, connectURL: EngineConnectURL, serverPin: ServerPin) throws -> ProfileGateways? {
         guard let gateways else { return nil }
-        guard let endpoint = connectURL.endpoint, gateways.admits(endpoint, serverPin) else { throw EngineRequestError.invalidGateways }
+        guard let endpoint = connectURL.endpoint, gateways.admits(endpoint, .pin(serverPin)) else { throw EngineRequestError.invalidGateways }
         return gateways
     }
 
@@ -273,6 +278,80 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         case .none:
             return nil
         }
+    }
+}
+
+/// Starts an OpenVPN engine for one attempt of a lease. It carries no key and
+/// no password: those go from the app to the runner, on the channel that is
+/// handed over with this request. Move-only for the lease capability.
+public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
+    public static let operation = PrivilegedIPCOperation.engineStartOpenVPN
+
+    public let profileID: ProfileID
+    public let leaseID: LeaseID
+    public let attemptID: AttemptID
+    /// As configured. The helper does not look the name up.
+    public let server: VPNEndpoint
+    public let transport: OpenVPN.Transport
+    /// The one address that the runner connects to, IPv4 for now.
+    public let gatewayAddress: IPAddressLiteral
+    public let trustDigest: OpenVPNTrustDigest
+    // The user's own settings, as in ``EngineStartRequest``.
+    public let excludedRoutes: [IPPrefix]
+    public let includedRoutes: [IPPrefix]
+    public let extraDomains: [DNSDomain]
+    public let dnsServers: [IPAddressLiteral]
+    /// All servers of the profile, with its rules. Nil when they do not fit in
+    /// one list. An approval of names is for these.
+    public let gateways: ProfileGateways?
+    public let usesGatewayNames: Bool
+    public let usesGatewayRoutes: Bool
+    private let capability: LeaseCapability
+
+    public init(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        capability: consuming LeaseCapability,
+        attemptID: AttemptID,
+        server: VPNEndpoint,
+        transport: OpenVPN.Transport,
+        gatewayAddress: IPAddressLiteral,
+        trustDigest: OpenVPNTrustDigest,
+        excludedRoutes: [IPPrefix],
+        includedRoutes: [IPPrefix] = [],
+        extraDomains: [DNSDomain] = [],
+        dnsServers: [IPAddressLiteral] = [],
+        gateways: ProfileGateways? = nil,
+        usesGatewayNames: Bool = true,
+        usesGatewayRoutes: Bool = true
+    ) throws {
+        guard gatewayAddress.family == .ipv4 else { throw EngineRequestError.unsupportedGateway }
+        // No server sends this client on to another one.
+        guard gateways?.covers(server, .openVPNTrust(trustDigest)) != false else { throw EngineRequestError.invalidGateways }
+        // All that can throw comes before the first member is set.
+        let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
+        let includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
+        let extraDomains = try EngineStartRequest.validateExtraDomains(extraDomains)
+        let dnsServers = try EngineStartRequest.validateDNSServers(dnsServers)
+        self.includedRoutes = includedRoutes
+        self.extraDomains = extraDomains
+        self.dnsServers = dnsServers
+        self.profileID = profileID
+        self.leaseID = leaseID
+        self.capability = capability
+        self.attemptID = attemptID
+        self.server = server
+        self.transport = transport
+        self.gatewayAddress = gatewayAddress
+        self.trustDigest = trustDigest
+        self.excludedRoutes = excludedRoutes
+        self.gateways = gateways
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
+    }
+
+    public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        try capability.withUnsafeBytes(body)
     }
 }
 
@@ -358,6 +437,22 @@ public struct EngineStartResult: Equatable, Sendable {
     }
 }
 
+public struct EngineStartOpenVPNResult: Equatable, Sendable {
+    public let engineState: EngineState
+    /// Random, for this start only. The helper gives it to the runner that it
+    /// has verified, started and journaled, so a greeting with it on the
+    /// channel comes from that runner.
+    public let number: [UInt8]
+
+    /// Answers only `starting`.
+    public init(engineState: EngineState, number: [UInt8]) throws {
+        guard engineState == .starting else { throw EngineResultError.invalidEngineState }
+        guard number.count == EngineWireLimits.openVPNNumberBytes else { throw EngineResultError.invalidNumber }
+        self.engineState = engineState
+        self.number = number
+    }
+}
+
 public struct EngineStopResult: Equatable, Sendable {
     public let engineState: EngineState
 
@@ -382,9 +477,13 @@ public struct EngineStatusResult: Equatable, Sendable {
     public let diagnosticsAppended: UInt64?
     /// Route-slice sessions only.
     public let network: EngineNetworkReport?
+    /// The helper has proven that nothing of an OpenVPN engine is left: no
+    /// process, interface, route, DNS or record. False when it has not, and on
+    /// sessions without OpenVPN.
+    public let cleanupComplete: Bool
 
-    /// An exit reason requires `exited`; metadata is absent while `starting`;
-    /// the lines are the last ones of the count.
+    /// An exit reason and `cleanupComplete` require `exited`; metadata is
+    /// absent while `starting`; the lines are the last ones of the count.
     public init(
         engineState: EngineState,
         interfaceName: TunnelInterfaceName?,
@@ -392,9 +491,10 @@ public struct EngineStatusResult: Equatable, Sendable {
         exitReason: EngineExitReason?,
         diagnostics: [EngineDiagnosticLine],
         diagnosticsAppended: UInt64? = nil,
-        network: EngineNetworkReport? = nil
+        network: EngineNetworkReport? = nil,
+        cleanupComplete: Bool = false
     ) throws {
-        guard exitReason == nil || engineState == .exited,
+        guard exitReason == nil || engineState == .exited, !cleanupComplete || engineState == .exited,
               metadata == nil || engineState != .starting
         else {
             throw EngineResultError.inconsistentStatus
@@ -414,5 +514,6 @@ public struct EngineStatusResult: Equatable, Sendable {
         self.diagnostics = diagnostics
         self.diagnosticsAppended = diagnosticsAppended
         self.network = network
+        self.cleanupComplete = cleanupComplete
     }
 }

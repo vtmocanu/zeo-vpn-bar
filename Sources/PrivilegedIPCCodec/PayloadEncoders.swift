@@ -130,10 +130,17 @@ public enum PayloadEncoders {
         .object(["engineState": .string(result.engineState.rawValue)])
     }
 
+    public static func engineStartOpenVPNResultPayload(_ result: EngineStartOpenVPNResult) -> JSONValue {
+        .object(["engineState": .string(result.engineState.rawValue), "number": .string(Base64URLCodec.encode(result.number))])
+    }
+
     /// On a route-slice session the result also carries `network` (an object
     /// or null) and `diagnosticsAppended` (a number or null); on any other
-    /// session it never does.
-    public static func engineStatusResultPayload(_ result: EngineStatusResult, routeSlice: Bool = false) -> JSONValue {
+    /// session it never does. The same holds for `cleanupComplete` and a
+    /// session with OpenVPN.
+    public static func engineStatusResultPayload(
+        _ result: EngineStatusResult, routeSlice: Bool = false, openVPN: Bool = false
+    ) -> JSONValue {
         var members: [String: JSONValue] = [
             "diagnostics": .array(result.diagnostics.map { .string($0.rawValue) }),
             "engineState": .string(result.engineState.rawValue),
@@ -145,6 +152,7 @@ public enum PayloadEncoders {
             members["network"] = result.network.map(EngineNetworkReportCodec.payload) ?? .null
             members["diagnosticsAppended"] = result.diagnosticsAppended.map(CodecScalars.numberToken) ?? .null
         }
+        if openVPN { members["cleanupComplete"] = .bool(result.cleanupComplete) }
         return .object(members)
     }
 

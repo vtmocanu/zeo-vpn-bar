@@ -29,7 +29,7 @@ public struct DNSApproval: Equatable, Sendable {
         /// Nil for a connection that is not one of `gateways`, no time, or a
         /// subject with names that no connection asked for.
         public init?(_ subject: DNSPilotSubject, gateways: ProfileGateways, isUnlisted: Bool = false, approvedAt: Int64) {
-            guard approvedAt > 0, subject.extraDomains.isEmpty, gateways.covers(subject.endpoint, subject.serverPin),
+            guard approvedAt > 0, subject.extraDomains.isEmpty, gateways.covers(subject.endpoint, subject.serverCheck),
                   !isUnlisted || gateways.endpoints.count == 1 && gateways.keys.count == 1 else { return nil }
             self.init(servers: subject.servers, domains: subject.domains, profileDomains: subject.profileDomains, gateways: gateways,
                       isUnlisted: isUnlisted, approvedAt: approvedAt)
@@ -61,8 +61,8 @@ public struct DNSApproval: Equatable, Sendable {
         /// This yes as one for `wanted`'s own server and key; nil when it does
         /// not hold for them.
         private func subject(at wanted: DNSPilotSubject) -> DNSPilotSubject? {
-            guard gateways.covers(wanted.endpoint, wanted.serverPin) else { return nil }
-            return DNSPilotSubject(profileID: wanted.profileID, endpoint: wanted.endpoint, serverPin: wanted.serverPin, servers: servers,
+            guard gateways.covers(wanted.endpoint, wanted.serverCheck) else { return nil }
+            return DNSPilotSubject(profileID: wanted.profileID, endpoint: wanted.endpoint, serverCheck: wanted.serverCheck, servers: servers,
                                    domains: domains, profileDomains: profileDomains)
         }
 
@@ -94,13 +94,13 @@ public struct DNSApproval: Equatable, Sendable {
                       let endpoint = try? VPNEndpoint(host: host, port: port), endpoint.host == host else { return nil }
                 return endpoint
             }
-            let keys = keyTexts.compactMap(ServerPin.init(rawValue:)), servers = serverTexts.compactMap(IPAddressLiteral.init(rawValue:))
+            let keys = keyTexts.compactMap(ServerCheck.init(rawValue:)), servers = serverTexts.compactMap(IPAddressLiteral.init(rawValue:))
             let domains = domainTexts.compactMap(DNSDomain.init(rawValue:)), own = ownTexts.compactMap(DNSDomain.init(rawValue:))
             // Only canonical spellings: what the user was shown is what is meant.
             guard endpoints.count == rawEndpoints.count, keys.map(\.rawValue) == keyTexts, servers.map(\.rawValue) == serverTexts,
                   domains.map(\.rawValue) == domainTexts, own.map(\.rawValue) == ownTexts,
-                  let gateways = ProfileGateways(endpoints: endpoints, keys: keys),
-                  let subject = DNSPilotSubject(profileID: profileID, endpoint: gateways.endpoints[0], serverPin: gateways.keys[0],
+                  let gateways = ProfileGateways(endpoints: endpoints, checks: keys),
+                  let subject = DNSPilotSubject(profileID: profileID, endpoint: gateways.endpoints[0], serverCheck: gateways.keys[0],
                                                 servers: servers, domains: domains, profileDomains: own) else { return nil }
             self.init(subject, gateways: gateways, isUnlisted: isUnlisted, approvedAt: time)
         }

@@ -6,8 +6,9 @@ import ZeoVPNHelperLaunch
 /// Launches, reaps, lists and signals engine processes.
 struct POSIXEngineProcesses: EngineProcessControl {
     func launchTunnel(_ launch: TunnelLaunch) throws -> Int32 {
+        guard launch.hasDescriptorsOfItsKind else { throw TunnelInterfaceError.failed(errno: EINVAL) }
         let processID = launch.executablePath.withCString { path in
-            EngineRunnerProtocolContract.executableName.withCString { name in
+            launch.kind.identifier.withCString { name in
                 EngineRunnerProtocolContract.tunnelModeArgument.withCString { mode in
                     var request = zeovpn_tunnel_launch(
                         executable_path: path,
@@ -17,7 +18,8 @@ struct POSIXEngineProcesses: EngineProcessControl {
                         gid: launch.gid,
                         socket_descriptor: launch.socketDescriptor,
                         tunnel_descriptor: launch.tunnelDescriptor,
-                        identity_descriptor: launch.identityDescriptor ?? -1
+                        identity_descriptor: launch.identityDescriptor ?? -1,
+                        channel_descriptor: launch.channelDescriptor ?? -1
                     )
                     return zeovpn_launch_tunnel(&request)
                 }

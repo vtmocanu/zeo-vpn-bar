@@ -142,9 +142,10 @@ actor ProfileRuntime {
         /// Snapshot taken at attempt start; only handed to the adapter. The
         /// display name is never read from it.
         let profile: VPNProfile
-        /// The servers and pins of `profile`: saved credentials are read and
-        /// saved for these only.
+        /// The servers of the attempt and how they are recognised: saved
+        /// credentials are read and saved for these only.
         let binding: CredentialBinding
+        let importID: OpenVPNImportID?
         let adapter: any EngineAdapter
         let descriptors: [CredentialSlotDescriptor]
         let secrets = AttemptSecrets()
@@ -189,12 +190,13 @@ actor ProfileRuntime {
         /// is wiped when `start` returns, never underneath it.
         var starting = false
 
-        init(id: AttemptID, profile: VPNProfile, adapter: any EngineAdapter, prompting: Set<CredentialSlotID>) {
+        init(id: AttemptID, profile: VPNProfile, adapter: any EngineAdapter, signIn: EngineSignIn, prompting: Set<CredentialSlotID>) {
             self.id = id
             self.profile = profile
-            binding = CredentialBinding(profile: profile)
+            binding = signIn.binding
+            importID = signIn.importID
             self.adapter = adapter
-            descriptors = adapter.credentialSlots(for: profile)
+            descriptors = signIn.slots
             unresolved = descriptors.map(\.id).filter { !prompting.contains($0) }
             prompt = descriptors.map(\.id).filter { prompting.contains($0) }
         }
@@ -270,6 +272,7 @@ actor ProfileRuntime {
     func connect(
         profile: VPNProfile,
         adapter: any EngineAdapter,
+        signIn: EngineSignIn,
         promptingFor prompting: Set<CredentialSlotID>,
         attemptID: AttemptID = AttemptID(),
         refusingOwedCleanup: Bool = false,
@@ -291,7 +294,7 @@ actor ProfileRuntime {
         }
         guard stillWanted() else { throw RuntimeError.startWithdrawn }
 
-        let attempt = Attempt(id: attemptID, profile: profile, adapter: adapter, prompting: prompting)
+        let attempt = Attempt(id: attemptID, profile: profile, adapter: adapter, signIn: signIn, prompting: prompting)
         current = attempt
         // A new attempt replaces any ended summary, so a late cleanup
         // completion for the earlier attempt finds nothing to confirm.
@@ -598,8 +601,9 @@ actor ProfileRuntime {
             cancelConnectTimer(attempt)
             // Before the state, so that the question never shows without it.
             connectionDetails.credentialPrompt = CredentialPromptContext(
-                endpoints: attempt.profile.endpoints, reasons: attempt.promptReasons
+                backend: attempt.profile.backend, endpoints: attempt.profile.endpoints, reasons: attempt.promptReasons
             )
+            connectionDetails.promptedSlots = attempt.prompt.compactMap { id in attempt.descriptors.first { $0.id == id } }
             publishDetails()
             attempt.phase = .waitingForAuthentication(.credentials(attempt.prompt))
             publish(.waitingForAuthentication(attempt.id, .credentials(attempt.prompt)))
@@ -625,7 +629,7 @@ actor ProfileRuntime {
             }
             await self?.streamEnded(sessionAttempt: attemptID)
         }
-        let credentials = AttemptCredentials(box: attempt.secrets)
+        let credentials = AttemptCredentials(box: attempt.secrets, binding: attempt.binding, importID: attempt.importID)
         attempt.starting = true
         await session.start(credentials: credentials)
         attempt.starting = false
@@ -732,6 +736,9 @@ actor ProfileRuntime {
             connectionDetails.namesAnswer = answer
             publishDetails()
         #endif
+
+        case .exclusionUnreadable(let range):
+            await end(attempt, .failure(.exclusionUnreadable(range: range)))
 
         case .failed(let reason):
             await end(attempt, .failure(RuntimeFailureCause(reason)))

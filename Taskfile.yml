@@ -30,7 +30,7 @@
 #   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
 #   trade a trustworthy verdict for speed.
 # - One scratch path per build variant: .build (default flags), .build/live-xpc,
-#   .build/route-slice and .build/tsan. SwiftPM recompiles everything when the
+#   .build/route-slice, .build/openvpn and .build/tsan. SwiftPM recompiles everything when the
 #   flags of a scratch path change, so variants that share one path make each
 #   gate rebuild what the last one had built.
 # - Swift is called as Scripts/native-swift/swift, by path. It picks the build
@@ -141,10 +141,18 @@ tasks:
         set -eu
         server="$(Packages/OpenVPNRunner/TestServer/build.sh)"
         ZEO_OPENVPN_TEST_SERVER="$server" Scripts/native-swift/swift test --package-path Packages/OpenVPNRunner
+      - Scripts/native-swift/swift build --package-path Packages/OpenVPNRunner --product OpenVPNRunner
+      - Scripts/check-openvpn-runner.sh Packages/OpenVPNRunner/.build/debug/OpenVPNRunner
+      - |
+        if Scripts/check-openvpn-runner.sh Scripts/check-openvpn-runner.sh 2>/dev/null; then
+            echo 'error: the runner check accepts a file that is no program' >&2
+            exit 1
+        fi
 
   test:
     desc: Run the unit tests
-    # At most 32 at once by default, here and in test:route-slice. Unbounded,
+    # At most 32 at once by default, here, in test:route-slice and in
+    # test:openvpn. Unbounded,
     # the test process was seen with descriptor 1046. OpenConnect waits with
     # select(), which takes none from 1024 on: the suspected cause of tests that
     # did not reach the local gateway now and then. No failing call was seen.
@@ -179,6 +187,12 @@ tasks:
     cmds:
       - task: test:engine-driver
       - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
+
+  test:openvpn:
+    desc: Build with the OpenVPN switch and the route slice it needs, and run the suites that the switch changes
+    cmds:
+      - task: deps:openconnect
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/openvpn -Xswiftc -DZEOVPN_ROUTE_SLICE -Xswiftc -DZEOVPN_OPENVPN --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenVPNEngineTests|OpenVPNImportTests|OpenVPNChannelTests|ZeoVPNBarUITests|AppControlTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses

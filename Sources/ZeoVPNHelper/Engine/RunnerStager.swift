@@ -1,5 +1,4 @@
 import Darwin
-import EngineRunnerProtocol
 import Foundation
 import RunnerTrust
 
@@ -36,6 +35,8 @@ enum RunnerStagingError: Error, Equatable {
 /// descriptor bound to the file that was verified. That step is taken once
 /// and never undone, so a later refusal takes nothing from a holder.
 ///
+/// One stager serves one kind of runner, in a directory of its own.
+///
 /// Each staging writes a new generation: the executable name, a dot and 16
 /// random hex digits. A name is handed out only while it is the current
 /// generation, and its file stays until every holder has released it. A
@@ -46,11 +47,19 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
     static let directoryMode: mode_t = 0o755
     static let unverifiedMode: mode_t = 0o400
     static let fileMode: mode_t = 0o555
-    static let productionDirectory = "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper-runner"
+    static func productionDirectory(for kind: RunnerKind) -> String {
+        let name = switch kind {
+        case .openConnect: "helper-runner"
+        case .openVPN: "helper-openvpn-runner"
+        }
+        return "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar." + name
+    }
+
     static let generationSuffixLength = 16
     static let temporarySuffix = ".staging"
 
     private let lock = NSLock()
+    private let kind: RunnerKind
     private let source: String
     private let directory: String
     private let owner: uid_t
@@ -74,19 +83,21 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
     /// anchors it at its own sandbox, since its temporary directory's
     /// ancestors are not searchable by others.
     init(
+        kind: RunnerKind = .openConnect,
         source: String,
         directory: String,
         owner: uid_t,
         group: gid_t,
         anchor: String = "/",
-        verifier: @escaping @Sendable () throws -> RunnerVerifier = { try RunnerVerifier.installed() }
+        verifier: (@Sendable () throws -> RunnerVerifier)? = nil
     ) {
+        self.kind = kind
         self.source = source
         self.directory = directory
         self.owner = owner
         self.group = group
         self.anchor = anchor
-        self.verifier = verifier
+        self.verifier = verifier ?? { try RunnerVerifier.installed(kind) }
     }
 
     func stagedRunnerPath() throws -> String {
@@ -207,11 +218,11 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
         let prefix = directory + "/"
         guard path.hasPrefix(prefix) else { return nil }
         let name = String(path.dropFirst(prefix.count))
-        return Self.isGenerationName(name) ? name : nil
+        return Self.isGenerationName(name, of: kind) ? name : nil
     }
 
-    static func isGenerationName(_ name: String) -> Bool {
-        let stem = EngineRunnerProtocolContract.executableName + "."
+    static func isGenerationName(_ name: String, of kind: RunnerKind = .openConnect) -> Bool {
+        let stem = kind.identifier + "."
         guard name.hasPrefix(stem) else { return false }
         let suffix = name.utf8.dropFirst(stem.utf8.count)
         return suffix.count == generationSuffixLength
@@ -221,16 +232,16 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
     /// A generation, its temporary file, or the single fixed name an
     /// earlier build staged.
     private func isRemovable(_ name: String) -> Bool {
-        if name == EngineRunnerProtocolContract.executableName || Self.isGenerationName(name) { return true }
+        if name == kind.identifier || Self.isGenerationName(name, of: kind) { return true }
         guard name.hasSuffix(Self.temporarySuffix) else { return false }
-        return Self.isGenerationName(String(name.dropLast(Self.temporarySuffix.count)))
+        return Self.isGenerationName(String(name.dropLast(Self.temporarySuffix.count)), of: kind)
     }
 
-    private static func randomGenerationName() -> String {
-        var bytes = [UInt8](repeating: 0, count: generationSuffixLength / 2)
+    private func randomGenerationName() -> String {
+        var bytes = [UInt8](repeating: 0, count: Self.generationSuffixLength / 2)
         arc4random_buf(&bytes, bytes.count)
         let hex = bytes.map { String(format: "%02x", $0) }.joined()
-        return EngineRunnerProtocolContract.executableName + "." + hex
+        return kind.identifier + "." + hex
     }
 
     /// Unlinks a regular file in the staging directory by name, without
@@ -264,7 +275,7 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
         guard directoryDescriptor >= 0 else { throw RunnerStagingError.unsafeDirectory }
         defer { Darwin.close(directoryDescriptor) }
 
-        let name = Self.randomGenerationName()
+        let name = randomGenerationName()
         let temporary = name + Self.temporarySuffix
         let output = openat(directoryDescriptor, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, Self.unverifiedMode)
         guard output >= 0 else { throw RunnerStagingError.writeFailed(errno: errno) }

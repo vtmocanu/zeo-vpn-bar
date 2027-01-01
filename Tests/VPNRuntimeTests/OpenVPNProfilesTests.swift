@@ -608,6 +608,8 @@ import VPNCore
         try #require(other.beginImport())
         await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
         await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.add(imported("b.example.com"), name: "Other VPN") }
+        let username = try #require(VPNUsername(rawValue: "user.a"))
+        await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.setUsername(username, for: id) }
         await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.useImportedServers(id) }
         #expect(rig.keychain.storedAccounts == accounts)
         #expect(try Data(contentsOf: rig.paths.openVPNFile(id)) == settings)

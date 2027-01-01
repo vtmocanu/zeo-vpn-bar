@@ -45,6 +45,8 @@ public enum EngineRunnerProtocolContract {
     public static let socketDescriptor: Int32 = 3
     public static let tunnelDescriptor: Int32 = 4
     public static let identityDescriptor: Int32 = 5
+    /// The OpenVPN runner's end of its channel to the app.
+    public static let channelDescriptor: Int32 = 6
     public static let executableName = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
     public static let authModeArgument = "auth"
     public static let tunnelModeArgument = "tunnel"

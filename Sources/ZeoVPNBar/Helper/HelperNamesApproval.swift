@@ -47,7 +47,13 @@ struct HelperNamesApproval: NamesApprovalService {
 extension ApprovedNames {
     init(_ names: DNSApprovalNames, at gateways: ProfileGateways) {
         self.init(servers: names.servers, gatewayNames: names.gatewayDomains, addedNames: names.profileDomains,
-                  gateways: gateways.endpoints, keys: gateways.keys)
+                  gateways: gateways.endpoints)
+        for key in gateways.keys {
+            switch key {
+            case .pin(let pin): keys.append(pin)
+            case .openVPNTrust(let digest): rules.append(digest)
+            }
+        }
     }
 }
 

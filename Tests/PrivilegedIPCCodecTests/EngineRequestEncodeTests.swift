@@ -130,6 +130,126 @@ struct EngineRequestEncodeTests {
         #expect(read.withCapabilityBytes { Array($0) } == capabilityBytes)
     }
 
+    private static let digestText = OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32)
+
+    private func openVPNRequest(_ gateways: ProfileGateways? = nil) throws -> EngineStartOpenVPNRequest {
+        try EngineStartOpenVPNRequest(
+            profileID: #require(ProfileID(rawValue: profileString)),
+            leaseID: #require(LeaseID(rawValue: leaseString)),
+            capability: LeaseCapability(copying: capabilityBytes),
+            attemptID: #require(AttemptID(rawValue: attemptString)),
+            server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: .tcp,
+            gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
+            trustDigest: #require(OpenVPNTrustDigest(rawValue: Self.digestText)),
+            excludedRoutes: [#require(IPPrefix(rawValue: "192.0.2.0/24"))],
+            includedRoutes: [#require(IPPrefix(rawValue: "198.51.100.0/24"))],
+            extraDomains: [#require(DNSDomain(rawValue: "a.example"))],
+            dnsServers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))],
+            gateways: gateways, usesGatewayRoutes: false
+        )
+    }
+
+    private func openVPNGateways() throws -> ProfileGateways {
+        let digest = try #require(OpenVPNTrustDigest(rawValue: Self.digestText))
+        return try #require(ProfileGateways(
+            endpoints: [VPNEndpoint(host: "vpn.example.com", port: 1_194), VPNEndpoint(host: "backup.example.com", port: 443)],
+            checks: [.openVPNTrust(digest)]))
+    }
+
+    @Test
+    func openVPNStartGoldenBytesAndRoundTrip() throws {
+        let version = PrivilegedIPCWireContract.openVPNProtocolVersion
+        let frame = try WireEnvelopeCodec.encodeEngineStartOpenVPNRequest(
+            requestID: requestID(), protocolVersion: version, request: openVPNRequest(openVPNGateways()))
+        #expect(text(frame) == """
+        {"operation":"engine.startOpenVPN","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","dnsServers":["198.51.100.53"],"excludedRoutes":["192.0.2.0/24"],"extraDomains":["a.example"],"gatewayAddress":"203.0.113.1","gateways":{"endpoints":[{"host":"vpn.example.com","port":1194},{"host":"backup.example.com","port":443}],"keys":["\(Self.digestText)"]},"host":"vpn.example.com","includedRoutes":["198.51.100.0/24"],"leaseID":"\(leaseString)","port":1194,"profileID":"\(profileString)","transport":"tcp-client","trustDigest":"\(Self.digestText)","usesGatewayNames":true,"usesGatewayRoutes":false},"protocolVersion":\(version),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+        """)
+        // The helper's own decode: no secret path, so a generic frame.
+        let result = WireEnvelopeCodec.decodeRequest(frame.withUnsafeBytes { Data($0) })
+        guard case .generic(let decoded) = consume result else { Issue.record("expected a generic frame"); return }
+        #expect(decoded.operation == .known(.engineStartOpenVPN))
+        let read = try RequestPayloadDecoders.decodeEngineStartOpenVPN(decoded.payload)
+        #expect(read.profileID.rawValue == profileString && read.leaseID.rawValue == leaseString && read.attemptID.rawValue == attemptString)
+        #expect(try read.server == VPNEndpoint(host: "vpn.example.com", port: 1_194) && read.transport == .tcp)
+        #expect(read.gatewayAddress.rawValue == "203.0.113.1" && read.trustDigest.rawValue == Self.digestText)
+        #expect(read.excludedRoutes.map(\.rawValue) == ["192.0.2.0/24"] && read.includedRoutes.map(\.rawValue) == ["198.51.100.0/24"])
+        #expect(read.extraDomains.map(\.rawValue) == ["a.example"] && read.dnsServers.map(\.rawValue) == ["198.51.100.53"])
+        #expect(try read.gateways == openVPNGateways())
+        #expect(read.usesGatewayNames && !read.usesGatewayRoutes)
+        #expect(read.withCapabilityBytes { Array($0) } == capabilityBytes)
+    }
+
+    @Test("a session without OpenVPN gets no frame", arguments: [2, PrivilegedIPCWireContract.routeSliceProtocolVersion])
+    func openVPNStartNeedsItsVersion(version: UInt16) {
+        #expect(throws: CodecSemanticError(.invalidArgument)) {
+            _ = try WireEnvelopeCodec.encodeEngineStartOpenVPNRequest(requestID: requestID(), protocolVersion: version, request: openVPNRequest())
+        }
+    }
+
+    @Test
+    func damagedOpenVPNStartsAreRefused() throws {
+        let version = PrivilegedIPCWireContract.openVPNProtocolVersion
+        let frame = try WireEnvelopeCodec.encodeEngineStartOpenVPNRequest(requestID: requestID(), protocolVersion: version, request: openVPNRequest())
+        guard case .decoded(let decoded) = WireEnvelopeCodec.decodeRequestFrame(frame.withUnsafeBytes { Data($0) }),
+              case .object(let members) = decoded.payload else { Issue.record("expected a decoded frame"); return }
+        func code(_ key: String, _ value: JSONValue?) -> PrivilegedIPCErrorCode? {
+            var members = members
+            members[key] = value
+            do { _ = try RequestPayloadDecoders.decodeEngineStartOpenVPN(.object(members)) } catch { return (error as? CodecSemanticError)?.code }
+            return nil
+        }
+        #expect(code("host", members["host"]) == nil)
+        func gateways(_ host: String, _ key: String) -> JSONValue {
+            .object(["endpoints": .array([.object(["host": .string(host), "port": .number("1194")])]), "keys": .array([.string(key)])])
+        }
+        #expect(code("gateways", gateways("vpn.example.com", Self.digestText)) == nil)
+        #expect(code("gateways", .string("x")) == .invalidRequest && code("gateways", .object([:])) == .invalidArgument)
+        for bad in [gateways("backup.example.com", Self.digestText), gateways("vpn.example.com", OpenVPNTrustDigest.prefix + String(repeating: "0b", count: 32)),
+                    gateways("vpn.example.com", "pin-sha256:" + String(repeating: "A", count: 43) + "=")] {
+            #expect(code("gateways", bad) == .invalidArgument)
+        }
+        for key in members.keys {
+            #expect(code(key, nil) == .invalidRequest, "\(key) absent")
+            // Null there says that the profile's list is not known.
+            #expect((code(key, .null) == nil) == (key == "gateways"), "\(key) null")
+        }
+        let wrongType: [(String, JSONValue)] = [
+            ("cookie", .string("x")), ("host", .number("1")), ("port", .string("1194")), ("transport", .null), ("trustDigest", .array([])),
+            ("gatewayAddress", .bool(true)), ("excludedRoutes", .string("192.0.2.0/24")), ("excludedRoutes", .array([.number("1")])),
+            ("includedRoutes", .string("192.0.2.0/24")), ("extraDomains", .array([.null])), ("dnsServers", .bool(true)),
+            ("usesGatewayNames", .string("true")), ("usesGatewayRoutes", .number("1")),
+        ]
+        for (key, value) in wrongType { #expect(code(key, value) == .invalidRequest, "\(key)") }
+        let wrongValue: [(String, JSONValue)] = [
+            // Not in the form that the runner compares.
+            ("host", .string("VPN.example.com")), ("host", .string("vpn.example.com.")), ("host", .string("")), ("host", .string("a b")),
+            ("port", .number("0")), ("port", .number("65536")), ("port", .number("-1")), ("port", .number("1.5")),
+            ("transport", .string("tcp")), ("transport", .string("udp6")), ("gatewayAddress", .string("2001:db8::1")),
+            ("gatewayAddress", .string("vpn.example.com")), ("trustDigest", .string(String(repeating: "0a", count: 32))),
+            ("trustDigest", .string(Self.digestText.uppercased())), ("excludedRoutes", .array([.string("0.0.0.0/0")])),
+            // The same range left out and added, a whole top level domain, and
+            // a server that DNS is not published for.
+            ("includedRoutes", .array([.string("192.0.2.0/24")])), ("extraDomains", .array([.string("corp")])),
+            ("dnsServers", .array([.string("2001:db8::53")])),
+            ("excludedRoutes", .array([.string("192.0.2.1/24")])), ("attemptID", .string("x")), ("capability", .string("x")),
+        ]
+        for (key, value) in wrongValue { #expect(code(key, value) == .invalidArgument, "\(key) \(value)") }
+    }
+
+    @Test
+    func openVPNStartAnswers() throws {
+        let answer = try EngineStartOpenVPNResult(engineState: .starting, number: capabilityBytes)
+        let payload = PayloadEncoders.engineStartOpenVPNResultPayload(answer)
+        #expect(payload == .object(["engineState": .string("starting"), "number": .string(capabilityText)]))
+        #expect(try ResultPayloadDecoders.decodeEngineStartOpenVPN(payload) == answer)
+        let bad: [JSONValue] = [
+            .object(["engineState": .string("starting")]), .object(["engineState": .string("up"), "number": .string(capabilityText)]),
+            .object(["engineState": .string("starting"), "number": .string("AAAA")]), .object(["engineState": .string("starting"), "number": .null]),
+            .object(["engineState": .string("starting"), "number": .string(capabilityText), "extra": .null]),
+        ]
+        for value in bad { #expect(throws: ResponseDecodeError.malformed) { _ = try ResultPayloadDecoders.decodeEngineStartOpenVPN(value) } }
+    }
+
     /// The builder encoder and the plain canonical writer agree byte for byte
     /// on the same document with its secrets projected to plain strings.
     @Test

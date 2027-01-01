@@ -55,6 +55,19 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case ipChangedOnReconnect
     case sessionRejected
     case invalidAuthResult
+    case importUnusable
+    case keychainLocked
+    case keyPassphrase
+    case helperTooOld
+    case serverCertificate
+    case clientCertificate
+    case serverNotAnswering
+    case serverLost
+    case noCommonCipher
+    case serverTooOld
+    case serverCompression
+    /// The range in the server's own words, which are untrusted text.
+    case exclusionUnreadable(range: String?)
     #if ZEOVPN_ROUTE_SLICE
     case networkApplyFailed
     /// The helper refused the engine start: another routed engine is active.
@@ -81,6 +94,17 @@ public enum RuntimeFailureCause: Equatable, Sendable {
         case .ipChangedOnReconnect: self = .ipChangedOnReconnect
         case .sessionRejected: self = .sessionRejected
         case .invalidAuthResult: self = .invalidAuthResult
+        case .importUnusable: self = .importUnusable
+        case .keychainLocked: self = .keychainLocked
+        case .keyPassphrase: self = .keyPassphrase
+        case .helperTooOld: self = .helperTooOld
+        case .serverCertificate: self = .serverCertificate
+        case .clientCertificate: self = .clientCertificate
+        case .serverNotAnswering: self = .serverNotAnswering
+        case .serverLost: self = .serverLost
+        case .noCommonCipher: self = .noCommonCipher
+        case .serverTooOld: self = .serverTooOld
+        case .serverCompression: self = .serverCompression
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: self = .networkApplyFailed
         case .routeSliceBusy: self = .routeSliceBusy

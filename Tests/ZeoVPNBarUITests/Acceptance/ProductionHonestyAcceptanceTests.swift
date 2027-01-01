@@ -16,10 +16,10 @@ struct ProductionHonestyAcceptanceTests {
     /// The production graph with the helper and Keychain swapped for recorders,
     /// so "zero calls" is an observation rather than an assumption.
     private func observedProduction(_ paths: ProfileStorePaths, helper: AccHelper, backend: InMemoryCredentialBackend) -> AppModel {
-        let production = AppComposition.make(profileStorePaths: paths)
+        let production = AppComposition.make(profileStorePaths: paths, credentials: CredentialStore(backend: backend))
         let observed = AppDependencies(
             profileStore: production.profileStore,
-            credentialStore: CredentialStore(backend: backend),
+            credentialStore: production.credentialStore,
             helperLeaseService: helper,
             helperStatusSource: production.helperStatusSource,
             adapters: production.adapters,
@@ -44,8 +44,13 @@ struct ProductionHonestyAcceptanceTests {
 
         #expect(!VPNBackend.allCases.isEmpty)
         for profile in profiles {
+            #if ZEOVPN_OPENVPN
+            // Installed, and incomplete without an import.
+            let installed = true
+            #else
             let installed = profile.backend == .openConnect
-            #expect(model.connectControl(for: profile) == (installed ? .unavailable(.profileIncomplete) : .notInstalled(profile.backend)))
+            #endif
+            #expect(model.connectControl(for: profile) == (installed ? .unavailable(profile.backend == .openVPN ? .importIncomplete : .profileIncomplete) : .notInstalled(profile.backend)))
             #expect(model.credentialSlots[profile.id] == [])
             #expect(model.promptedSlots(profile.id).isEmpty)
             #expect(try await model.coordinator.availability(profileID: profile.id) == (installed ? .available : .backendNotInstalled(profile.backend)))
@@ -60,7 +65,15 @@ struct ProductionHonestyAcceptanceTests {
             #expect(model.runtimeStates[profile.id] == .disconnected)
         }
         #expect(helper.calls.isEmpty)
+        #if ZEOVPN_OPENVPN
+        // Whether an entry is left that can be forgotten. No secret is read.
+        let looks = profiles.filter { $0.backend == .openVPN }.flatMap { profile in
+            ["key-passphrase", "login-password"].map { InMemoryCredentialBackend.Operation.exists(account: "\(profile.id.rawValue):\($0)") }
+        }
+        #expect(!looks.isEmpty && backend.operations.allSatisfy(looks.contains))
+        #else
         #expect(backend.operations.isEmpty)
+        #endif
     }
 
     @Test("the unmodified production graph refuses an incomplete OpenConnect profile before any Keychain read")

@@ -20,6 +20,7 @@ private final class RecordingEngineService: HelperEngineService, @unchecked Send
 
     private let lock = NSLock()
     private var log: [Call] = []
+    private var switches: [[Bool]] = []
     private let capability: [UInt8]
 
     init(capability: [UInt8]) {
@@ -27,6 +28,8 @@ private final class RecordingEngineService: HelperEngineService, @unchecked Send
     }
 
     var calls: [Call] { lock.withLock { log } }
+    /// Names and routes of the gateway, of each OpenVPN start.
+    var gatewaySwitches: [[Bool]] { lock.withLock { switches } }
 
     private func record(_ call: Call) {
         lock.withLock { log.append(call) }
@@ -36,6 +39,16 @@ private final class RecordingEngineService: HelperEngineService, @unchecked Send
         let matches = request.withCapabilityBytes { $0.elementsEqual(capability) }
         record(Call(operation: .engineStart, profileID: request.profileID, leaseID: request.leaseID, attemptID: request.attemptID, capabilityMatches: matches))
         return .success(try! EngineStartResult(engineState: .starting))
+    }
+
+    func engineStartOpenVPN(
+        _ request: consuming EngineStartOpenVPNRequest, channel: FileHandle
+    ) async -> EngineCallOutcome<EngineStartOpenVPNResult> {
+        let matches = request.withCapabilityBytes { $0.elementsEqual(capability) }
+        record(Call(operation: .engineStartOpenVPN, profileID: request.profileID, leaseID: request.leaseID, attemptID: request.attemptID, capabilityMatches: matches))
+        let used = [request.usesGatewayNames, request.usesGatewayRoutes]
+        lock.withLock { switches.append(used) }
+        return .success(try! EngineStartOpenVPNResult(engineState: .starting, number: [UInt8](repeating: 1, count: 32)))
     }
 
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
@@ -60,6 +73,12 @@ private func parameters() throws -> EngineStartParameters {
         cookie: SecretBytes(copying: Array("sentinel-cookie".utf8)),
         clientIdentity: nil
     )
+}
+
+private func openVPNParameters(address: String = "203.0.113.1") throws -> OpenVPNStartParameters {
+    return try OpenVPNStartParameters(
+        server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: .udp,
+        gatewayAddress: #require(IPAddressLiteral(rawValue: address)), trustDigest: #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32))))
 }
 
 @Suite("Runtime: engine lease handle", .timeLimit(.minutes(1)))
@@ -93,6 +112,66 @@ struct EngineLeaseHandleTests {
             RecordingEngineService.Call(operation: $0, profileID: profileID, leaseID: leaseID, attemptID: attemptID, capabilityMatches: true)
         })
         #expect(!handle.isRevoked)
+    }
+
+    @Test
+    func anOpenVPNStartCarriesTheLeaseTupleUntilTheLeaseIsReleased() async throws {
+        let service = RecordingEngineService(capability: bytes)
+        let handle = EngineLeaseHandle(
+            profileID: ProfileID(), leaseID: LeaseID(), attemptID: AttemptID(),
+            capability: try LeaseCapability(copying: bytes), service: service)
+        guard case .success = await handle.startOpenVPN(try openVPNParameters(), channel: .nullDevice) else {
+            Issue.record("start did not reach the service")
+            return
+        }
+        // The runner takes IPv4 only, so nothing is sent.
+        guard case .failed(.protocolError(.invalidArgument)) = await handle.startOpenVPN(
+            try openVPNParameters(address: "2001:db8::1"), channel: .nullDevice) else {
+            Issue.record("an IPv6 gateway was sent")
+            return
+        }
+        _ = handle.revoke()
+        guard case .leaseReleased = await handle.startOpenVPN(try openVPNParameters(), channel: .nullDevice) else {
+            Issue.record("start after revoke")
+            return
+        }
+        #expect(service.calls == [.init(
+            operation: .engineStartOpenVPN, profileID: handle.profileID, leaseID: handle.leaseID, attemptID: handle.attemptID,
+            capabilityMatches: true)])
+    }
+
+    @Test("an OpenVPN start says which of the server's names and routes the user wants, and both without a policy")
+    func anOpenVPNStartCarriesTheGatewaySwitches() async throws {
+        let service = RecordingEngineService(capability: bytes)
+        let handle = EngineLeaseHandle(
+            profileID: ProfileID(), leaseID: LeaseID(), attemptID: AttemptID(), capability: try LeaseCapability(copying: bytes), service: service)
+        var parameters = try openVPNParameters()
+        _ = await handle.startOpenVPN(parameters, channel: .nullDevice)
+        parameters.policy = try NetworkPolicy(excludedRoutes: [], usesGatewayRoutes: false)
+        _ = await handle.startOpenVPN(parameters, channel: .nullDevice)
+        parameters.policy = try NetworkPolicy(excludedRoutes: [], usesGatewayNames: false)
+        _ = await handle.startOpenVPN(parameters, channel: .nullDevice)
+        #expect(service.gatewaySwitches == [[true, true], [true, false], [false, true]])
+    }
+
+    @Test
+    func theNextStartHasAnAttemptOfItsOwn() async throws {
+        let service = RecordingEngineService(capability: bytes), first = AttemptID()
+        let handle = EngineLeaseHandle(
+            profileID: ProfileID(), leaseID: LeaseID(), attemptID: first, capability: try LeaseCapability(copying: bytes), service: service)
+        _ = await handle.startOpenVPN(try openVPNParameters(), channel: .nullDevice)
+        let next = handle.forNextStart(), second = next.attemptID
+        _ = await next.startOpenVPN(try openVPNParameters(), channel: .nullDevice)
+        // Late calls for the first engine never mean the second.
+        _ = await handle.stop()
+        _ = await handle.status()
+        _ = await next.stop()
+        #expect(first != second && next.leaseID == handle.leaseID && next.profileID == handle.profileID)
+        #expect(service.calls.map(\.attemptID) == [first, second, first, first, second])
+        #expect(service.calls.allSatisfy { $0.capabilityMatches })
+        // The runtime holds the first handle, and releases the lease with it.
+        _ = handle.revoke()
+        guard case .leaseReleased = await next.status() else { Issue.record("the next handle outlived the lease"); return }
     }
 
     @Test

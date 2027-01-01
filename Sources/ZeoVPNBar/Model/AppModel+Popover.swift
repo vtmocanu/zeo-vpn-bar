@@ -50,7 +50,8 @@ extension AppModel {
                 canRetryCleanup: profileEditingBlock == nil,
                 warning: rowWarning(for: profile),
                 reconnect: reconnect.statuses[profile.id],
-                namesWait: namesWait(for: profile.id)
+                namesWait: namesWait(for: profile.id),
+                connectionNotes: openVPNNotices(for: profile).map(\.text)
             )
         }
     }
@@ -61,17 +62,18 @@ extension AppModel {
     /// then a VPN that nothing goes through.
     func rowWarning(for profile: VPNProfile) -> String? {
         let warnings = [popoverWarning(for: profile.id), healthWarning(for: profile.id), certificateWarning(for: profile),
-                        Self.noRouteWarning(for: profile)].compactMap { $0 }
+                        noRouteWarning(for: profile)].compactMap { $0 }
         return warnings.isEmpty ? nil : warnings.joined(separator: "\n")
     }
 
     nonisolated static let noRoute = "With its present settings this VPN gets no route at its next connection, so nothing would go through it. Add one under Routes and DNS in its settings."
 
     /// From the saved profile, so it speaks of the next connection: a running
-    /// one keeps what it was connected with. Nil in a build that applies no routes.
-    nonisolated static func noRouteWarning(for profile: VPNProfile) -> String? {
+    /// one keeps what it was connected with. Nil in a build that applies no routes
+    /// or does not have the profile's engine.
+    func noRouteWarning(for profile: VPNProfile) -> String? {
         #if ZEOVPN_ROUTE_SLICE
-        profile.backend == .openConnect && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? noRoute : nil
+        (profile.backend == .openConnect || importsOpenVPN) && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? Self.noRoute : nil
         #else
         nil
         #endif

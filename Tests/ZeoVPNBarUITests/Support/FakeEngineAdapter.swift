@@ -29,6 +29,17 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
         ]
     }
 
+    private var signInAnswer: EngineSignIn??
+
+    /// From now on ``signIn(for:)`` answers this, as an engine does that has
+    /// settings of its own.
+    func answerSignIn(_ answer: EngineSignIn?) { lock.withLock { signInAnswer = .some(answer) } }
+
+    func signIn(for profile: VPNProfile) async -> EngineSignIn? {
+        if let answer = lock.withLock({ signInAnswer }) { return answer }
+        return EngineSignIn(slots: credentialSlots(for: profile), binding: CredentialBinding(profile: profile))
+    }
+
     /// The bytes a later session should receive for this (profile, slot).
     func expect(_ text: String, profileID: ProfileID, slot: CredentialSlotID) {
         lock.withLock { expected[profileID, default: [:]][slot] = Array(text.utf8) }

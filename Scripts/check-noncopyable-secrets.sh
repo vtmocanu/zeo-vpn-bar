@@ -79,6 +79,7 @@ secret_types=(
     PrivilegedIPC:LeaseRemoveRequest
     PrivilegedIPC:EngineClientIdentity
     PrivilegedIPC:EngineStartRequest
+    PrivilegedIPC:EngineStartOpenVPNRequest
     PrivilegedIPC:EngineStatusRequest
     PrivilegedIPC:EngineStopRequest
     PrivilegedIPC:EngineReconnectRequest
@@ -103,6 +104,8 @@ secret_containers=(
     CredentialStore:StagedCandidate
     VPNRuntime:SecretCell
     VPNRuntime:EngineLeaseHandle
+    # Private: the lease capability, shared by the handles of one lease.
+    VPNRuntime:EngineLeaseHandle.Held
     VPNCore:ChallengeAnswerCell
     ZeoVPNBarUI:SecretHandoff
     ZeoVPNBarUI:ChallengeHandoff
@@ -110,6 +113,9 @@ secret_containers=(
     # PKCS#12) from the starting reply until client.p12 is written and
     # tunnelStart is sent, or teardown; stores only the request and a lock.
     ZeoVPNHelperCore:EngineStartHandoff
+    # PRD #125 M3: one start's lease capability, while a worker checks the
+    # descriptor that came with it.
+    ZeoVPNHelperCore:OpenVPNRequestHandoff
     # Marked: it stores SecretCell, not a root, so it is an owner by
     # definition. The root AttemptCredentials stores it (member `box`), so it
     # is listed to have its own fields checked instead of being trusted as an
@@ -143,6 +149,15 @@ secret_containers=(
     # Move-only: the keys of an OpenVPN file from its import until they are in
     # the Keychain. Beside them only public settings and certificates.
     VPNCore:ImportedOpenVPN
+    # PRD #125 M3: one import's keys on their way to its runner.
+    OpenVPNChannel:OpenVPNStartMessage
+    # Internal: carries that message into the thread that sends it.
+    OpenVPNEngine:StartHolder
+    # Private, move-only: what one attempt signs in with, until no start needs
+    # it any more.
+    OpenVPNEngine:OpenVPNSession.SignIn
+    # Move-only: a question of the server and the state that goes back with it.
+    OpenVPNChannel:OpenVPNQuestion
     OpenVPNImport:OpenVPNFile.Parts
     # Private: takes one key out of a closure that returns copyable values only.
     OpenVPNImport:OpenVPNFile.Box
@@ -163,6 +178,9 @@ permitted_types=(
     # Validated identifiers and value types, none secret-bearing.
     ProfileID LeaseID AttemptID RequestID OperationID ClientIdentityID ChallengePromptID
     CredentialSlotID
+    # The random name of one OpenVPN import, also part of the names of its
+    # Keychain items: a UUID that says nothing about the file and opens nothing.
+    OpenVPNImportID
     # Names one proposal of the helper: 64 hex digits, handed back with a yes.
     DNSProposalDigest
     # The servers a profile lists and the pins of their keys, both public.
@@ -185,7 +203,15 @@ permitted_types=(
     DNSDomain
     # The settings of an OpenVPN file without its keys, and what is public in
     # its certificates.
-    OpenVPNSettings ImportedCertificate ImportedCertificateSummary
+    OpenVPNSettings OpenVPNRecord ImportedCertificate ImportedCertificateSummary
+    # An OpenVPN start: udp or tcp, and a digest of which servers are accepted.
+    OpenVPN OpenVPN.Transport OpenVPNTrustDigest
+    # The helper's start frame for the OpenVPN runner. It has no key and no
+    # password. Its number is random but not what protects the keys: they go
+    # only to who holds the runner's end of an unnamed socket pair, and the
+    # helper gives that end only to the runner that it checked and started.
+    # Still never log the number.
+    OpenVPNStartCommand
     OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName
     EngineDiagnosticLine AuthFailureCode PrivilegedIPCTransportErrorCode PrivilegedIPCErrorCode
     FrameOperation HelperFailure
@@ -210,6 +236,8 @@ permitted_exceptions=(
     # Secret-free by construction: decode keeps secret values out of JSONValue.
     RequestFrameDecodeResult.generic
     RequestFrameDecodeResult.refused
+    # The question as the user sees it, without the server's state.
+    OpenVPNQuestion.text
 )
 
 # Computed instance properties. Every other instance property counts as
@@ -225,7 +253,8 @@ computed_members=(
     LeaseCapability.redactedSummary    # constant "<redacted>"
     LeaseCapabilityError.localizedDescription  # Error's default description
     AttemptSecrets.slots               # keys of `cells`
-    EngineLeaseHandle.isRevoked        # reads `capability` under the lock
+    EngineLeaseHandle.isRevoked        # asks `held`
+    EngineLeaseHandle.Held.isGone      # reads `capability` under the lock
     ChallengeResponse.answeredFields   # keys of `texts` and `selections`
     SecretChunkAccumulator.failure     # reads `layout.failure`
 )
@@ -239,6 +268,8 @@ production_modules=(
     HelperClient
     OpenConnectEngine
     OpenConnectRunnerCore
+    OpenVPNChannel
+    OpenVPNEngine
     OpenVPNImport
     PrivilegedIPC
     PrivilegedIPCCodec

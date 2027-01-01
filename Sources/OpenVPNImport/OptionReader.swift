@@ -151,7 +151,9 @@ struct OptionReader {
         case "data-ciphers", "ncp-ciphers":
             try count(1...1)
             guard cipherList == nil else { throw .repeated }
-            cipherList = try Self.cipherList(arguments[0])
+            let list = try Self.cipherList(arguments[0])
+            cipherList = list.found
+            if list.leavesOut { note(.notApplied("data-ciphers")) }
         case "data-ciphers-fallback": try count(1...1); fallbackCipher = try Self.cipher(arguments[0])
         case "auth":
             try count(1...1)
@@ -163,6 +165,8 @@ struct OptionReader {
                 throw .unsupportedValue
             }
             draft.requiresTLS13 = arguments[0] == "1.3"
+            // Zeo's own minimum is 1.2.
+            if ["1.0", "1.1"].contains(arguments[0]) { note(.notApplied(name)) }
         case "key-direction": try count(1...1); keyDirection = try number(0, 0...1)
         case "comp-lzo":
             try count(0...1)
@@ -221,11 +225,11 @@ struct OptionReader {
         // Times and sizes
         case "keepalive":
             try count(2...2)
-            draft.timing.ping = try number(0, 1...3_600)
+            draft.timing.ping = try number(0, OpenVPN.Timing.pingRange)
             draft.timing.pingRestart = try number(1, 1...86_400)
-        case "ping": try count(1...1); draft.timing.ping = try number(0, 1...3_600)
-        case "ping-restart": try count(1...1); draft.timing.pingRestart = try number(0, 0...86_400)
-        case "reneg-sec": try count(1...1); draft.timing.renegotiate = try number(0, 0...604_800)
+        case "ping": try count(1...1); draft.timing.ping = try number(0, OpenVPN.Timing.pingRange)
+        case "ping-restart": try count(1...1); draft.timing.pingRestart = try number(0, OpenVPN.Timing.pingRestartRange)
+        case "reneg-sec": try count(1...1); draft.timing.renegotiate = try number(0, OpenVPN.Timing.renegotiateRange)
         case "tun-mtu": try count(1...1); draft.tunnelMTU = try number(0, EngineNetworkMetadata.mtuRange)
         case "mssfix":
             try count(0...2)
@@ -315,7 +319,7 @@ struct OptionReader {
         }
         // As in the runner: a route to most of the internet is the wish for all
         // traffic, and the helper takes none that wide.
-        guard prefix.length >= (prefix.address.family == .ipv4 ? 8 : 16) else {
+        guard OpenVPNSettings.isAllowedRoute(prefix) else {
             return note(.notApplied(isExcluded ? "net_gateway" : "route"))
         }
         let known = isExcluded ? draft.excludedRoutes : draft.routes
@@ -358,15 +362,21 @@ struct OptionReader {
     }
 
     /// Ciphers that Zeo does not use are left out of a list: the server picks
-    /// one, and a list needs only one that both sides know.
-    private static func cipherList(_ text: String) throws(OpenVPNRefusal.Reason) -> [OpenVPN.Cipher] {
-        var found: [OpenVPN.Cipher] = []
+    /// one, and a list needs only one that both sides know. `leavesOut` says so,
+    /// but not for a cipher with "?", which the file itself makes optional.
+    private static func cipherList(_ text: String) throws(OpenVPNRefusal.Reason) -> (found: [OpenVPN.Cipher], leavesOut: Bool) {
+        var found: [OpenVPN.Cipher] = [], leavesOut = false
         for name in text.uppercased().split(separator: ":") {
-            if name == "DEFAULT" { found += [.aes256GCM, .aes128GCM, .chaCha20Poly1305] }
-            if let cipher = OpenVPN.Cipher(rawValue: String(name.first == "?" ? name.dropFirst() : name)) { found.append(cipher) }
+            if name == "DEFAULT" {
+                found += [.aes256GCM, .aes128GCM, .chaCha20Poly1305]
+            } else if let cipher = OpenVPN.Cipher(rawValue: String(name.first == "?" ? name.dropFirst() : name)) {
+                found.append(cipher)
+            } else if name.first != "?" {
+                leavesOut = true
+            }
         }
         guard !found.isEmpty else { throw .weakCipher }
-        return found
+        return (found, leavesOut)
     }
 
     static func maskLength(_ mask: String) -> UInt8? {

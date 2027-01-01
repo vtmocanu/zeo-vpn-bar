@@ -10,6 +10,8 @@ public struct RuntimeConnectionDetails: Equatable, Sendable {
     public internal(set) var isReconnecting = false
     /// Set before the attempt asks for credentials, and kept until it ends.
     public internal(set) var credentialPrompt: CredentialPromptContext?
+    /// The fields of that question. The profile's own can change under it.
+    public internal(set) var promptedSlots: [CredentialSlotDescriptor] = []
     public internal(set) var diagnostics: [EngineDiagnosticLine] = []
     /// The same diagnostics split by producer, for `logs --follow`.
     public internal(set) var diagnosticSources = EngineDiagnostics.empty
@@ -51,12 +53,14 @@ public struct CredentialPromptContext: Equatable, Sendable {
         case savedWithoutServer
     }
 
+    public let backend: VPNBackend
     /// All servers of the attempt, in the profile's order.
     public let endpoints: [VPNEndpoint]
     /// A slot without an entry had nothing saved, or is asked for on request.
     public let reasons: [CredentialSlotID: Reason]
 
-    public init(endpoints: [VPNEndpoint], reasons: [CredentialSlotID: Reason]) {
+    public init(backend: VPNBackend = .openConnect, endpoints: [VPNEndpoint], reasons: [CredentialSlotID: Reason]) {
+        self.backend = backend
         self.endpoints = endpoints
         self.reasons = reasons
     }

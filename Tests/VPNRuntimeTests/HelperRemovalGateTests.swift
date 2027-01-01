@@ -58,7 +58,7 @@ struct HelperRemovalGateTests {
         )
         _ = gate.close()
         await #expect(throws: RuntimeError.helperRemovalInProgress) {
-            try await runtime.connect(profile: a, adapter: h.adapter, promptingFor: [])
+            try await runtime.connect(profile: a, adapter: h.adapter, signIn: h.adapter.plainSignIn(a), promptingFor: [])
         }
         #expect(!(await runtime.hasAttempt))
         #expect(h.helper.calls.isEmpty)

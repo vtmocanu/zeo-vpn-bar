@@ -108,7 +108,7 @@ extension ProfileStore {
     /// replaces a preferences file that could not be read, also when the file
     /// changes meanwhile.
     public func recordCertificateNotice(_ notice: CertificateNotice, for profileID: ProfileID) throws {
-        guard try profile(id: profileID)?.clientIdentityID == notice.certificate else { return }
+        guard try clientCertificateID(of: profileID) == notice.certificate else { return }
         loadLocalPreferences()
         let current = localPreferencesFile
         var tree: LocalPreferencesTree
@@ -120,6 +120,13 @@ extension ProfileStore {
         if tree.certificateNotice(of: profileID)?.covers(notice) == true { return }
         tree.setCertificateNotice(notice, of: profileID)
         try persistLocalPreferences(tree, replacing: current)
+    }
+
+    private func clientCertificateID(of profileID: ProfileID) throws -> ClientIdentityID? {
+        guard let profile = try profile(id: profileID) else { return nil }
+        guard profile.backend == .openVPN else { return profile.clientIdentityID }
+        guard case .ready(let record) = try openVPNRecord(for: profileID) else { return nil }
+        return record.clientCertificateID
     }
 
     /// Reads the file without ever writing it.

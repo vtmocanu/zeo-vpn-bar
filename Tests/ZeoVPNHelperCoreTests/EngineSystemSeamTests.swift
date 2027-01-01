@@ -262,9 +262,10 @@ struct RunnerStagingTests {
     /// store root, and on this host every existing ancestor is root-owned,
     /// not group- or other-writable, and searchable by others, which the
     /// dropped engine UID needs to load the copy.
-    @Test
-    func theProductionLocationIsTraversableAndOutsideTheStore() throws {
-        let directory = RunnerStager.productionDirectory
+    @Test(arguments: RunnerKind.allCases)
+    func theProductionLocationIsTraversableAndOutsideTheStore(kind: RunnerKind) throws {
+        let directory = RunnerStager.productionDirectory(for: kind)
+        #expect(RunnerKind.allCases.filter { RunnerStager.productionDirectory(for: $0) == directory } == [kind])
         #expect(!directory.hasPrefix(LeaseCoordinator.productionRoot + "/"))
         #expect(directory != LeaseCoordinator.productionRoot)
         var current = ""
@@ -284,11 +285,44 @@ struct RunnerStagingTests {
         }
     }
 
+    /// In a build without OpenVPN, too: the recovery at the start still ends
+    /// what a build that had it left. Nothing is staged or removed here.
+    @Test(arguments: RunnerKind.allCases)
+    func everyBuildRecognisesTheStagedRunnersOfBothKinds(kind: RunnerKind) throws {
+        let environment = EngineEnvironment.production()
+        let path = RunnerStager.productionDirectory(for: kind) + "/" + kind.identifier + ".00000000000000a1"
+        #expect(environment.isStagedRunnerPath(path))
+        #expect(!environment.isStagedRunnerPath(path + "/other") && !environment.isStagedRunnerPath("/tmp/" + kind.identifier + ".00000000000000a1"))
+    }
+
+    /// Each stager names, recognizes and removes only the files of its own
+    /// kind, even in one folder.
+    @Test
+    func theTwoKindsNeverTouchEachOthersFiles() throws {
+        let sandbox = try StagingSandbox()
+        try sandbox.writeSource([1, 2, 3])
+        let stagers = RunnerKind.allCases.map {
+            RunnerStager(kind: $0, source: sandbox.source, directory: sandbox.directory, owner: getuid(), group: getgid(), anchor: sandbox.base)
+        }
+        let paths = try stagers.map { try $0.stagedRunnerPath() }
+        for (index, stager) in stagers.enumerated() {
+            #expect(paths[index].hasPrefix(sandbox.directory + "/" + RunnerKind.allCases[index].identifier + "."))
+            #expect(paths.map(stager.isStagedRunnerPath) == [index == 0, index == 1])
+            stager.releaseStagedRunner(at: paths[1 - index])
+        }
+        #expect(sandbox.entries.count == 2)
+        stagers[1].releaseStagedRunner(at: paths[1])
+        stagers[1].removeUnreferencedGenerations()
+        #expect(sandbox.entries == [String(paths[0].dropFirst(sandbox.directory.count + 1))])
+    }
+
     @Test
     func theBundledRunnerIsFoundBesideTheHelper() {
         let name = EngineRunnerProtocolContract.executableName
         #expect(BundledRunnerLocation.runner(forHelperAt: "/Applications/Zeo.app/Contents/Resources/helper")
             == "/Applications/Zeo.app/Contents/Helpers/\(name)")
+        #expect(BundledRunnerLocation.runner(.openVPN, forHelperAt: "/Applications/Zeo.app/Contents/Resources/helper")
+            == "/Applications/Zeo.app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner")
         #expect(BundledRunnerLocation.runner(forHelperAt: "/Applications/Zeo.app/Contents/MacOS/helper") == nil)
         #expect(BundledRunnerLocation.runner(forHelperAt: "/usr/local/bin/helper") == nil)
         #expect(BundledRunnerLocation.runner(forHelperAt: "relative/Contents/Resources/helper") == nil)
@@ -322,6 +356,35 @@ struct EngineIdentityAndProcessSeamTests {
         #expect(directory.lookup(34_000) == .recordExists)
         let endless = POSIXEngineIdentityDirectory(userLookup: { _, _, _ in (ERANGE, false) })
         #expect(endless.lookup(34_000) == .lookupFailed)
+    }
+
+    /// The descriptors are real and the user is one that the launch shim takes,
+    /// so without the check a child would start, and its number would come back.
+    @Test
+    func aRunnerGetsOnlyTheDescriptorsOfItsKind() throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        defer { ends.forEach { close($0) } }
+        func launch(_ kind: RunnerKind, identity: Int32?, channel: Int32?) -> TunnelLaunch {
+            TunnelLaunch(kind: kind, executablePath: "/nonexistent/runner", uid: 34_000, gid: 34_000,
+                         socketDescriptor: ends[0], tunnelDescriptor: ends[1], identityDescriptor: identity, channelDescriptor: channel)
+        }
+        #expect(launch(.openConnect, identity: nil, channel: nil).hasDescriptorsOfItsKind)
+        #expect(launch(.openConnect, identity: ends[0], channel: nil).hasDescriptorsOfItsKind)
+        #expect(launch(.openVPN, identity: nil, channel: ends[0]).hasDescriptorsOfItsKind)
+        for wrong in [
+            launch(.openConnect, identity: nil, channel: ends[0]), launch(.openConnect, identity: ends[0], channel: ends[0]),
+            launch(.openVPN, identity: ends[0], channel: ends[0]), launch(.openVPN, identity: ends[0], channel: nil),
+            launch(.openVPN, identity: nil, channel: nil), launch(.openVPN, identity: nil, channel: -1),
+            launch(.openConnect, identity: -1, channel: nil),
+        ] {
+            #expect(!wrong.hasDescriptorsOfItsKind)
+            #expect(throws: TunnelInterfaceError.failed(errno: EINVAL)) {
+                let child = try POSIXEngineProcesses().launchTunnel(wrong)
+                var status: Int32 = 0
+                waitpid(child, &status, 0)
+            }
+        }
     }
 
     @Test

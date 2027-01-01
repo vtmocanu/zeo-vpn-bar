@@ -135,6 +135,20 @@ struct OpenVPNImportView: View {
                         .accessibilityLabel("Name")
                 }
             }
+            if model.asksForUsername {
+                EditorGroup(title: "Username") {
+                    TextField("Username", text: $model.username)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Username")
+                    if model.usernameIsWrong {
+                        Text("This username cannot be used.").foregroundStyle(StatusColor.bad)
+                    } else if model.keepsUsername {
+                        EditorNote("Without a new username, this VPN keeps the one it has.")
+                    } else {
+                        EditorNote("Zeo asks for the password when you connect.")
+                    }
+                }
+            }
             ForEach(display.warnings, id: \.self) { CertificateWarningView(warning: $0) }
             OpenVPNList(title: display.servers.count == 1 ? "Server" : "Servers", lines: display.servers)
             OpenVPNList(title: "Sign-in", lines: display.signIn)
@@ -209,14 +223,18 @@ struct OpenVPNProfileSection: View {
     let importAgain: () -> Void
 
     var body: some View {
-        if let status = model.openVPNStates[profileID] {
-            let display = OpenVPNProfileDisplay(status, now: model.certificateNow, calendar: model.certificateCalendar())
+        if let display = model.openVPNDisplay(profileID) {
             VStack(alignment: .leading, spacing: 10) {
                 if let problem = display.problem { CertificateWarningView(warning: problem) }
                 if !display.servers.isEmpty { OpenVPNList(title: "Imported servers", lines: display.servers) }
-                if let certificate = display.certificate {
-                    Text(verbatim: certificate)
-                        .foregroundStyle(display.certificateWarns ? AnyShapeStyle(StatusColor.warning) : AnyShapeStyle(.secondary))
+                if display.asksForUsername {
+                    OpenVPNUsernameField(model: model, profileID: profileID, saved: display.username ?? "")
+                        .id([profileID.rawValue, display.username ?? ""])
+                }
+                // Once it is time to warn, the page's own warning says it.
+                if let certificate = display.certificate, !certificate.warns, let expiry = certificate.expiry {
+                    Text(verbatim: "Client certificate: " + expiry)
+                        .foregroundStyle(StatusColor.quiet)
                 }
                 if let old = display.oldSettings { CertificateWarningView(warning: old) }
                 HStack {
@@ -229,6 +247,42 @@ struct OpenVPNProfileSection: View {
             }
             .pageCard()
         }
+    }
+}
+
+/// The name for the sign-in. Without one the profile cannot connect.
+struct OpenVPNUsernameField: View {
+    let model: AppModel
+    let profileID: ProfileID
+    let saved: String
+    @State private var text: String
+
+    init(model: AppModel, profileID: ProfileID, saved: String) {
+        (self.model, self.profileID, self.saved) = (model, profileID, saved)
+        _text = State(initialValue: saved)
+    }
+
+    private var canSave: Bool { text != saved && VPNUsername(rawValue: text) != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                TextField("Username", text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Username")
+                    .onSubmit(save)
+                Button("Save", action: save)
+                    .accessibilityLabel("Save the username")
+                    .disabled(!canSave)
+            }
+            .disabled(model.profileEditingBlock != nil)
+            if saved.isEmpty { CertificateWarningView(warning: "This VPN needs a username. Enter it before you connect.") }
+        }
+    }
+
+    private func save() {
+        guard canSave else { return }
+        Task { await model.setOpenVPNUsername(text, for: profileID) }
     }
 }
 

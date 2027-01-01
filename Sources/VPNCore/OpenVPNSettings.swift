@@ -5,6 +5,11 @@ public struct OpenVPNSettings: Equatable, Sendable {
     public static let maximumRoutes = 64
     public static let maximumAuthorityCertificates = 8
 
+    /// Wider ones could take most of the traffic without saying so.
+    public static func isAllowedRoute(_ prefix: IPPrefix) -> Bool {
+        prefix.length >= (prefix.address.family == .ipv4 ? 8 : 16)
+    }
+
     public struct Server: Hashable, Sendable {
         public let endpoint: VPNEndpoint
         public let transport: OpenVPN.Transport
@@ -36,6 +41,18 @@ public struct OpenVPNSettings: Equatable, Sendable {
             self.question = question
             self.showsAnswer = showsAnswer
         }
+
+        /// The question as the label of a field. Nil when nothing readable is
+        /// left of it.
+        public var label: String? {
+            var text = "", bytes = 0
+            for character in question where !character.unicodeScalars.contains(where: isInvisibleOrBreaking) {
+                bytes += character.utf8.count
+                guard text.count < CredentialContract.maximumLabelCharacters, bytes <= CredentialContract.maximumLabelBytes else { break }
+                text.append(character)
+            }
+            return text.allSatisfy(\.isWhitespace) ? nil : text
+        }
     }
 
     /// What the user should know about a file that was accepted.
@@ -63,6 +80,8 @@ public struct OpenVPNSettings: Equatable, Sendable {
     public var clientCertificate: String?
     public var controlKeyKind: OpenVPN.ControlKeyKind?
     public var asksForPassword = false
+    /// The user's own entry. A name in the file is not taken over.
+    public var username: VPNUsername?
     /// Password and code are not kept for a renewal of the keys.
     public var forgetsPassword = false
     public var challenge: Challenge?

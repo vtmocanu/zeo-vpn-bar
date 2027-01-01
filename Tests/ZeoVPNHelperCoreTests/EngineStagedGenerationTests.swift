@@ -62,5 +62,6 @@ struct EngineStagedGenerationTests {
     func aCleanHelperStartRemovesUnheldGenerations() throws {
         let fixture = try EngineFixture()
         #expect(fixture.harness.staging.prunes == 1)
+        #expect(fixture.harness.openVPNStaging.prunes == 1)
     }
 }

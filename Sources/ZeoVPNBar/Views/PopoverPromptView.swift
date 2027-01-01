@@ -10,7 +10,7 @@ struct PopoverPromptView: View {
     let slots: [CredentialSlotDescriptor]
     /// Above a field: why it is asked for, and which servers it is for.
     let explanations: [CredentialSlotID: String]
-    let serverChanged: Bool
+    let changeWarning: String?
     let session: PromptSession
     let promptKey: PromptSession.Key
     let submit: (inout [CredentialSlotID: String], Set<CredentialSlotID>) -> Void
@@ -26,7 +26,7 @@ struct PopoverPromptView: View {
     @Environment(\.controlActiveState) private var activity
 
     init(
-        name: String, slots: [CredentialSlotDescriptor], explanations: [CredentialSlotID: String], serverChanged: Bool, remembered: Set<CredentialSlotID>,
+        name: String, slots: [CredentialSlotDescriptor], explanations: [CredentialSlotID: String], changeWarning: String?, remembered: Set<CredentialSlotID>,
         session: PromptSession, promptKey: PromptSession.Key,
         submit: @escaping (inout [CredentialSlotID: String], Set<CredentialSlotID>) -> Void,
         cancel: @escaping () -> Void, back: @escaping () -> Void, shown: @escaping (@escaping () -> Void) -> Void = { _ in }
@@ -34,7 +34,7 @@ struct PopoverPromptView: View {
         self.name = name
         self.slots = slots
         self.explanations = explanations
-        self.serverChanged = serverChanged
+        self.changeWarning = changeWarning
         self.session = session
         self.promptKey = promptKey
         self.submit = submit
@@ -54,8 +54,8 @@ struct PopoverPromptView: View {
                     .foregroundStyle(StatusColor.quiet)
                 // Outside the part that scrolls: a long list of servers could
                 // move the same words above a field out of sight.
-                if serverChanged {
-                    Text(verbatim: Self.serverChangedText)
+                if let changeWarning {
+                    Text(verbatim: changeWarning)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(StatusColor.warning)
                         .fixedSize(horizontal: false, vertical: true)

@@ -27,7 +27,7 @@ struct LeaseRecordingAdapter: EngineAdapter {
     let recorder: SessionLeaseRecorder
     var backend: VPNBackend { inner.backend }
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { inner.credentialSlots(for: profile) }
-    func readiness(for profile: VPNProfile) -> EngineProfileReadiness { inner.readiness(for: profile) }
+    func readiness(for profile: VPNProfile) async -> EngineProfileReadiness { await inner.readiness(for: profile) }
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
         recorder.record(lease)
         return inner.makeSession(profile: profile, attemptID: attemptID, lease: lease)

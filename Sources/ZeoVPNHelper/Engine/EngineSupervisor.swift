@@ -47,6 +47,8 @@ final class EngineSupervisor: @unchecked Sendable {
     /// cross-engine check and released at its teardown, so two engines can
     /// never both pass the check for one address.
     private var addressReservations: [ObjectIdentifier: Set<IPAddressLiteral>] = [:]
+    /// A worker checks the descriptor of an OpenVPN start.
+    private var checksChannel = false
     private var reports: [JournaledProcessReport] = []
     /// Staged runner generations of engines whose journal record was not
     /// cleared at teardown, released once the record is.
@@ -69,7 +71,7 @@ final class EngineSupervisor: @unchecked Sendable {
     /// whichever path established it. Checked by the recovery barrier.
     private var quiesced: Set<NetworkOwnership.Attempt> = []
     #endif
-    private let environment: EngineEnvironment
+    let environment: EngineEnvironment
     private weak var ledgerReference: (any EngineLeaseLedger)?
     /// The helper-wide serial network section and its ownership table.
     /// Entered only from engine threads and startup recovery, never while
@@ -99,24 +101,10 @@ final class EngineSupervisor: @unchecked Sendable {
         let check = request.withCapabilityBytes {
             ledger.checkLease(profileID: profileID, leaseID: leaseID, capability: $0)
         }
-        switch check {
-        case .notFound:
-            return .failure(.notFound)
-        case .unavailable, .valid(acceptingStarts: false):
-            return .failure(.quiescing)
-        case .valid(acceptingStarts: true):
-            break
-        }
+        if let refusal = Self.refusal(of: check) { return .failure(refusal) }
         // Read before the handoff consumes the request.
-        var dnsSubject: SupervisedEngine.DNSSubject?
-        if let endpoint = request.connectURL.endpoint,
-           let alone = ProfileGateways(endpoints: [endpoint], keys: [request.serverPin]) {
-            let listed = request.gateways.flatMap { $0.covers(endpoint, request.serverPin) ? $0 : nil }
-            dnsSubject = .init(endpoint: endpoint, pin: request.serverPin, gateways: listed ?? alone, isUnlisted: listed == nil)
-        }
-        #if ZEOVPN_ROUTE_SLICE
+        let dnsSubject = request.connectURL.endpoint.flatMap { SupervisedEngine.DNSSubject($0, .pin(request.serverPin), of: request.gateways) }
         let listed = routeSlice ? request.gateways : nil
-        #endif
         let leftOutRoutes = request.excludedRoutes, addedRoutes = request.includedRoutes, addedDomains = request.extraDomains
         let ownDNSServers = request.dnsServers
         let usesGatewayNames = request.usesGatewayNames, usesGatewayRoutes = request.usesGatewayRoutes
@@ -136,12 +124,110 @@ final class EngineSupervisor: @unchecked Sendable {
             usesGatewayNames: usesGatewayNames,
             usesGatewayRoutes: usesGatewayRoutes
         )
+        if let refusal = admit(engine, ledger: ledger, listed: listed) { return .failure(refusal) }
+        guard let result = try? EngineStartResult(engineState: .starting) else { return .failure(.internalFailure) }
+        return .success(result)
+    }
+
+    /// The one place for a check of a descriptor, which can hang for good.
+    /// Shared by all connections, so that hanging checks never add up.
+    func claimChannelCheck() -> Bool {
+        lock.withLock {
+            guard !checksChannel else { return false }
+            checksChannel = true
+            return true
+        }
+    }
+
+    func releaseChannelCheck() { lock.withLock { checksChannel = false } }
+
+    /// As `start`, always on a route-slice session, and refused unless the
+    /// engine is registered before `deadline`. The engine owns `channel` once
+    /// this succeeds; after a failure the caller closes it.
+    func startOpenVPN(
+        _ request: consuming EngineStartOpenVPNRequest, channel: RunnerChannelEnd, connection: EngineConnectionToken,
+        before deadline: ContinuousClock.Instant
+    ) -> EngineServiceAnswer<EngineStartOpenVPNResult> {
+        guard let ledger else { return .failure(.internalFailure) }
+        let (profileID, leaseID) = (request.profileID, request.leaseID)
+        let check = request.withCapabilityBytes {
+            ledger.checkLease(profileID: profileID, leaseID: leaseID, capability: $0)
+        }
+        if let refusal = Self.refusal(of: check) { return .failure(refusal) }
+        // The system's generator is a cryptographic one.
+        var generator = SystemRandomNumberGenerator()
+        let number = (0..<EngineWireLimits.openVPNNumberBytes).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+        // Read before the engine takes the request.
+        let listed = request.gateways
+        let engine = SupervisedEngine(
+            leaseID: leaseID,
+            profileID: profileID,
+            attemptID: request.attemptID,
+            connection: connection,
+            gatewayAddress: request.gatewayAddress,
+            handoff: EngineStartHandoff(),
+            routeSlice: true,
+            dnsSubject: SupervisedEngine.DNSSubject(request.server, .openVPNTrust(request.trustDigest), of: listed),
+            leftOutRoutes: request.excludedRoutes,
+            addedRoutes: request.includedRoutes,
+            addedDomains: request.extraDomains,
+            ownDNSServers: request.dnsServers,
+            usesGatewayNames: request.usesGatewayNames,
+            usesGatewayRoutes: request.usesGatewayRoutes,
+            openVPN: .init(
+                server: request.server, transport: request.transport, trustDigest: request.trustDigest, number: number,
+                deadline: environment.now().advanced(by: environment.openVPNStartLimit), channel: channel)
+        )
+        if let refusal = admit(engine, ledger: ledger, listed: listed, before: deadline) { return .failure(refusal) }
+        watchStartLimit(of: engine, after: environment.openVPNStartLimit)
+        guard let result = try? EngineStartOpenVPNResult(engineState: .starting, number: number) else { return .failure(.internalFailure) }
+        return .success(result)
+    }
+
+    /// Ends the attempt when it is not up in time. A timer can run early or,
+    /// after a sleep, late: the clock decides, here and at each step.
+    private func watchStartLimit(of engine: SupervisedEngine, after delay: Duration) {
+        environment.scheduler.run(after: delay) { [weak self, weak engine] in
+            guard let self, let engine, let openVPN = engine.openVPN else { return }
+            endAfterStartLimit(engine)
+            guard engine.isComingUp else { return }
+            watchStartLimit(of: engine, after: max(environment.now().duration(to: openVPN.deadline), .milliseconds(100)))
+        }
+    }
+
+    private func endAfterStartLimit(_ engine: SupervisedEngine) {
+        carryOut(engine.requestStopAfterStartLimit(now: environment.now()), for: engine)
+    }
+
+    private static func refusal(of check: EngineLeaseCheck) -> PrivilegedIPCErrorCode? {
+        switch check {
+        case .notFound: .notFound
+        case .unavailable, .valid(acceptingStarts: false): .quiescing
+        case .valid(acceptingStarts: true): nil
+        }
+    }
+
+    /// Whether the capability is the lease's.
+    func holdsLease(profileID: ProfileID, leaseID: LeaseID, capability: UnsafeRawBufferPointer) -> Bool {
+        guard case .valid? = ledger?.checkLease(profileID: profileID, leaseID: leaseID, capability: capability) else { return false }
+        return true
+    }
+
+    /// Registers the engine, gives the lease to its connection and starts its
+    /// thread. `listed` is what the profile lists, if the request says it.
+    /// Returns why it was refused; nothing of it runs on then.
+    private func admit(
+        _ engine: SupervisedEngine, ledger: any EngineLeaseLedger, listed: ProfileGateways?, before deadline: ContinuousClock.Instant? = nil
+    ) -> PrivilegedIPCErrorCode? {
+        let (leaseID, profileID, attemptID, routeSlice) = (engine.leaseID, engine.profileID, engine.attemptID, engine.routeSlice)
         #if ZEOVPN_ROUTE_SLICE
         // Read before the lock (a ledger call); an engine journaled after
         // this read is registered in `engines` first, which the lock checks.
         let journaled = ledger.journaledEngines()
         #endif
         let registered: PrivilegedIPCErrorCode? = lock.withLock {
+            // After every wait, so nothing is registered too late.
+            if let deadline, environment.now() >= deadline { return .internalFailure }
             // One engine per lease, and at most one live engine per profile.
             if let existing = engines[leaseID], !existing.isExited { return .conflict }
             if recovering.contains(leaseID) { return .conflict }
@@ -166,24 +252,24 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         if let refusal = registered {
             engine.handoff.drop()
-            return .failure(refusal)
+            return refusal
         }
         // Only an admitted start moves the lease to this connection; a start
         // refused above leaves the owner of a running engine as it was.
         environment.leaseClaimProbe?()
-        guard ledger.claimLease(profileID: profileID, leaseID: leaseID, for: connection) else {
+        guard ledger.claimLease(profileID: profileID, leaseID: leaseID, for: engine.connection) else {
             // Stopped before it runs: the pipeline launches nothing and tears
             // the registration down.
             requestStop(engine, reason: .helperStopped)
             environment.scheduler.run { [self] in run(engine) }
-            return .failure(.quiescing)
+            return .quiescing
         }
         #if ZEOVPN_ROUTE_SLICE
         // Only an admitted start says what the profile lists now, and before
         // the engine runs: no DNS starts on an approval that is not shortened.
         // Without its list nothing is known to be gone from the profile.
         if let listed {
-            if let uid = connection.uid {
+            if let uid = engine.connection.uid {
                 engine.recordApprovals(areNarrowed: decisions.withLock { ledger.narrowDNSApproval(uid: uid, profileID: profileID, to: listed) })
             }
         } else {
@@ -191,8 +277,7 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         #endif
         environment.scheduler.run { [self] in run(engine) }
-        guard let result = try? EngineStartResult(engineState: .starting) else { return .failure(.internalFailure) }
-        return .success(result)
+        return nil
     }
 
     func status(
@@ -246,7 +331,8 @@ final class EngineSupervisor: @unchecked Sendable {
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
                                                                metadata: status.metadata, exitReason: status.exitReason,
                                                                diagnostics: status.diagnostics,
-                                                               diagnosticsAppended: status.diagnosticsAppended, network: report)
+                                                               diagnosticsAppended: status.diagnosticsAppended, network: report,
+                                                               cleanupComplete: status.cleanupComplete)
                 else { return .success(status) }
                 return .success(withReport)
             }
@@ -287,6 +373,8 @@ final class EngineSupervisor: @unchecked Sendable {
             return .failure(code)
         case .success(let engine):
             guard engine.routeSlice else { return .failure(.conflict) }
+            // An OpenVPN runner has no such command; it notices silence itself.
+            guard engine.kind == .openConnect else { return .success(.notNow) }
             guard let claim = engine.claimReconnect(at: environment.now()) else { return .success(.notNow) }
             // The send may block on a full socket; never on the caller. What
             // was true for the caller can be over by then.
@@ -500,8 +588,8 @@ final class EngineSupervisor: @unchecked Sendable {
             let removed = previousHelperEngines.remove(leaseID) != nil
             return (parked, removed && previousHelperEngines.isEmpty)
         }
-        if let parked { environment.staging.releaseStagedRunner(at: parked) }
-        if previousCleared { environment.staging.removeUnreferencedGenerations() }
+        if let parked { environment.releaseStagedRunner(at: parked) }
+        if previousCleared { environment.removeUnreferencedGenerations() }
     }
 
     /// Helper start, before any request is served: tears down every
@@ -539,7 +627,7 @@ final class EngineSupervisor: @unchecked Sendable {
             tearDownJournaled(leaseID: entry.leaseID, record: entry.record, ledger: ledger)
         }
         #endif
-        if journaled.isEmpty { environment.staging.removeUnreferencedGenerations() }
+        if journaled.isEmpty { environment.removeUnreferencedGenerations() }
         sweepReservedRange(excluding: Set(ledger.journaledEngineIdentities()), ledger: ledger)
     }
 
@@ -615,7 +703,13 @@ final class EngineSupervisor: @unchecked Sendable {
     }
 
     private func requestStop(_ engine: SupervisedEngine, reason: EngineExitReason?) {
-        guard let pending = engine.requestStop(reason) else { return }
+        carryOut(engine.requestStop(reason), for: engine)
+    }
+
+    private func carryOut(
+        _ stop: (processID: Int32?, channel: (any TunnelChannel)?, startSent: Bool)?, for engine: SupervisedEngine
+    ) {
+        guard let pending = stop else { return }
         guard pending.processID != nil else {
             // Not launched yet: the pipeline abandons the start at its next
             // check and launches nothing.
@@ -643,6 +737,7 @@ final class EngineSupervisor: @unchecked Sendable {
         } else {
             engine.decide(.launchFailed)
             engine.handoff.drop()
+            engine.openVPN?.channel.close()
             engine.markExited()
         }
     }
@@ -650,14 +745,17 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Staging, reservation, interface, identity file and launch. Returns
     /// whether the runner was launched; otherwise the outcome is decided.
     private func prepareAndLaunch(_ engine: SupervisedEngine, ledger: any EngineLeaseLedger) -> Bool {
+        // On every way out without a launch the app sees the end of the
+        // channel at once. After one the runner has its own copy.
+        defer { engine.openVPN?.channel.close() }
         guard !engine.shouldAbandon else { return false }
         // The engine executes exactly the generation it was handed and
         // verified; it holds that generation until teardown.
         let executablePath: String
         do {
-            executablePath = try environment.staging.stagedRunnerPath()
+            executablePath = try environment.staging(of: engine.kind).stagedRunnerPath()
             engine.attach(stagedRunner: executablePath)
-            try environment.staging.verifyStagedRunner(at: executablePath)
+            try environment.staging(of: engine.kind).verifyStagedRunner(at: executablePath)
         } catch {
             engine.decide(.runnerUntrusted)
             return false
@@ -753,20 +851,34 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         #endif
 
+        endAfterStartLimit(engine)
+        guard !engine.shouldAbandon else { return false }
         let processID: Int32
         do {
-            processID = try environment.processes.launchTunnel(TunnelLaunch(
+            var launch = TunnelLaunch(
+                kind: engine.kind,
                 executablePath: executablePath,
                 uid: reservation.uid,
                 gid: reservation.gid,
                 socketDescriptor: runnerDescriptor,
                 tunnelDescriptor: tunnelDescriptor,
                 identityDescriptor: identityDescriptor
-            ))
+            )
+            if let openVPN = engine.openVPN {
+                let launched = try openVPN.channel.withDescriptorForLaunch { descriptor in
+                    launch.channelDescriptor = descriptor
+                    return try environment.processes.launchTunnel(launch)
+                }
+                guard let launched else { throw TunnelInterfaceError.failed(errno: EBADF) }
+                processID = launched
+            } else {
+                processID = try environment.processes.launchTunnel(launch)
+            }
         } catch {
             engine.decide(.launchFailed)
             return false
         }
+        engine.openVPN?.channel.close()
         if engine.markLaunched(processID) {
             // Stopped before the runner got anything: end it now.
             engine.killChild(environment.processes)
@@ -783,6 +895,7 @@ final class EngineSupervisor: @unchecked Sendable {
             return true
         }
 
+        endAfterStartLimit(engine)
         // Stopped after the launch and before the start: the runner never
         // receives the cookie or passphrase. A stop arriving after this
         // check is answered by markStartSent below, after the start.
@@ -792,7 +905,11 @@ final class EngineSupervisor: @unchecked Sendable {
             return true
         }
         do {
-            if let command = try engine.handoff.makeTunnelStart() {
+            if let openVPN = engine.openVPN {
+                try channel.send(.openVPNStart(OpenVPNStartCommand(
+                    server: openVPN.server, transport: openVPN.transport, gatewayAddress: engine.gatewayAddress, leaseID: engine.leaseID,
+                    attemptID: engine.attemptID, number: openVPN.number, trustDigest: openVPN.trustDigest)))
+            } else if let command = try engine.handoff.makeTunnelStart() {
                 try channel.send(command)
             }
         } catch {
@@ -930,6 +1047,11 @@ final class EngineSupervisor: @unchecked Sendable {
             case .tlsConnected:
                 _ = ledger.removeEngineIdentityFile(leaseID: engine.leaseID)
             case .up(let sent):
+                if engine.kind == .openVPN {
+                    endAfterStartLimit(engine)
+                    // Too late: the runner has its stop and ends.
+                    guard !engine.shouldAbandon else { continue }
+                }
                 guard sent.gatewayAddress == engine.gatewayAddress, let metadata = engine.used(sent) else {
                     violation(engine)
                     return
@@ -961,10 +1083,14 @@ final class EngineSupervisor: @unchecked Sendable {
                 #if ZEOVPN_ROUTE_SLICE
                 if engine.routeSlice {
                     engine.recordNetworkMetadata(metadata)
-                    let deadline = environment.now().advanced(by: environment.networkApplyTimeout)
+                    var deadline = environment.now().advanced(by: environment.networkApplyTimeout)
+                    // Which of the two ended the attempt, the user is told.
+                    let startLimitIsFirst = engine.openVPN.map { $0.deadline <= deadline } ?? false
+                    if let openVPN = engine.openVPN { deadline = min(deadline, openVPN.deadline) }
                     // Up (published inside the section) or failed with the
                     // failure recorded; a failure ends the attempt through teardown.
                     guard applyRoutes(engine, metadata: metadata, sent: sent, interface: interface, deadline: deadline, ledger: ledger) else {
+                        if startLimitIsFirst, engine.networkFacts.failure == .deadline { endAfterStartLimit(engine) }
                         end(engine, .networkApplyFailed)
                         return
                     }
@@ -1216,6 +1342,15 @@ final class EngineSupervisor: @unchecked Sendable {
         }
     }
 
+    /// Lost once the name is free or names another interface.
+    private static func interfaceStanding(
+        _ name: TunnelInterfaceName?, index: UInt32, presence: any InterfacePresenceObserver
+    ) -> RouteStanding {
+        guard let name else { return .lost }
+        if let current = presence.index(of: name.rawValue) { return current == index ? .standing : .lost }
+        return presence.observe(name.rawValue) == .absent ? .lost : .unreadable
+    }
+
     /// One look at the connected attempt's routes, inside the network section.
     /// Nil when they were not all proven in place, or the engine is not up;
     /// what that means for the attempt is done. Otherwise the ranges that a
@@ -1244,6 +1379,14 @@ final class EngineSupervisor: @unchecked Sendable {
         if standing == .lost, let now = snapshot.attachedNetworks(), localNetworks.map(Set.init) != Set(now) {
             guard let again = look(now, deletes: false) else { return nil }
             standing = again
+        }
+        // An OpenVPN server can push no route at all, and then nothing else
+        // shows that the tunnel is gone.
+        if engine.kind == .openVPN, standing == .standing || standing == .unreadable, let lease = table.lease(engine.leaseID) {
+            switch Self.interfaceStanding(engine.interfaceName, index: lease.tunnelIndex, presence: environment.interfacePresence) {
+            case .standing: break
+            case let other: standing = other
+            }
         }
         if engine.claimEnd(after: standing) { engine.killChild(processes) }
         guard standing == .standing, engine.routeCheck == .due else { return nil }
@@ -1664,12 +1807,15 @@ final class EngineSupervisor: @unchecked Sendable {
                                      reaped: !engine.hasUnreapedChild, swept: swept, ledger: ledger)
                 && ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
         }
+        // `cleared` alone proves this only in route-slice builds.
+        var isProven = engine.openVPN != nil && cleared && swept && !engine.hasUnreapedChild
+        if isProven, let reservation = engine.currentReservation { isProven = interfaceAbsent(unit: reservation.interfaceUnit) }
         if cleared { releaseRouteSliceEngine(leaseID: engine.leaseID, attemptID: engine.attemptID) }
         // Still journaled: the generation stays parked until the record is cleared.
         if cleared, let parked = lock.withLock({ parkedGenerations.removeValue(forKey: engine.leaseID) }) {
-            environment.staging.releaseStagedRunner(at: parked)
+            environment.releaseStagedRunner(at: parked)
         }
-        engine.markExited()
+        engine.markExited(cleanupComplete: isProven)
     }
 
     private func releaseRouteSliceEngine(leaseID: LeaseID, attemptID: AttemptID) {
@@ -1899,7 +2045,8 @@ final class EngineSupervisor: @unchecked Sendable {
               !RouteSliceDNSPlan.domains(metadata, added: engine.addedDomains).isEmpty
         else { return .skipped(nil) }
         let uid = engine.connection.uid, profileID = engine.profileID
-        let readApprovals: @Sendable () -> DNSApprovals = { ledger.dnsApprovals(uid: uid, profileID: profileID, now: wall()) }
+        let serverCheck = subject.serverCheck
+        let readApprovals: @Sendable () -> DNSApprovals = { ledger.dnsApprovals(uid: uid, profileID: profileID, now: wall()).applying(to: serverCheck) }
         guard engine.approvalsAreNarrowed else { return .skipped(.approvalUnreadable) }
         // Nothing that could authorize or be approved: no further system read
         // in this section.
@@ -1927,7 +2074,7 @@ final class EngineSupervisor: @unchecked Sendable {
         // the default route is not installed in this slice.
         guard pushedPlan.publishes, pushedPlan.serverRoutes.isEmpty
         else { return .skipped(nil) }
-        let authorizationSubject = DNSAuthorization.Subject(profileID: engine.profileID, endpoint: subject.endpoint, pin: subject.pin,
+        let authorizationSubject = DNSAuthorization.Subject(profileID: engine.profileID, endpoint: subject.endpoint, serverCheck: subject.serverCheck,
                                                             servers: pushedPlan.servers, domains: pushedPlan.matchDomains,
                                                             profileDomains: pushedPlan.profileDomains)
         let approvals = readApprovals()
@@ -2209,7 +2356,7 @@ final class EngineSupervisor: @unchecked Sendable {
         else { return }
         releaseRouteSliceEngine(leaseID: leaseID, attemptID: attemptID)
         if let parked = lock.withLock({ parkedGenerations.removeValue(forKey: leaseID) }) {
-            environment.staging.releaseStagedRunner(at: parked)
+            environment.releaseStagedRunner(at: parked)
         }
     }
     #endif
@@ -2353,7 +2500,7 @@ final class EngineSupervisor: @unchecked Sendable {
         if !LeaseJournalSnapshot.engineIdentities.contains(inspected.effectiveUID) || inspected.effectiveUID != uid {
             mismatched.append(.uid)
         }
-        if !(inspected.executablePath.map(environment.staging.isStagedRunnerPath) ?? false) { mismatched.append(.executablePath) }
+        if !(inspected.executablePath.map(environment.isStagedRunnerPath) ?? false) { mismatched.append(.executablePath) }
         guard mismatched.isEmpty else {
             // Not signalled; reported instead (PRD "Stop and teardown").
             record(JournaledProcessReport(processID: process.processID, mismatched: mismatched))

@@ -34,7 +34,7 @@ same() {
     done
 }
 same Tests/LiveFixtureGatewayTests/OffCooperativePool.swift \
-    Tests/{ProfileStoreTests,VPNRuntimeTests,ZeoVPNBarUITests}/OffCooperativePool.swift
+    Tests/{OpenVPNChannelTests,OpenVPNEngineTests,ProfileStoreTests,VPNRuntimeTests,ZeoVPNBarUITests}/OffCooperativePool.swift
 
 [[ "$bad" -eq 0 ]] || fail 'see the lines above'
 printf 'Only regular files are tracked, and the copies equal their originals.\n'

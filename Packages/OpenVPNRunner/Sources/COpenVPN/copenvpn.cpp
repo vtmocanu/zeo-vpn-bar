@@ -1,11 +1,14 @@
 #include <zeo-openvpn3-defines.h>
 
 #include <client/ovpncli.hpp>
+#include <openvpn/time/time.hpp>
 #include <openssl/crypto.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -16,6 +19,17 @@ namespace {
 
 using namespace openvpn;
 
+// Stands still while the Mac sleeps, so that a sleep in the middle of a
+// reconnect does not use up its time. The standard library's steady clock goes on.
+struct AwakeClock {
+    using duration = std::chrono::nanoseconds;
+    using rep = duration::rep;
+    using period = duration::period;
+    using time_point = std::chrono::time_point<AwakeClock>;
+    static constexpr bool is_steady = true;
+    static time_point now() { return time_point(duration(static_cast<rep>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)))); }
+};
+
 std::string text(const copenvpn_bytes &value) {
     return value.count == 0 ? std::string() : std::string(value.bytes, value.count);
 }
@@ -25,6 +39,27 @@ void wipe(std::string &value) {
     if (!value.empty()) OPENSSL_cleanse(&value[0], value.size());
     value.clear();
 }
+
+// Straight into the string that is wiped later, with no copy in between.
+void copy(std::string &to, const copenvpn_bytes &from) {
+    if (from.count > 0) to.assign(from.bytes, from.count);
+}
+
+// Both are wiped on every way out, also when something throws.
+struct WipedConfig final : ClientAPI::Config {
+    ~WipedConfig() {
+        wipe(content);
+        wipe(privateKeyPassword);
+    }
+};
+
+struct WipedCredentials final : ClientAPI::ProvideCreds {
+    ~WipedCredentials() {
+        wipe(password);
+        wipe(response);
+        wipe(dynamicChallengeCookie);
+    }
+};
 
 bool starts_with(const std::string &value, const char *prefix) {
     return value.compare(0, std::strlen(prefix), prefix) == 0;
@@ -38,8 +73,8 @@ struct FatalEvent {
 // The library's fatal events that have a meaning of their own here.
 constexpr FatalEvent fatal_events[] = {
     {"AUTH_FAILED", COPENVPN_END_SIGN_IN},
-    {"SESSION_EXPIRED", COPENVPN_END_SIGN_IN},
-    {"NEED_CREDS", COPENVPN_END_SIGN_IN},
+    {"SESSION_EXPIRED", COPENVPN_END_SIGN_IN_AGAIN},
+    {"NEED_CREDS", COPENVPN_END_SIGN_IN_AGAIN},
     {"DYNAMIC_CHALLENGE", COPENVPN_END_CHALLENGE},
     {"CERT_VERIFY_FAIL", COPENVPN_END_SERVER_CERTIFICATE},
     {"SSL_CA_MD_TOO_WEAK", COPENVPN_END_SERVER_CERTIFICATE},
@@ -63,18 +98,23 @@ constexpr FatalEvent fatal_events[] = {
 
 class Session final : public ClientAPI::OpenVPNClient {
   public:
+    // Of all time limits.
+    using Clock = AwakeClock;
+
     explicit Session(const copenvpn_callbacks &callbacks) : callbacks_(callbacks) {}
 
-    copenvpn_end run(const copenvpn_options &options) {
-        if (started_.exchange(true)) return COPENVPN_END_OTHER;
-        ClientAPI::Config config;
-        config.content = text(options.configuration);
-        config.privateKeyPassword = text(options.key_passphrase);
+    // False when it is not the first call.
+    bool prepare(const copenvpn_options &options) {
+        if (claimed_.exchange(true)) return false;
+        WipedConfig config;
+        copy(config.content, options.configuration);
+        copy(config.privateKeyPassword, options.key_passphrase);
         config.guiVersion = "zeo";
         // The library has one limit for the start and for a reconnect. Both are
         // kept here instead, in clock_tick.
         config.connTimeout = 0;
         reconnect_timeout_ = std::chrono::seconds(options.reconnect_timeout_seconds);
+        silence_timeout_ = std::chrono::seconds(options.silence_timeout_seconds);
         config.compressionMode = options.allow_compression ? "asym" : "no";
         config.enableNonPreferredDCAlgorithms = options.allow_cbc;
         config.tlsVersionMinOverride = "tls_1_2";
@@ -83,24 +123,47 @@ class Session final : public ClientAPI::OpenVPNClient {
         config.tlsCertProfileOverride = "preferred";
         config.clockTickMS = 200;
         const ClientAPI::EvalConfig evaluated = eval_config(config);
-        wipe(config.content);
-        wipe(config.privateKeyPassword);
-        if (evaluated.error) return stopped_or(COPENVPN_END_INVALID_CONFIGURATION);
+        if (evaluated.error) {
+            prepared_ = true;
+            return true;
+        }
 
-        ClientAPI::ProvideCreds credentials;
+        WipedCredentials credentials;
         credentials.username = text(options.username);
-        credentials.password = text(options.password);
-        credentials.response = text(options.response);
+        copy(credentials.response, options.response);
+        if (options.question.count > 0) {
+            // The library sends the answer in the place of a password, and
+            // would send it again until it has a token. It stops before a
+            // second time only if it had a password and has forgotten it. This
+            // one is never sent.
+            copy(credentials.dynamicChallengeCookie, options.question);
+            credentials.password = "unused";
+        } else {
+            copy(credentials.password, options.password);
+        }
         const ClientAPI::Status provided = provide_creds(credentials);
-        wipe(credentials.password);
-        wipe(credentials.response);
-        if (provided.error) return stopped_or(COPENVPN_END_INVALID_CONFIGURATION);
+        has_key_passphrase_ = options.key_passphrase.count > 0;
+        connect_timeout_ = std::chrono::seconds(options.connect_timeout_seconds);
+        answer_timeout_ = std::chrono::seconds(options.answer_timeout_seconds);
+        is_usable_ = !provided.error;
+        // Last: from here on a run may read what is above.
+        prepared_ = true;
+        return true;
+    }
 
+    copenvpn_end run() {
+        if (!prepared_ || started_.exchange(true)) return COPENVPN_END_OTHER;
+        if (!is_usable_) return stopped_or(COPENVPN_END_INVALID_CONFIGURATION);
         if (stop_requested_) return COPENVPN_END_STOPPED;
-        deadline_ = Clock::now() + std::chrono::seconds(options.connect_timeout_seconds);
+        deadline_ = Clock::now() + connect_timeout_;
+        answer_deadline_ = Clock::now() + answer_timeout_;
         const ClientAPI::Status status = connect();
         if (ended_) return end_;
         if (stop_requested_) return COPENVPN_END_STOPPED;
+        if (status.error && has_key_passphrase_
+            && status.message.find("PKey::parse_pem") != std::string::npos) {
+            return COPENVPN_END_KEY_PASSPHRASE;
+        }
         // OpenSSL does not load an own certificate that is below its level.
         if (status.error && status.message.find("SSL_CTX_use_certificate failed") != std::string::npos) {
             return COPENVPN_END_CLIENT_CERTIFICATE;
@@ -117,8 +180,6 @@ class Session final : public ClientAPI::OpenVPNClient {
     }
 
   private:
-    using Clock = std::chrono::steady_clock;
-
     // A stop explains whatever comes after it.
     copenvpn_end stopped_or(copenvpn_end end) const { return stop_requested_ ? COPENVPN_END_STOPPED : end; }
 
@@ -133,12 +194,44 @@ class Session final : public ClientAPI::OpenVPNClient {
 
     void clock_tick() override {
         if (stop_requested_ || ended_) return stop();
-        end_if_late();
+        if (!end_if_late()) reconnect_if_unanswered();
     }
 
+    // The library waits up to seven days when the file or the server says so.
+    void reconnect_if_unanswered() {
+        if (!connected_) return;
+        // Only packets from the server's address have a time here, but not only
+        // those that pass its checks: the library shows no time for these.
+        // Its age is counted from a moment between these two. If they are far
+        // apart, the same packet could look like a new one; the next tick asks
+        // again.
+        const auto before = static_cast<long long>(Time::now().raw());
+        const auto transport = transport_stats();
+        const auto after = static_cast<long long>(Time::now().raw());
+        if (after < before || after - before > COPENVPN_SAME_PACKET) return;
+        const auto tunnel = tun_stats();
+        copenvpn_look look{};
+        look.now = nanoseconds(Clock::now().time_since_epoch());
+        look.limit = nanoseconds(silence_timeout_);
+        look.last_wait = nanoseconds(std::min(silence_timeout_, std::chrono::seconds(10)));
+        look.heard_at = transport.lastPacketReceived < 0 ? 0 : before - transport.lastPacketReceived;
+        look.received = transport.packetsIn;
+        look.sent = tunnel.packetsOut;
+        look.delivered = tunnel.packetsIn;
+        if (copenvpn_watch_look(&watch_, &look)) reconnect(0);
+    }
+
+    static uint64_t nanoseconds(std::chrono::nanoseconds value) { return static_cast<uint64_t>(value.count()); }
+
     bool end_if_late() {
-        if (connected_ || Clock::now() < deadline_) return false;
-        end_with(answered_ ? COPENVPN_END_HANDSHAKE
+        // An answer that comes late, but before the next look, still counts:
+        // the server works, and it has the longer limit from then on.
+        const auto now = Clock::now();
+        const bool unanswered = is_first_ && !answered_ && now >= answer_deadline_;
+        if (connected_ || (now < deadline_ && !unanswered)) return false;
+        // In a reconnect the server is known to work, so an unfinished
+        // handshake is a lost server, too.
+        end_with(answered_ && is_first_ ? COPENVPN_END_HANDSHAKE
                            : transport_failed_ ? COPENVPN_END_UNREACHABLE : COPENVPN_END_NO_ANSWER);
         return true;
     }
@@ -156,6 +249,8 @@ class Session final : public ClientAPI::OpenVPNClient {
             callbacks_.state(callbacks_.context, COPENVPN_STATE_ANSWERED);
         } else if (event.name == "CONNECTED") {
             connected_ = true;
+            is_first_ = false;
+            copenvpn_watch_connected(&watch_);
             callbacks_.state(callbacks_.context, COPENVPN_STATE_CONNECTED);
         } else if (event.name == "RECONNECTING") {
             // Also said for each further attempt, which gets no new time.
@@ -170,7 +265,11 @@ class Session final : public ClientAPI::OpenVPNClient {
             transport_failed_ = true;
         } else if (event.fatal) {
             for (const auto &known : fatal_events) {
-                if (event.name == known.name) return end_with(known.end);
+                if (event.name != known.name) continue;
+                if (known.end == COPENVPN_END_CHALLENGE && !ended_) {
+                    callbacks_.question(callbacks_.context, event.info.data(), event.info.size());
+                }
+                return end_with(known.end);
             }
             end_with(COPENVPN_END_OTHER);
         }
@@ -185,9 +284,8 @@ class Session final : public ClientAPI::OpenVPNClient {
             end_with(COPENVPN_END_CIPHER);
         } else if (starts_with(value, "Rejected due to pull-filter: [comp")) {
             end_with(COPENVPN_END_COMPRESSION);
-        } else if (starts_with(value, "exception parsing IPv4 route")
-                   || starts_with(value, "exception parsing IPv6 route")) {
-            callbacks_.omitted(callbacks_.context, COPENVPN_OMITTED_ROUTE);
+        } else if (copenvpn_unread_route route; copenvpn_unread_route_read(&route, value.c_str())) {
+            callbacks_.unread_route(callbacks_.context, &route);
         } else if (starts_with(value, "exception parsing DNS settings")) {
             callbacks_.omitted(callbacks_.context, COPENVPN_OMITTED_DNS);
         } else {
@@ -276,6 +374,9 @@ class Session final : public ClientAPI::OpenVPNClient {
     bool tun_builder_set_proxy_https(const std::string &, int) override { return omit(COPENVPN_OMITTED_PROXY); }
     bool tun_builder_add_wins_server(const std::string &) override { return omit(COPENVPN_OMITTED_WINS); }
 
+    bool tun_builder_set_allow_family(int, bool allow) override { return allow || omit(COPENVPN_OMITTED_BLOCK); }
+    bool tun_builder_set_allow_local_dns(bool allow) override { return allow || omit(COPENVPN_OMITTED_BLOCK); }
+
     int tun_builder_establish() override {
         // No cipher known means that the library's text changed: better no
         // connection than one that nobody has checked.
@@ -291,6 +392,10 @@ class Session final : public ClientAPI::OpenVPNClient {
         const int descriptor = callbacks_.establish(callbacks_.context);
         if (descriptor == COPENVPN_CHANGED) {
             end_with(COPENVPN_END_SETTINGS_CHANGED);
+            return -1;
+        }
+        if (descriptor == COPENVPN_UNREAD_EXCLUSION) {
+            end_with(COPENVPN_END_UNREAD_EXCLUSION);
             return -1;
         }
         return descriptor;
@@ -312,14 +417,26 @@ class Session final : public ClientAPI::OpenVPNClient {
     void external_pki_sign_request(ClientAPI::ExternalPKISignRequest &request) override { request.error = true; }
 
     const copenvpn_callbacks callbacks_;
+    std::atomic<bool> claimed_{false};
+    std::atomic<bool> prepared_{false};
     std::atomic<bool> started_{false};
     std::atomic<bool> stop_requested_{false};
-    // Everything below belongs to the thread that runs the connection.
+    // Everything below belongs to the thread that prepares and runs the
+    // connection.
+    bool is_usable_ = false;
+    bool has_key_passphrase_ = false;
+    std::chrono::seconds connect_timeout_{0};
+    std::chrono::seconds answer_timeout_{0};
     bool ended_ = false;
     copenvpn_end end_ = COPENVPN_END_OTHER;
     bool connected_ = false;
     Clock::time_point deadline_;
+    // For the first connection only.
+    Clock::time_point answer_deadline_;
+    bool is_first_ = true;
     std::chrono::seconds reconnect_timeout_{0};
+    std::chrono::seconds silence_timeout_{0};
+    copenvpn_watch watch_{};
     // Since the start, or since the last connection was lost.
     bool answered_ = false;
     bool transport_failed_ = false;
@@ -344,9 +461,17 @@ copenvpn_session *copenvpn_create(const copenvpn_callbacks *callbacks) {
     }
 }
 
-copenvpn_end copenvpn_run(copenvpn_session *session, const copenvpn_options *options) {
+bool copenvpn_prepare(copenvpn_session *session, const copenvpn_options *options) {
     try {
-        return session->client.run(*options);
+        return session->client.prepare(*options);
+    } catch (...) {
+        return false;
+    }
+}
+
+copenvpn_end copenvpn_run(copenvpn_session *session) {
+    try {
+        return session->client.run();
     } catch (...) {
         return COPENVPN_END_OTHER;
     }
@@ -365,6 +490,10 @@ void copenvpn_free(copenvpn_session *session) {
         delete session;
     } catch (...) {
     }
+}
+
+uint64_t copenvpn_clock_nanoseconds(void) {
+    return static_cast<uint64_t>(Session::Clock::now().time_since_epoch().count());
 }
 
 const char *copenvpn_library_version(void) {

@@ -177,6 +177,8 @@ final class AppModel {
 
     /// What is known about the imports of the listed OpenVPN profiles.
     var openVPNStates: [ProfileID: OpenVPNProfiles.Status] = [:]
+    /// Until its new import was read, no notice is due for the old one.
+    @ObservationIgnored var importReplacements: Set<ProfileID> = []
 
     // MARK: Client certificates
 
@@ -274,6 +276,9 @@ final class AppModel {
     // MARK: Credentials
 
     var credentialSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
+    /// Slots with a saved entry that the profile does not ask for now, or
+    /// whose settings cannot be read. They can only be forgotten.
+    var unaskedSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
     var credentialStates: [CredentialKey: CredentialState] = [:]
     var credentialReadFailures: [CredentialKey: UIMessage] = [:]
     var forgetting: Set<CredentialKey> = []

@@ -58,18 +58,31 @@ public actor RuntimeCoordinator {
         adapters.availability(for: try await liveProfile(profileID).backend)
     }
 
+    /// What the profile signs in with now; nil when no adapter is installed or
+    /// the profile is incomplete.
+    public func signIn(profileID: ProfileID) async throws -> EngineSignIn? {
+        let profile = try await liveProfile(profileID)
+        return await adapters.adapter(for: profile.backend)?.signIn(for: profile)
+    }
+
     /// The adapter-declared slots for the profile; empty when no adapter is
     /// installed.
     public func credentialSlots(profileID: ProfileID) async throws -> [CredentialSlotDescriptor] {
+        try await signIn(profileID: profileID)?.slots ?? []
+    }
+
+    /// The slots that may have a saved entry, also when the profile does not
+    /// ask for them now or its settings cannot be read.
+    public func savableSlots(profileID: ProfileID) async throws -> [CredentialSlotDescriptor] {
         let profile = try await liveProfile(profileID)
-        return adapters.adapter(for: profile.backend)?.credentialSlots(for: profile) ?? []
+        return adapters.adapter(for: profile.backend)?.credentialSlots(for: profile).filter { $0.persistencePolicy == .allowed } ?? []
     }
 
     /// Nil means no adapter; an installed adapter distinguishes ready profiles
     /// from ones whose backend settings have not been supplied yet.
     public func readiness(profileID: ProfileID) async throws -> EngineProfileReadiness? {
         let profile = try await liveProfile(profileID)
-        return adapters.adapter(for: profile.backend)?.readiness(for: profile)
+        return await adapters.adapter(for: profile.backend)?.readiness(for: profile)
     }
 
     public func connectionDetails(profileID: ProfileID) async -> RuntimeConnectionDetails {
@@ -235,16 +248,20 @@ public actor RuntimeCoordinator {
         if let runtime = runtimes[profileID], await runtime.deleting {
             throw RuntimeError.profileDeletionInProgress
         }
+        let checked = try await liveProfile(profileID)
+        if let expected, !checked.hasSameSettings(as: expected) { throw RuntimeError.settingsChanged }
+        guard let adapter = adapters.adapter(for: checked.backend) else {
+            throw RuntimeError.backendNotInstalled(checked.backend)
+        }
+        let readiness = await adapter.readiness(for: checked)
+        let signIn = await adapter.signIn(for: checked)
+        // The check may have taken a while. Its answer, and the attempt, are
+        // only for the profile that was checked.
         let profile = try await liveProfile(profileID)
-        if let expected, !profile.hasSameSettings(as: expected) { throw RuntimeError.settingsChanged }
-        guard let adapter = adapters.adapter(for: profile.backend) else {
-            throw RuntimeError.backendNotInstalled(profile.backend)
-        }
-        guard adapter.readiness(for: profile) == .ready else {
-            throw RuntimeError.profileIncomplete
-        }
+        guard profile.hasSameSettings(as: checked) else { throw RuntimeError.settingsChanged }
+        guard readiness == .ready, let signIn else { throw RuntimeError.profileIncomplete }
         return try await runtime(for: profileID).connect(
-            profile: profile, adapter: adapter, promptingFor: promptingFor, attemptID: attemptID,
+            profile: profile, adapter: adapter, signIn: signIn, promptingFor: promptingFor, attemptID: attemptID,
             refusingOwedCleanup: refusingOwedCleanup, stillWanted: stillWanted
         )
     }

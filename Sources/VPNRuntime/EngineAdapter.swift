@@ -23,6 +23,30 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     case ipChangedOnReconnect
     case sessionRejected
     case invalidAuthResult
+    /// By the app only: the settings or a key of an import are missing, or do
+    /// not belong together.
+    case importUnusable
+    /// By the app only: the Keychain is locked, so a key of an import cannot
+    /// be read now.
+    case keychainLocked
+    /// The passphrase does not open the private key. No server has seen it.
+    case keyPassphrase
+    /// By the app only: the installed helper does not know this engine.
+    case helperTooOld
+
+    // What an OpenVPN runner adds to the helper's reason.
+    /// The certificate or its name is not the one that the import asks for.
+    case serverCertificate
+    case clientCertificate
+    /// Nothing came back. A wrong TLS key looks the same.
+    case serverNotAnswering
+    /// The server answered before, so it may have got the sign-in, or it is
+    /// not known whether it did.
+    case serverLost
+    case noCommonCipher
+    case serverTooOld
+    /// The server insists on a compression that is not allowed.
+    case serverCompression
     #if ZEOVPN_ROUTE_SLICE
     /// The helper could not apply or keep the route plan; the report's
     /// failure token says why.
@@ -99,6 +123,9 @@ public enum EngineEventKind: Equatable, Sendable {
     /// to this yes of the user.
     case namesAnswerReported(NamesAnswerID)
     #endif
+    /// The server wants a range outside the VPN that could not be read. In its
+    /// own words, untrusted, or nil when they are not known.
+    case exclusionUnreadable(range: String?)
     case failed(EngineFailureReason)
 }
 
@@ -129,6 +156,22 @@ public enum ChallengeDelivery: Equatable, Sendable {
 public enum EngineProfileReadiness: Equatable, Sendable {
     case ready
     case incomplete
+}
+
+/// What an attempt signs in with: the values it needs, and what a saved value
+/// must have been saved for.
+public struct EngineSignIn: Equatable, Sendable {
+    public let slots: [CredentialSlotDescriptor]
+    public let binding: CredentialBinding
+    /// The OpenVPN import that the questions are from. A saved value can stay
+    /// good for the next import; what is entered for this one cannot.
+    public let importID: OpenVPNImportID?
+
+    public init(slots: [CredentialSlotDescriptor], binding: CredentialBinding, importID: OpenVPNImportID? = nil) {
+        self.slots = slots
+        self.binding = binding
+        self.importID = importID
+    }
 }
 
 /// One engine event, tagged with the attempt that produced it. The runtime
@@ -196,17 +239,31 @@ extension EngineSession {
 public protocol EngineAdapter: Sendable {
     var backend: VPNBackend { get }
 
-    /// The runtime-only slots this engine needs for `profile`.
+    /// The slots that the profile alone tells. Ask ``signIn(for:)`` instead,
+    /// which an engine with settings of its own answers from them.
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor]
 
+    /// What an attempt for `profile` signs in with. It may read files, but no
+    /// credential. Nil when settings that the engine keeps for itself are
+    /// missing or do not belong to the profile: then there is no attempt.
+    func signIn(for profile: VPNProfile) async -> EngineSignIn?
+
     /// Whether `profile` is complete enough to connect. Connect refuses an
-    /// incomplete profile before any credential or helper call.
-    func readiness(for profile: VPNProfile) -> EngineProfileReadiness
+    /// incomplete profile before any credential or helper call. It may read
+    /// files, but no credential.
+    func readiness(for profile: VPNProfile) async -> EngineProfileReadiness
 
     /// A session for one attempt. `lease` is a revocable, non-owning handle to
     /// the attempt's helper lease; after the lease is released every call on it
     /// answers lease-released without any I/O.
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession
+}
+
+extension EngineAdapter {
+    /// For engines whose settings are all in the profile.
+    public func signIn(for profile: VPNProfile) async -> EngineSignIn? {
+        EngineSignIn(slots: credentialSlots(for: profile), binding: CredentialBinding(profile: profile))
+    }
 }
 
 /// Whether a profile's backend has an installed adapter.

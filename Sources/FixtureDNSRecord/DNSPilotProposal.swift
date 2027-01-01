@@ -13,8 +13,9 @@ public struct DNSPilotProposal: Equatable, Sendable {
     public let proposedAt: Int64
     public let subject: DNSPilotSubject
 
+    /// Nil also for an OpenVPN profile: only the app approves its names.
     public init?(uid: UInt32, proposedAt: Int64, subject: DNSPilotSubject) {
-        guard uid != 0, proposedAt > 0, subject.extraDomains.isEmpty else { return nil }
+        guard uid != 0, subject.serverCheck.isPin, proposedAt > 0, subject.extraDomains.isEmpty else { return nil }
         self.uid = uid; self.proposedAt = proposedAt; self.subject = subject
     }
 

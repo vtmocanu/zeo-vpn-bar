@@ -59,11 +59,23 @@ final class AttemptSecrets: @unchecked Sendable {
 /// because it is move-only and only ever lent; secrets are reachable only inside
 /// a scoped borrow.
 public struct AttemptCredentials: ~Copyable, @unchecked Sendable {
-    private let box: AttemptSecrets
+    /// Not public: an engine gets at the secrets only through a borrow.
+    let box: AttemptSecrets
+    /// What the user was asked for, and what every saved value was saved for.
+    /// An engine that reads settings again must not send a value to others.
+    public let binding: CredentialBinding
+    /// The OpenVPN import that the user was asked for.
+    public let importID: OpenVPNImportID?
 
-    init(box: AttemptSecrets) {
+    init(box: AttemptSecrets, binding: CredentialBinding, importID: OpenVPNImportID? = nil) {
         self.box = box
+        self.binding = binding
+        self.importID = importID
     }
+
+    /// Drops every value, for an engine that has taken its own copies and still
+    /// waits for something else before its start returns.
+    public func release() { box.wipe() }
 
     /// The slots that hold a value for this attempt.
     public var slots: Set<CredentialSlotID> { box.slots }

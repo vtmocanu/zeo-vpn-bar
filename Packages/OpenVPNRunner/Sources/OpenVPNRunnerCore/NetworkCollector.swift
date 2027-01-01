@@ -6,11 +6,16 @@ public struct OpenVPNNetworkReport: Equatable, Sendable {
     public let metadata: EngineNetworkMetadata
     /// The server wants to carry all traffic. That is reported, never applied.
     public let wantsAllTraffic: Bool
+    /// No route is applied but those to the VPN's own networks, and none was
+    /// unreadable. One that was too wide may have come: see `wantsAllTraffic`.
+    public let hasOnlyOwnNetworks: Bool
     /// Routes that could not be read, for example with a name in place of an
     /// address. The others are applied.
     public let unreadableRoutes: Int
     /// Proxy settings and WINS servers that were left out.
     public let otherOmissions: Int
+    /// The server wants IPv4, IPv6 or DNS outside the VPN blocked. Not applied.
+    public let wantsBlocking: Bool
 }
 
 /// Collects one set of settings from the library's calls. A value that has no
@@ -21,6 +26,7 @@ struct NetworkCollector {
     static let defaultMTU: UInt16 = 1_500
 
     private let gateway: IPAddressLiteral
+    private let host: String?
     private var ipv4: IPv4Assignment?
     private var ipv6: IPv6Assignment?
     private var ownNetworks: [IPPrefix] = []
@@ -32,9 +38,17 @@ struct NetworkCollector {
     private var overflow: EngineNetworkOverflow = []
     private var wantsAllTraffic = false
     private var unreadableRoutes = 0
+    /// The first one of each kind. One is enough to end the connection.
+    private var unreadableIPv4Exclusion: String?
+    private var unreadableIPv6Exclusion: String?
     private var otherOmissions = 0
+    private var wantsBlocking = false
 
-    init(gateway: IPAddressLiteral) { self.gateway = gateway }
+    /// `host` is the server's name in the settings.
+    init(gateway: IPAddressLiteral, host: String? = nil) {
+        self.gateway = gateway
+        self.host = host
+    }
 
     func isServer(_ address: String) -> Bool { address == gateway.rawValue }
 
@@ -96,14 +110,43 @@ struct NetworkCollector {
         return true
     }
 
-    mutating func omittedRoute() { unreadableRoutes += 1 }
+    /// The texts are the server's. `isPlain` when nothing else can be meant by
+    /// them than one exclusion with this address and this mask.
+    mutating func unreadRoute(_ address: String, mask: String, isIPv6: Bool, isExcluded: Bool, isPlain: Bool = true) {
+        unreadableRoutes += 1
+        guard isExcluded else { return }
+        let isOneAddress = ["", "default", "255.255.255.255"].contains(mask)
+        let range = isOneAddress ? address : address + " " + mask
+        if isIPv6 {
+            unreadableIPv6Exclusion = unreadableIPv6Exclusion ?? range
+            return
+        }
+        // The helper keeps the way to the server outside the VPN anyway.
+        if isPlain, isOneAddress, [gateway.rawValue, host?.lowercased()].contains(address.lowercased()) { return }
+        unreadableIPv4Exclusion = unreadableIPv4Exclusion ?? range
+    }
+
+    /// What the server keeps out of a route of its own that is applied, and
+    /// that could not be read: without it the traffic would go into the VPN.
+    /// Nil when it changes nothing, because no such route is applied.
+    var unreadableExclusion: String? {
+        func isApplied(_ family: IPAddressLiteral.Family) -> Bool {
+            included.contains { $0.address.family == family && !ownNetworks.contains($0) }
+        }
+        if let unreadableIPv4Exclusion, isApplied(.ipv4) { return unreadableIPv4Exclusion }
+        if let unreadableIPv6Exclusion, isApplied(.ipv6) { return unreadableIPv6Exclusion }
+        return nil
+    }
+
     mutating func omittedDNS() { overflow.insert(.dnsServers) }
     mutating func omittedDomain() { overflow.insert(.splitDNSDomains) }
     mutating func omittedOther() { otherOmissions += 1 }
+    mutating func omittedBlock() { wantsBlocking = true }
 
     mutating func report() throws -> OpenVPNNetworkReport {
         // The tunnel's own network is a route like any other here. With it the
         // list is never empty, and an empty one could be read as "everything".
+        let hasOnlyOwnNetworks = included.allSatisfy(ownNetworks.contains) && unreadableRoutes == 0
         for network in ownNetworks where network.length > 0 { insert(network, into: \.included) }
         let excluded = effectiveExclusions()
         let metadata = try EngineNetworkMetadata(
@@ -115,7 +158,8 @@ struct NetworkCollector {
             gatewayAddress: gateway, overflow: overflow
         )
         return OpenVPNNetworkReport(
-            metadata: metadata, wantsAllTraffic: wantsAllTraffic, unreadableRoutes: unreadableRoutes, otherOmissions: otherOmissions)
+            metadata: metadata, wantsAllTraffic: wantsAllTraffic, hasOnlyOwnNetworks: hasOnlyOwnNetworks,
+            unreadableRoutes: unreadableRoutes, otherOmissions: otherOmissions, wantsBlocking: wantsBlocking)
     }
 
     /// In OpenVPN the narrower route wins. The helper takes every excluded

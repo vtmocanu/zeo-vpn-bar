@@ -34,7 +34,16 @@ public enum PrivilegedIPCWireContract {
     /// slice engine's status is a conflict, v2 stop still cleans up), and a
     /// slice app does not fall back: it starts no engine on that session.
     public static let routeSliceProtocolVersion: UInt16 = 0x7F0E
-    #if ZEOVPN_ROUTE_SLICE
+    /// The route-slice version of a build that has OpenVPN (PRD #125). It adds
+    /// `engine.startOpenVPN`, the method that carries its descriptor and
+    /// `cleanupComplete` in the status, and changes nothing else. Such a build
+    /// offers both, so beside one without OpenVPN it speaks the plain
+    /// route-slice version. A flavour of the base number, so that a new base
+    /// moves both.
+    public static let openVPNProtocolVersion: UInt16 = routeSliceProtocolVersion + 0x80
+    #if ZEOVPN_ROUTE_SLICE && ZEOVPN_OPENVPN
+    public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion, openVPNProtocolVersion]
+    #elseif ZEOVPN_ROUTE_SLICE
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
     #else
     public static let supportedProtocolVersions: [UInt16] = [1, 2]
@@ -43,10 +52,15 @@ public enum PrivilegedIPCWireContract {
     /// The operation-protocol version whose operations a negotiated version
     /// speaks.
     public static func operationProfile(of version: UInt16) -> UInt16 {
-        version == routeSliceProtocolVersion ? 2 : version
+        isRouteSlice(version) ? 2 : version
     }
 
-    public static func isRouteSlice(_ version: UInt16) -> Bool { version == routeSliceProtocolVersion }
+    public static func isRouteSlice(_ version: UInt16) -> Bool {
+        version == routeSliceProtocolVersion || hasOpenVPN(version)
+    }
+
+    public static func hasOpenVPN(_ version: UInt16) -> Bool { version == openVPNProtocolVersion }
+
     public static let maximumFrameBytes = 65_536
     public static let maximumNestingDepth = 8
     public static let maximumObjectMembers = 32
@@ -92,6 +106,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     case lifecycleBeginUnregister = "lifecycle.beginUnregister"
     case lifecycleCancelUnregister = "lifecycle.cancelUnregister"
     case engineStart = "engine.start"
+    case engineStartOpenVPN = "engine.startOpenVPN"
     case engineStatus = "engine.status"
     case engineStop = "engine.stop"
     case engineReconnect = "engine.reconnect"
@@ -107,7 +122,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     /// exactly as an older helper answers an unknown token.
     public var introducedInProtocolVersion: UInt16 {
         switch self {
-        case .engineStart, .engineStatus, .engineStop, .engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw:
+        case .engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw:
             2
         case .negotiate, .health, .leaseCreate, .leaseQuery, .leaseRemove, .leaseRecover,
              .lifecycleBeginUnregister, .lifecycleCancelUnregister, .error:
@@ -120,6 +135,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     public func isAvailable(in version: UInt16) -> Bool {
         PrivilegedIPCWireContract.operationProfile(of: version) >= introducedInProtocolVersion
             && (!isRouteSliceOnly || PrivilegedIPCWireContract.isRouteSlice(version))
+            && (self != .engineStartOpenVPN || PrivilegedIPCWireContract.hasOpenVPN(version))
     }
 
     /// Operations that exist only on route-slice sessions.
@@ -146,6 +162,12 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
             [
                 "attemptID", "capability", "certificatePassphrase", "connectURL", "cookie", "gatewayAddress",
                 "leaseID", "pkcs12Chunks", "profileID", "protocol", "serverPin",
+            ]
+        case .engineStartOpenVPN:
+            [
+                "attemptID", "capability", "dnsServers", "excludedRoutes", "extraDomains", "gatewayAddress", "gateways", "host",
+                "includedRoutes", "leaseID", "port", "profileID", "transport", "trustDigest",
+                "usesGatewayNames", "usesGatewayRoutes",
             ]
         case .engineStatus, .engineStop, .engineReconnect:
             ["attemptID", "capability", "leaseID", "profileID"]
@@ -175,7 +197,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
         guard self == .engineStatus, PrivilegedIPCWireContract.isRouteSlice(protocolVersion), let keys = successResultKeys else {
             return successResultKeys
         }
-        return (keys + ["diagnosticsAppended", "network"]).sorted()
+        return (keys + ["diagnosticsAppended", "network"] + (PrivilegedIPCWireContract.hasOpenVPN(protocolVersion) ? ["cleanupComplete"] : [])).sorted()
     }
 
     public var successResultKeys: [String]? {
@@ -196,6 +218,8 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
             ["leases", "outcome"]
         case .engineStart, .engineStop:
             ["engineState"]
+        case .engineStartOpenVPN:
+            ["engineState", "number"]
         case .engineStatus:
             ["diagnostics", "engineState", "exitReason", "interfaceName", "metadata"]
         case .error:
@@ -309,6 +333,20 @@ public struct PrivilegedIPCResponseEnvelope<Result: ~Copyable & Sendable>: ~Copy
 @objc public protocol PrivilegedIPCService {
     func perform(
         _ request: Data,
+        withReply reply: @escaping (Data?, NSError?) -> Void
+    )
+}
+
+/// What a helper with OpenVPN offers. A method that the other side does not
+/// know ends the whole connection, and with it every VPN started over it. So
+/// the app calls the second one only on a session of
+/// ``PrivilegedIPCWireContract/openVPNProtocolVersion``.
+@objc public protocol PrivilegedIPCChannelService: PrivilegedIPCService {
+    /// Takes only `engine.startOpenVPN`, and `perform(_:withReply:)` never
+    /// takes it. `channel` is the runner's end of its channel to the app.
+    func perform(
+        _ request: Data,
+        channel: FileHandle,
         withReply reply: @escaping (Data?, NSError?) -> Void
     )
 }
