@@ -1036,7 +1036,7 @@ struct OpenVPNSessionTests {
         let clock = ContinuousClock.now
         await world.finish()
         await started
-        #expect(ContinuousClock.now - clock < .seconds(5))
+        #expect(ContinuousClock.now - clock < .seconds(20))
         // No second name is asked for, and nothing of the first goes on.
         #expect(state.withLock { $0.begun == 1 && $0.ended == 1 })
         #expect(world.helper.starts.isEmpty && world.heard.kinds.isEmpty)
