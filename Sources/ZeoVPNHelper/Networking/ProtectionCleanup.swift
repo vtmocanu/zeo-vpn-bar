@@ -28,6 +28,13 @@ extension LeaseJournalSnapshot.ProtectionRoute {
     var writtenRequests: [RouteRequest] { [request, previousRequest].compactMap { $0 } }
 }
 
+extension [LeaseJournalSnapshot.ProtectionRoute] {
+    /// Keys of records whose removal did not finish. No route of ours may go
+    /// there, also when the key is empty: the record could then not be told
+    /// from it, and would never be pruned.
+    var openRemovals: Set<IPPrefix> { Set(filter { $0.phase == .removing }.compactMap { IPPrefix(rawValue: $0.destination) }) }
+}
+
 /// What one complete family dump shows at a protection route's exact kernel
 /// key (prefix, plus the interface scope when scoped).
 enum ProtectionRouteObservation: Equatable, Sendable {
