@@ -109,10 +109,17 @@ private final class Signals: @unchecked Sendable {
 /// Timers that the test fires itself.
 private final class HeldTimers: @unchecked Sendable {
     private let lock = NSLock()
-    private var held: [@Sendable () -> Void] = []
+    private var held: [(@Sendable () -> Void)?] = []
     var count: Int { lock.withLock { held.count } }
     func hold(_ work: @escaping @Sendable () -> Void) { lock.withLock { held.append(work) } }
-    func fire(_ index: Int) { lock.withLock { held[index] }() }
+    /// Each fires once and is let go: it may hold the watchdog, which holds this.
+    func fire(_ index: Int) {
+        let work = lock.withLock {
+            defer { held[index] = nil }
+            return held[index]
+        }
+        work?()
+    }
 }
 
 /// A reconnect is asked for while one runs whose rescue is used: neither its
