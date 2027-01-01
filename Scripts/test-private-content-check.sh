@@ -57,6 +57,10 @@ patterns="$temp_dir/patterns.txt"
     printf '# fake literals for the self-test\n\n'
     printf '%s\n' "${literals[@]}"
 } >"$patterns"
+# Each scan plants every literal of its list first, which takes most of the
+# time. One literal is enough where the case does not depend on the list.
+short_list="$temp_dir/short-list.txt"
+printf '%s\n' "${literals[0]}" >"$short_list"
 # Every form the output must never contain, the other case included.
 printf '%s\n' "${literals[@]}" "$non_ascii_upper" >"$temp_dir/forbidden.txt"
 
@@ -151,7 +155,7 @@ run_scan env ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$fixture"
 grep -q -F -e 'private content check passed: 8 pattern(s), 2 commit(s)' -- "$temp_dir/out" \
     || fail 'clean repository: missing the pass summary'
 # A symlink kept outside the repository to a list outside it is accepted.
-ln -s "$patterns" "$temp_dir/link-outside.txt"
+ln -s "$short_list" "$temp_dir/link-outside.txt"
 run_scan env ZEOVPN_PRIVATE_PATTERNS="$temp_dir/link-outside.txt" "$scanner" "$fixture"
 [ "$status" -eq 0 ] || fail "symlinked pattern file outside the repository: expected exit 0, got $status"
 
@@ -278,7 +282,7 @@ expect_unread() {
     local label="$1" place="$2"
     shift 2
     expect_closed "$label" "git could not read the file notes.txt in $place" \
-        env ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$@" "$unread"
+        env ZEOVPN_PRIVATE_PATTERNS="$short_list" "$scanner" "$@" "$unread"
 }
 notes_object="$(object_file HEAD:notes.txt)"
 mv "$notes_object" "$temp_dir/notes-object"
@@ -302,7 +306,7 @@ fx branch -q -D odd-name
     printf '100644 %s 3\tconflict.txt\n' "$(printf 'harmless\n' | git -C "$unread" hash-object -w --stdin)"
 } | git -C "$unread" update-index --index-info
 expect_closed 'unfinished merge' 'unfinished merge' \
-    env ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$unread"
+    env ZEOVPN_PRIVATE_PATTERNS="$short_list" "$scanner" "$unread"
 git -C "$unread" reset -q --hard
 # The same as above for a file that is only staged.
 printf 'staged only\n' >"$unread/notes.txt"
@@ -319,7 +323,7 @@ git -C "$unread" add -- "$hash_name"
 staged_object="$(object_file ":$hash_name")"
 rm -f "$staged_object"
 expect_closed 'missing file named like an object' "git could not read the file $hash_name in the index" \
-    env ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$unread"
+    env ZEOVPN_PRIVATE_PATTERNS="$short_list" "$scanner" "$unread"
 git -C "$unread" reset -q --hard
 
 # A scan that silently matches nothing must fail its control, never pass.
@@ -352,10 +356,10 @@ chmod +x "$temp_dir/grep-shim/git" "$temp_dir/message-shim/git" "$temp_dir/case-
 
 fixture="$temp_dir/clean"
 expect_closed 'git grep that matches nothing' 'control: the scan missed' \
-    env PATH="$temp_dir/grep-shim:$PATH" ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$fixture"
+    env PATH="$temp_dir/grep-shim:$PATH" ZEOVPN_PRIVATE_PATTERNS="$short_list" "$scanner" "$fixture"
 expect_closed 'message search that matches nothing' 'control: the scan missed a planted message' \
-    env PATH="$temp_dir/message-shim:$PATH" ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$fixture"
+    env PATH="$temp_dir/message-shim:$PATH" ZEOVPN_PRIVATE_PATTERNS="$short_list" "$scanner" "$fixture"
 expect_closed 'case-sensitive matching' 'control: the scan missed' \
-    env PATH="$temp_dir/case-shim:$PATH" ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$fixture"
+    env PATH="$temp_dir/case-shim:$PATH" ZEOVPN_PRIVATE_PATTERNS="$short_list" "$scanner" "$fixture"
 
 printf 'private content self-test passed\n'
