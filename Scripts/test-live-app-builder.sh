@@ -126,6 +126,9 @@ assert_fresh_verifier() {
     esac
 }
 assert_fresh_verifier
+[[ "$(cat "$ZEO_TEST_VERIFIER_MODE")" == normal ]] || wrong "$LINENO"
+# The next run has to leave its own records.
+rm "$ZEO_TEST_VERIFIER_PATH" "$ZEO_TEST_VERIFIER_MODE"
 "$builder" --verify >>"$temp_dir/output.log" 2>&1
 assert_fresh_verifier
 [[ "$(cat "$output/source/snapshot-control")" == reviewed ]] || wrong "$LINENO"
