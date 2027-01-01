@@ -645,11 +645,17 @@ extension RootDNSEvidence {
     func awaitConfigured(_ recorder: RouteSliceStatusRecorder, root: String, interface: String, pid: Int32, uid: UInt32) throws {
         let reader = ResolverRenderingReader.production()
         let configured = lookUntilConfigured(recorder, reader: reader, root: root, interface: interface, pid: pid, uid: uid)
+        let isReaped = Self.reap(reader)
+        guard configured else { throw rootDNSFailure(.notConfigured) }
+        guard isReaped else { throw rootDNSFailure(.residue) }
+    }
+
+    /// Whether no rendering child of `reader` is left, after up to 5 s.
+    static func reap(_ reader: ResolverRenderingReader) -> Bool {
         let limit = ContinuousClock.now.advanced(by: .seconds(5))
         while !reader.reapPending(), ContinuousClock.now < limit { usleep(5_000) }
         if reader.hasPendingChild { report("dns-step", "observed", "rendering-child-not-reaped") }
-        guard configured else { throw rootDNSFailure(.notConfigured) }
-        guard !reader.hasPendingChild else { throw rootDNSFailure(.residue) }
+        return !reader.hasPendingChild
     }
 
     private func lookUntilConfigured(_ recorder: RouteSliceStatusRecorder, reader: ResolverRenderingReader, root: String,

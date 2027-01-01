@@ -183,11 +183,16 @@ extension RootPilotBaseline {
         guard RootPilotEvidence.standing(tunnel) else { throw rootDNSFailure(.hostRoute) }
         guard !configured.usesGatewayNames else { throw rootDNSFailure(.wrongReason) }
         // What macOS made of the entry, which may trail the store briefly.
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while !Self.isOwnRendered(ResolverRenderingReader.production().read(until: deadline), expected, tunnel: tunnel) {
-            guard ContinuousClock.now < deadline else { throw rootDNSFailure(.publication) }
-            Thread.sleep(forTimeInterval: 0.25)
-        }
+        // One reader for the whole wait, so that no child of it is lost.
+        let reader = ResolverRenderingReader.production(), deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        var isRendered = false
+        repeat {
+            isRendered = Self.isOwnRendered(reader.read(until: deadline), expected, tunnel: tunnel)
+            if !isRendered { Thread.sleep(forTimeInterval: 0.25) }
+        } while !isRendered && ContinuousClock.now < deadline
+        let isReaped = RootDNSEvidence.reap(reader)
+        guard isRendered else { throw rootDNSFailure(.publication) }
+        guard isReaped else { throw rootDNSFailure(.residue) }
         // Again: the names may not have brought the gateway's route along.
         try requireOwnRouteAndServer(configured, interface: interface)
     }
