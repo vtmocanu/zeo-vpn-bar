@@ -89,6 +89,8 @@ struct InternetSwitch: Equatable, Sendable {
     private var switchPage = InternetTestPage.off
     private var address: IPAddressLiteral?
     private var preparation: Int?
+    /// The attempt for which a gone preparation was already made anew.
+    private var preparedAgain: AttemptID?
     /// The step of the move that was asked for last.
     private var taken: Int?
     /// The helper has said that the traffic moved.
@@ -118,7 +120,7 @@ struct InternetSwitch: Equatable, Sendable {
     /// nothing: the user goes back to the normal connection first.
     mutating func choose(_ profileID: ProfileID?, connected attemptID: AttemptID?) -> [Effect] {
         if profileID != nil, isAsking { return [] }
-        (chosen, why, dropped) = (profileID, nil, false)
+        (chosen, why, dropped, preparedAgain) = (profileID, nil, false, nil)
         guard let profileID else {
             connection = nil
             if isAsking, held != nil { return takeBack() }
@@ -217,6 +219,16 @@ struct InternetSwitch: Equatable, Sendable {
         return next(.preparing) { .prepare(connection, found, step: $0) }
     }
 
+    /// The helper refused the move because the preparation it names is gone:
+    /// it ran out, or the path changed. That is no fault, so it is prepared
+    /// anew, once for a connection.
+    mutating func preparationGone(step answeredStep: Int) -> [Effect] {
+        guard answeredStep == step, phase == .taking, preparation != nil, let connection else { return [] }
+        guard preparedAgain != connection.attemptID else { return takeBack(because: .refused) }
+        preparedAgain = connection.attemptID
+        return takeBack()
+    }
+
     /// Whether the helper has proven that nothing of what was asked is left. A
     /// later proof, from its status, counts too, also after the attempt ended.
     mutating func gaveBack(step answeredStep: Int, proven: Bool) -> [Effect] {
@@ -287,7 +299,7 @@ struct InternetSwitch: Equatable, Sendable {
     private mutating func arrived(_ connection: Connection) -> [Effect] {
         step += 1
         phase = .through
-        defer { dropped = false }
+        defer { (dropped, preparedAgain) = (false, nil) }
         return dropped ? [.sayReturned(connection.profileID)] : []
     }
 
