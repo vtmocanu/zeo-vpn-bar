@@ -43,7 +43,7 @@ struct UnusedNamesDisplay: Equatable, Sendable {
             } else if let over = wanted.first(where: { Self.covers($0, name) }) {
                 // No promise: that name can wait, be held or be off.
                 "Below " + Self.text(over) + ", which " + (sent.contains(over) ? "the gateway sent as a name to use." : "you added.")
-            } else if !NetworkPolicy.canAnswer(name) {
+            } else if !OfferedNamesDisplay.canAdd(name) {
                 "Zeo cannot add this name."
             } else if saved.count >= NetworkPolicy.maximumExtraDomains {
                 "This VPN already has \(NetworkPolicy.maximumExtraDomains) names that you added, the most it can have."

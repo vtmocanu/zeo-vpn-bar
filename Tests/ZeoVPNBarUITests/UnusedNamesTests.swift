@@ -101,7 +101,7 @@ struct UnusedNamesTests {
         let full = (0..<32).map { "n\($0).test" }
         #expect(try note("second.example", saved: full, Self.report()) == "This VPN already has 32 names that you added, the most it can have.")
         #expect(try note("second.example", saved: Array(full.dropLast()), Self.report()) == nil)
-        for name in ["corp", "2.0.192.in-addr.arpa", "printer.local"] { #expect(try note(name, Self.report()) == "Zeo cannot add this name.") }
+        for name in ["corp", "2.0.192.in-addr.arpa", "printer.local", "192.0.2.1"] { #expect(try note(name, Self.report()) == "Zeo cannot add this name.") }
     }
 
     @Test("no names, no part; more than the app keeps is said")

@@ -8,7 +8,7 @@ struct OfferedNamesDisplay: Equatable, Sendable {
     static let title = "Also sent by the gateway, not used"
     static let meaning = "Tick only names that belong to the organization that runs this VPN. "
         + "If something under a name stops working, take the name out again and reconnect."
-    static let counts = "The next connection asks for the ticked names, and then you approve them on this VPN's page."
+    static let counts = "The next connection asks for the ticked names. If your approval does not have them yet, approve them then on this VPN's page."
     static let sharedEnding = "Many organizations can share this ending. Tick it only if all of it belongs to this VPN."
     static let notAdded = "Zeo cannot add this name."
 
@@ -17,6 +17,7 @@ struct OfferedNamesDisplay: Equatable, Sendable {
         let name: String
         /// The user's names, and the gateway's while it is connected.
         let names: [DNSDomain]
+        /// Without addresses: those need no lookup.
         let gatewayHosts: [String]
     }
 
@@ -46,7 +47,7 @@ struct OfferedNamesDisplay: Equatable, Sendable {
             let isChosen = own.contains(name)
             let note: String? = if isChosen {
                 nil
-            } else if !NetworkPolicy.canAnswer(name) {
+            } else if !Self.canAdd(name) {
                 Self.notAdded
             } else if let over = sent.first(where: { Self.covers($0, name) }) {
                 "Below " + UnusedNamesDisplay.text(over) + ", which the gateway sent as a name to use."
@@ -62,6 +63,9 @@ struct OfferedNamesDisplay: Equatable, Sendable {
         isCut = metadata.moreUnusedSearchDomains
         selectable = Array(rows.filter { !$0.isChosen && $0.note == nil && $0.warnings.isEmpty }.map(\.name).prefix(max(0, room)))
     }
+
+    /// The same names that the user could type.
+    static func canAdd(_ name: DNSDomain) -> Bool { NetworkPolicy.canAnswer(name) && DNSDomain.typed(name.rawValue) == name }
 
     private static func warnings(_ name: DNSDomain, _ others: [OtherVPN]) -> [String] {
         var warnings = isSharedEnding(name) ? [sharedEnding] : []
@@ -93,7 +97,7 @@ struct OfferedNamesDisplay: Equatable, Sendable {
 extension ProfileEditor {
     /// Only while this VPN is connected. Nil for a build that cannot add names.
     var offeredNames: OfferedNamesDisplay? {
-        guard LeftOutRoutesDisplay.isAvailable, case .edit(let id) = mode, let metadata = model.connectedMetadata(of: id) else { return nil }
+        guard LeftOutRoutesDisplay.isAvailable, case .edit(let id) = mode, let metadata = model.connectedDetails(of: id)?.metadata else { return nil }
         return OfferedNamesDisplay(metadata, own: draft.addedNames, usesGatewayNames: draft.usesGatewayNames, others: model.otherVPNs(than: id))
     }
 
@@ -113,18 +117,22 @@ extension ProfileEditor {
 }
 
 extension AppModel {
-    fileprivate func connectedMetadata(of id: ProfileID) -> EngineNetworkMetadata? {
+    fileprivate func connectedDetails(of id: ProfileID) -> RuntimeConnectionDetails? {
         guard let state = runtimeStates[id], state.isConnected else { return nil }
-        return ProfileStatusDisplay.current(connectionDetails[id], for: state)?.metadata
+        return ProfileStatusDisplay.current(connectionDetails[id], for: state)
     }
 
     fileprivate func otherVPNs(than id: ProfileID) -> [OfferedNamesDisplay.OtherVPN] {
         profiles.filter { $0.id != id }.map { other in
             let policy = other.networkPolicyExtension
-            let metadata = policy?.usesGatewayNames == false ? nil : connectedMetadata(of: other.id)
+            // What it has now and what its next connection asks for: a change
+            // that was saved does not touch the present connection.
+            let live = connectedDetails(of: other.id), report = live?.network
+            let usesGatewayNames = policy?.usesGatewayNames != false || report?.usesGatewayNames != false
+            let sent = usesGatewayNames ? live?.metadata.map { $0.splitDNSDomains + [$0.defaultDomain].compactMap(\.self) } ?? [] : []
             return .init(name: DisplayText.sanitize(other.displayName),
-                         names: (metadata.map { $0.splitDNSDomains + [$0.defaultDomain].compactMap(\.self) } ?? []) + (policy?.extraDomains ?? []),
-                         gatewayHosts: other.endpoints.map(\.host))
+                         names: sent + (report?.addedDomains ?? []) + (policy?.extraDomains ?? []),
+                         gatewayHosts: other.endpoints.map(\.host).filter { IPAddressLiteral(rawValue: $0) == nil })
         }
     }
 }

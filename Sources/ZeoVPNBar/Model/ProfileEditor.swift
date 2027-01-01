@@ -418,7 +418,7 @@ final class ProfileEditor {
 
     /// Names that the gateway's list offers, already checked there.
     func addOffered(_ names: [DNSDomain]) {
-        guard !names.isEmpty, names.allSatisfy(NetworkPolicy.canAnswer),
+        guard !names.isEmpty, names.allSatisfy(OfferedNamesDisplay.canAdd),
               draft.addedNames.union(names).count <= NetworkPolicy.maximumExtraDomains else { return }
         draft.addedNames.formUnion(names)
         // The typed one may be among them.

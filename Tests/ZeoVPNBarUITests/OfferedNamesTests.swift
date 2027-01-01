@@ -1,4 +1,5 @@
 import Foundation
+import PrivilegedIPC
 import Testing
 import VPNCore
 @testable import VPNRuntime
@@ -52,7 +53,7 @@ struct OfferedNamesTests {
         // A single label of the gateway is never used, so it covers nothing.
         #expect(try note("a.single", split: ["single"]) == nil)
         #expect(try note("notfirst.example") == nil)
-        for name in ["corp", "2.0.192.in-addr.arpa", "printer.local"] { #expect(try note(name) == Display.notAdded) }
+        for name in ["corp", "2.0.192.in-addr.arpa", "printer.local", "192.0.2.1"] { #expect(try note(name) == Display.notAdded) }
     }
 
     @Test("no more can be ticked than there is room for, and a ticked one can always go")
@@ -67,7 +68,7 @@ struct OfferedNamesTests {
 
     @Test("a name that another VPN has, or that lies above or below one, and one above its server: a warning, a tick, and not in Select All")
     func otherVPNs() throws {
-        let other = Display.OtherVPN(name: "Lab", names: [try Self.name("lab.example")], gatewayHosts: ["gw.gate.example", "192.0.2.1"])
+        let other = Display.OtherVPN(name: "Lab", names: [try Self.name("lab.example")], gatewayHosts: ["gw.gate.example"])
         func warnings(_ name: String) throws -> [String] {
             let shown = try Self.display([name], others: [other]), row = try #require(shown.rows.first)
             #expect(row.canChange && shown.selectable.isEmpty == !row.warnings.isEmpty)
@@ -128,6 +129,29 @@ struct OfferedNamesTests {
         #expect(editor.offeredNames == nil)
         #expect(editor.namesBesideOffered(nil).map(\.rawValue) == ["other.example", "second.example", "typed.example"])
         #expect(h.model.profiles.first { $0.id == a.id }?.networkPolicyExtension?.extraDomains.isEmpty ?? true)
+    }
+
+    @Test("another VPN's names count as long as its connection has them, also when the saved profile no longer asks for them", arguments: [true, false])
+    func savedChangeElsewhere(connectionUsesThem: Bool) async throws {
+        let a = try UIFixtures.profile("Profile A"), plain = try UIFixtures.profile("Profile B")
+        let b = try VPNProfile(displayName: plain.displayName, backend: plain.backend, endpoints: plain.endpoints, backendExtension: plain.backendExtension,
+                               networkPolicyExtension: NetworkPolicy(excludedRoutes: [], extraDomains: [Self.name("saved.example")], usesGatewayNames: false))
+        let h = try await M8UIHarness.make(profiles: [a, b])
+        defer { try? FileManager.default.removeItem(at: h.rig.paths.baseDirectory) }
+        func connect(_ id: ProfileID, _ metadata: EngineNetworkMetadata, _ report: EngineNetworkReport?) {
+            let attempt = AttemptID()
+            var details = RuntimeConnectionDetails(attemptID: attempt)
+            details.metadata = metadata
+            details.network = report
+            h.model.runtimeStates[id] = .connected(attempt)
+            h.model.connectionDetails[id] = details
+        }
+        connect(a.id, try Self.metadata(["sent.example", "added.example", "saved.example", "free.example"]), nil)
+        connect(b.id, try Self.metadata([], first: "sent.example"), try EngineNetworkReport(
+            installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [], skippedOverflow: 0,
+            dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, addedDomains: [Self.name("added.example")], usesGatewayNames: connectionUsesThem))
+        let rows = try #require(h.model.editorForNames(of: a.id)?.offeredNames?.rows)
+        #expect(rows.map(\.warnings.isEmpty) == [!connectionUsesThem, false, false, true])
     }
 
     @Test("the approval shows each of 32 added names in full, also the longest")
