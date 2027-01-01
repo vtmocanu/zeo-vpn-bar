@@ -104,8 +104,12 @@ struct HelperNothingToLoseTests {
         #expect(try fixture.journalEngine(lease) != nil, "control")
         #expect(!fixture.coordinator.hasNothingToLose())
         fixture.sandbox.fileSystem.clearFaults()
-        let recover = { try? recoverOutcome(send(fixture.coordinator, .leaseRecover, recoverPayload(profileA, operationID(1)))) }
-        #expect(await eventually { recover() == .removed })
+        // The first answer is the failure to try again, while the kept record
+        // is being cleared. Any other refusal is a fault.
+        #expect(await eventually {
+            let body = send(fixture.coordinator, .leaseRecover, recoverPayload(profileA, operationID(1)))
+            return errorCode(body) != .internalFailure && (try? recoverOutcome(body)) == .removed
+        })
         fixture.coordinator.connectionEnded(fixtureConnection)
         #expect(await eventually { fixture.coordinator.hasNothingToLose() })
     }
