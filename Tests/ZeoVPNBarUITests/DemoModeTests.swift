@@ -93,7 +93,9 @@ struct DemoModeTests {
         #expect(rows.first { $0.id == work }?.facts?.contains("utun256") == true)
         #expect(await eventually { model.routeOverlaps.count == 1 })
         let checks = try #require(model.checks)
-        #expect(checks.checks.count == 3 && checks.lastRuns.count == 2 && checks.failedChecks.count == 1)
+        #expect(checks.checks.count == 3)
+        // The one that fails ends after the others.
+        #expect(await eventually { checks.lastRuns.count == 2 && checks.failedChecks.count == 1 })
         await demo.end()
         #expect(Self.folders(in: place).isEmpty)
     }
