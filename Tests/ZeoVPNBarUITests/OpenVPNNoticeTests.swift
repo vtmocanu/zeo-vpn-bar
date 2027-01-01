@@ -23,11 +23,19 @@ struct OpenVPNNoticeTests {
         #expect(!RuntimeText.failure(.exclusionUnreadable(range: "a.example.com")).contains("a.example.com"))
     }
 
-    private func details(_ notes: [OpenVPNNote], attempt: AttemptID? = nil) throws -> RuntimeConnectionDetails {
+    private func details(_ notes: [OpenVPNNote], offer: AllTrafficOffer = .none, attempt: AttemptID? = nil) throws -> RuntimeConnectionDetails {
         var value = RuntimeConnectionDetails(attemptID: attempt ?? self.attempt)
         value.diagnostics = try notes.map { try #require(EngineDiagnosticLine(rawValue: $0.rawValue)) }
-        value.metadata = try ConnectionDetailsUITests.metadata(address: "192.0.2.10")
+        value.metadata = try Self.metadata(offer)
         return value
+    }
+
+    private static func metadata(_ offer: AllTrafficOffer) throws -> EngineNetworkMetadata {
+        try EngineNetworkMetadata(
+            ipv4: IPv4Assignment(address: #require(IPAddressLiteral(rawValue: "192.0.2.10")), netmask: #require(IPAddressLiteral(rawValue: "255.255.255.0"))),
+            ipv6: nil, mtu: 1_400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
+            ipv4SplitInclude: [#require(IPPrefix(rawValue: "192.0.2.0/24"))], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
+            gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")), overflow: [], allTrafficIPv4: offer)
     }
 
     @Test func everyNoteIsAValidDiagnosticLine() {
@@ -35,7 +43,7 @@ struct OpenVPNNoticeTests {
     }
 
     @Test func theCardAndThePopoverShowThem() throws {
-        let details = try details([.allTraffic, .unreadableRoute, .oldCipher])
+        let details = try details([.unreadableRoute, .oldCipher], offer: .explicit)
         let state = ProfileRuntimeState.connected(attempt)
         let notices = AppModel.openVPNNotices(state: state, details: details)
         #expect(notices.count == 2)
@@ -51,10 +59,21 @@ struct OpenVPNNoticeTests {
 
     /// The runner says so. The app does not guess it from the addresses.
     @Test func aServerWithoutOtherRoutesIsSaid() throws {
-        let notices = AppModel.openVPNNotices(state: .connected(attempt), details: try details([.allTraffic, .noOtherRoute]))
+        let notices = AppModel.openVPNNotices(state: .connected(attempt), details: try details([.noOtherRoute], offer: .explicit))
         #expect(notices.map(\.text) == [
             "This server wants to carry all your traffic. Zeo does not do that yet. Besides the VPN's own network, it sends no route that Zeo can use.",
         ])
+    }
+
+    /// Half of the addresses, or an offer of which something is lost.
+    @Test func aWideRouteWithoutAnOfferIsSaidAsThat() throws {
+        for offer in [AllTrafficOffer.none, .unclear] {
+            let notices = AppModel.openVPNNotices(state: .connected(attempt), details: try details([.wideRoute, .noOtherRoute], offer: offer))
+            #expect(notices.map(\.text) == [
+                "This server sends a very wide route. Zeo does not use it yet. Besides the VPN's own network, it sends no route that Zeo can use.",
+            ])
+            #expect(AppModel.openVPNNotices(state: .connected(attempt), details: try details([], offer: offer)).isEmpty)
+        }
     }
 
     @Test func theWishToBlockOtherTrafficIsSaidOnce() throws {

@@ -451,7 +451,8 @@ struct EngineMetadataCodecTests {
                     ipv4: base.ipv4, ipv6: base.ipv6, mtu: base.mtu, dnsServers: base.dnsServers, defaultDomain: base.defaultDomain,
                     splitDNSDomains: base.splitDNSDomains, ipv4SplitInclude: base.ipv4SplitInclude, ipv4SplitExclude: base.ipv4SplitExclude,
                     ipv6SplitInclude: base.ipv6SplitInclude, ipv6SplitExclude: base.ipv6SplitExclude, gatewayAddress: base.gatewayAddress,
-                    overflow: overflow, unusedSearchDomains: names)
+                    overflow: overflow, unusedSearchDomains: names,
+                    allTrafficIPv4: overflow.contains(.routePrefixes) ? .unclear : .explicit, allTrafficIPv6: .none)
                 let status = try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: metadata, exitReason: nil, diagnostics: [])
                 let payload = PayloadEncoders.engineStatusResultPayload(status, routeSlice: true, openVPN: openVPN)
                 let read = try ResultPayloadDecoders.decodeEngineStatus(payload, routeSlice: true, openVPN: openVPN)
@@ -468,6 +469,12 @@ struct EngineMetadataCodecTests {
             members[key] = value
             #expect(EngineMetadataCodec.decode(.object(members), overflow: .kinds) == nil, "\(key)")
             members[key] = before
+        }
+        for key in ["allTrafficIPv4", "allTrafficIPv6"] {
+            refuses(key, nil)
+            refuses(key, .null)
+            refuses(key, .bool(true))
+            refuses(key, .string("Explicit"))
         }
         refuses("unusedSearchDomains", nil)
         refuses("moreUnusedSearchDomains", nil)

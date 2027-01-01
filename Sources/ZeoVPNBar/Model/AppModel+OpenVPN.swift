@@ -37,10 +37,12 @@ extension AppModel {
         guard let details = ProfileStatusDisplay.current(details, for: state) else { return [] }
         let notes = details.diagnostics.compactMap { OpenVPNNote(rawValue: $0.rawValue) }
         var notices: [StatusCardDisplay.Notice] = []
-        if notes.contains(.allTraffic) {
+        let isOffered = details.metadata.map { $0.allTrafficIPv4.isOffered || $0.allTrafficIPv6.isOffered } ?? false
+        if isOffered || notes.contains(.wideRoute) {
             notices.append(.init(
                 kind: .warning,
-                text: "This server wants to carry all your traffic. Zeo does not do that yet."
+                text: (isOffered ? "This server wants to carry all your traffic. Zeo does not do that yet."
+                    : "This server sends a very wide route. Zeo does not use it yet.")
                     + (notes.contains(.noOtherRoute) ? " Besides the VPN's own network, it sends no route that Zeo can use." : "")))
         }
         // Not which way the traffic goes: that depends on the kind of route.

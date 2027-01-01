@@ -291,10 +291,39 @@ struct EngineNetworkMetadataTests {
         try IPv4Assignment(address: address(raw), netmask: address("255.255.255.255"))
     }
 
+    @Test("an offer of all traffic needs an address of its family and a whole list of routes")
+    func offers() throws {
+        func make(_ ipv4: AllTrafficOffer, _ ipv6: AllTrafficOffer = .none, overflow: EngineNetworkOverflow = []) throws -> EngineNetworkMetadata {
+            try EngineNetworkMetadata(
+                ipv4: v4(), ipv6: nil, mtu: 1_400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [],
+                ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: address("203.0.113.1"), overflow: overflow,
+                allTrafficIPv4: ipv4, allTrafficIPv6: ipv6)
+        }
+        for offer in AllTrafficOffer.allCases {
+            #expect(try make(offer, overflow: [.dnsServers, .searchDomains, .splitDNSDomains]).allTrafficIPv4 == offer)
+            guard offer.isOffered else {
+                #expect(try make(offer, offer, overflow: .routePrefixes).allTrafficIPv6 == offer)
+                continue
+            }
+            #expect(throws: EngineNetworkMetadataError.invalidTrafficOffer) { try make(offer, overflow: .routePrefixes) }
+            #expect(throws: EngineNetworkMetadataError.invalidTrafficOffer) { try make(.none, offer) }
+        }
+        // Who says nothing about it makes no offer.
+        let silent = try metadata(ipv4: v4())
+        #expect(silent.allTrafficIPv4 == .unclear && silent.allTrafficIPv6 == .unclear && !AllTrafficOffer.unclear.isOffered)
+        func covers(_ routes: [String], _ family: IPAddressLiteral.Family) -> Bool {
+            AllTrafficOffer.coversEverything(routes.compactMap(IPPrefix.init), family)
+        }
+        #expect(covers(["192.0.2.0/24", "0.0.0.0/0"], .ipv4) && covers(["0.0.0.0/1", "128.0.0.0/1"], .ipv4))
+        #expect(covers(["::/0"], .ipv6) && covers(["8000::/1", "::/1"], .ipv6))
+        #expect(!covers(["::/0"], .ipv4) && !covers(["0.0.0.0/0"], .ipv6) && !covers([], .ipv4))
+        #expect(!covers(["0.0.0.0/1"], .ipv4) && !covers(["0.0.0.0/32"], .ipv4) && !covers(["0.0.0.0/1", "8000::/1"], .ipv4))
+    }
+
     @Test
     func keysAndBoundsAreFrozen() {
         #expect(EngineNetworkMetadata.wireKeys == EngineNetworkMetadata.wireKeys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) })
-        #expect(EngineNetworkMetadata.wireKeys.count == 14)
+        #expect(EngineNetworkMetadata.wireKeys.count == 16)
         #expect(EngineNetworkMetadata.plainWireKeys.count == 12)
         #expect(EngineNetworkMetadata.maximumUnusedSearchDomains == 32)
         #expect(EngineNetworkMetadata.ipv4Keys == ["address", "netmask"])

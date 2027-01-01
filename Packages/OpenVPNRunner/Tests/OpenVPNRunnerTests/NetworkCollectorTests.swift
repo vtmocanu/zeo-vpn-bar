@@ -20,7 +20,7 @@ import VPNCore
         #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
         #expect(report.metadata.ipv4?.netmask.rawValue == "255.255.255.0")
         #expect(report.metadata.mtu == 1_500)
-        #expect(!report.wantsAllTraffic)
+        #expect(!report.hasWideRoute)
     }
 
     @Test(arguments: [("0.0.0.0", 0, false), ("0.0.0.0", 1, false), ("128.0.0.0", 1, false), ("2000::", 3, true)])
@@ -31,9 +31,56 @@ import VPNCore
             #expect(taken)
         }
         let report = try value.report()
-        #expect(report.wantsAllTraffic)
+        #expect(report.hasWideRoute)
         #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
         #expect(report.metadata.ipv6SplitInclude.isEmpty)
+    }
+
+    private typealias Route = (network: String, prefix: Int, isExcluded: Bool)
+
+    private func offers(
+        ipv6: Bool = false, redirects: (ipv4: Bool, ipv6: Bool)? = nil, _ routes: [Route] = [], unreadable: Bool = false
+    ) throws -> [AllTrafficOffer] {
+        var value = collector()
+        if ipv6 {
+            let taken = value.address("2001:db8:ffff::2", prefix: 64, isIPv6: true)
+            try #require(taken)
+        }
+        if let redirects { value.defaultRoute(ipv4: redirects.ipv4, ipv6: redirects.ipv6) }
+        for route in routes {
+            let taken = value.route(route.network, prefix: route.prefix, isIPv6: route.network.contains(":"), isExcluded: route.isExcluded)
+            try #require(taken)
+        }
+        if unreadable { value.unreadRoute("a.example.com", mask: "", isIPv6: false, isExcluded: false) }
+        let metadata = try value.report().metadata
+        return [metadata.allTrafficIPv4, metadata.allTrafficIPv6]
+    }
+
+    @Test func anOfferIsToldForEachFamily() throws {
+        #expect(try offers() == [.none, .none])
+        #expect(try offers(ipv6: true, [("203.0.113.0", 24, false)]) == [.none, .none])
+        #expect(try offers(ipv6: true, redirects: (true, false)) == [.explicit, .none])
+        #expect(try offers(ipv6: true, redirects: (false, true)) == [.none, .explicit])
+        #expect(try offers(ipv6: true, [("0.0.0.0", 0, false), ("::", 0, false)]) == [.explicit, .explicit])
+        #expect(try offers(ipv6: true, [("0.0.0.0", 1, false), ("128.0.0.0", 1, false), ("::", 1, false), ("8000::", 1, false)])
+            == [.explicit, .explicit])
+        // Half of the addresses, and other wide routes, are no offer of everything.
+        #expect(try offers(ipv6: true, [("0.0.0.0", 1, false), ("2000::", 3, false)]) == [.none, .none])
+        // Without an address of the family there is none.
+        #expect(try offers([("0.0.0.0", 0, false), ("::", 0, false)]) == [.explicit, .none])
+    }
+
+    /// What is lost could be an exception of the offer.
+    @Test func anOfferWithALostRouteIsUnclear() throws {
+        #expect(try offers(redirects: (true, false), unreadable: true) == [.unclear, .none])
+        #expect(try offers(redirects: (true, false), [("64.0.0.0", 2, true)]) == [.unclear, .none])
+        #expect(try offers(redirects: (true, false), (0..<65).map { ("203.0.113.\($0)", 32, false) }) == [.unclear, .none])
+        // In no route that is applied, so the metadata does not name it.
+        #expect(try offers(redirects: (true, false), [("203.0.113.0", 24, true)]) == [.unclear, .none])
+        #expect(try offers(redirects: (true, false), [("203.0.113.0", 24, false), ("203.0.113.128", 25, true)]) == [.explicit, .none])
+        // The server's own address stays outside anyway.
+        #expect(try offers(redirects: (true, false), [("192.0.2.1", 32, true)]) == [.explicit, .none])
+        #expect(try offers(ipv6: true, redirects: (true, true), [("203.0.113.0", 24, true)]) == [.unclear, .explicit])
     }
 
     /// An IPv6 route and one that was not readable count, too.
@@ -45,13 +92,13 @@ import VPNCore
             #expect(taken && same)
         }
         // Too wide to be applied, so it is no route that is used.
-        alone.defaultRoute()
+        alone.defaultRoute(ipv4: true, ipv6: false)
         do {
             let wide = alone.route("192.0.0.0", prefix: 6, isIPv6: false, isExcluded: false)
             #expect(wide)
         }
         let aloneReport = try alone.report()
-        #expect(aloneReport.wantsAllTraffic)
+        #expect(aloneReport.hasWideRoute)
         #expect(aloneReport.hasOnlyOwnNetworks)
 
         var other = collector()
@@ -200,7 +247,7 @@ import VPNCore
             }
             value.unreadRoute(address, mask: mask, isIPv6: false, isExcluded: true)
             // Not applied, so it does not count.
-            value.defaultRoute()
+            value.defaultRoute(ipv4: true, ipv6: false)
             if let route {
                 let isIPv6 = route.contains(":")
                 let taken = value.route(route, prefix: isIPv6 ? 32 : 24, isIPv6: isIPv6, isExcluded: false)

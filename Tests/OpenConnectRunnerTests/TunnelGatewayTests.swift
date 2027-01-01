@@ -821,6 +821,23 @@ private func mapPushed(
                                           options: lists.options(options), engineProtocol: engineProtocol)
 }
 
+/// Direct calls, for what a server of the tests cannot send.
+@Test func anOfferNeedsAllHeadersToBeSeen() throws {
+    let lists = PushedLists()
+    #expect(try mapPushed(lists).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, options: ["X-CSTP-Version"]).allTrafficIPv4 == .byProtocol)
+    #expect(try mapPushed(lists, options: ["X-CSTP-Version"]).allTrafficIPv6 == .none)
+    // The library skipped an entry, but its header is there.
+    #expect(try mapPushed(lists, options: ["X-CSTP-Split-Include"]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, options: ["X-CSTP-Split-Tunnel"]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, options: ["X-CSTP-Split-DNS", "X-CSTP-Split-Exclude"]).allTrafficIPv4 == .byProtocol)
+    let many = [String](repeating: "X-CSTP-Other", count: 1_024)
+    #expect(try mapPushed(lists, options: many).allTrafficIPv4 == .byProtocol)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: many).allTrafficIPv4 == .explicit)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: many + ["X-CSTP-Other"]).allTrafficIPv4 == .unclear)
+    #expect(try mapPushed(lists, includes: ["0.0.0.0/0"], options: many, engineProtocol: .globalProtect).allTrafficIPv4 == .unclear)
+}
+
 @Test func overflowNamesOnlyTheKindThatWasTruncated() throws {
     let lists = PushedLists()
     let routes = (includes: ["198.51.100.0/24"], excludes: ["198.51.100.128/25"])
@@ -1479,6 +1496,14 @@ private struct RouteOffer: CustomTestStringConvertible, Sendable {
     var ipv6: [String] = []
     var ipv4Excluded: [String] = []
     var isIncomplete = false
+    /// What the runner says about each family.
+    let offers: [AllTrafficOffer]
+
+    init(testDescription: String, sent: String, ipv4: [String] = [], ipv6: [String] = [], ipv4Excluded: [String] = [], isIncomplete: Bool = false,
+         _ ipv4Offer: AllTrafficOffer = .unclear, _ ipv6Offer: AllTrafficOffer = .none) {
+        (self.testDescription, self.sent, self.ipv4, self.ipv6) = (testDescription, sent, ipv4, ipv6)
+        (self.ipv4Excluded, self.isIncomplete, offers) = (ipv4Excluded, isIncomplete, [ipv4Offer, ipv6Offer])
+    }
 
     func expect(_ metadata: EngineNetworkMetadata, sourceLocation: SourceLocation = #_sourceLocation) {
         #expect(metadata.ipv4?.address.rawValue == "192.0.2.10", sourceLocation: sourceLocation)
@@ -1487,6 +1512,7 @@ private struct RouteOffer: CustomTestStringConvertible, Sendable {
         #expect(metadata.ipv6SplitInclude.map(\.rawValue) == ipv6, sourceLocation: sourceLocation)
         #expect(metadata.ipv4SplitExclude.map(\.rawValue) == ipv4Excluded, sourceLocation: sourceLocation)
         #expect(metadata.ipv6SplitExclude.isEmpty, sourceLocation: sourceLocation)
+        #expect([metadata.allTrafficIPv4, metadata.allTrafficIPv6] == offers, sourceLocation: sourceLocation)
         #expect(metadata.overflow == (isIncomplete ? .routePrefixes : []), sourceLocation: sourceLocation)
     }
 }
@@ -1508,25 +1534,25 @@ private func included(_ routes: [String]) -> String {
 
 /// The library keeps the routes in the reverse of the order they came in.
 private let anyConnectOffers = [
-    RouteOffer(testDescription: "no list: IPv4 everything by the protocol", sent: ""),
-    RouteOffer(testDescription: "no list, both addresses: both families by the protocol", sent: ipv6Header),
+    RouteOffer(testDescription: "no list: IPv4 everything by the protocol", sent: "", .byProtocol),
+    RouteOffer(testDescription: "no list, both addresses: both families by the protocol", sent: ipv6Header, .byProtocol, .byProtocol),
     RouteOffer(testDescription: "a list for IPv4 only: IPv6 unclear",
-               sent: ipv6Header + included(["198.51.100.0/255.255.255.0"]), ipv4: ["198.51.100.0/24"]),
+               sent: ipv6Header + included(["198.51.100.0/255.255.255.0"]), ipv4: ["198.51.100.0/24"], .none, .unclear),
     RouteOffer(testDescription: "a list for IPv6 only: IPv4 unclear",
-               sent: ipv6Header + "X-CSTP-Split-Include-IP6: 2001:db8:1::/64\r\n", ipv6: ["2001:db8:1::/64"]),
+               sent: ipv6Header + "X-CSTP-Split-Include-IP6: 2001:db8:1::/64\r\n", ipv6: ["2001:db8:1::/64"], .unclear, .none),
     RouteOffer(testDescription: "a default route: IPv4 explicit",
-               sent: included(["0.0.0.0/0.0.0.0", "198.51.100.0/255.255.255.0"]), ipv4: ["198.51.100.0/24", "0.0.0.0/0"]),
+               sent: included(["0.0.0.0/0.0.0.0", "198.51.100.0/255.255.255.0"]), ipv4: ["198.51.100.0/24", "0.0.0.0/0"], .explicit),
     RouteOffer(testDescription: "both halves: IPv4 explicit",
-               sent: included(["0.0.0.0/128.0.0.0", "128.0.0.0/128.0.0.0"]), ipv4: ["128.0.0.0/1", "0.0.0.0/1"]),
-    RouteOffer(testDescription: "one half: no offer", sent: included(["0.0.0.0/128.0.0.0"]), ipv4: ["0.0.0.0/1"]),
+               sent: included(["0.0.0.0/128.0.0.0", "128.0.0.0/128.0.0.0"]), ipv4: ["128.0.0.0/1", "0.0.0.0/1"], .explicit),
+    RouteOffer(testDescription: "one half: no offer", sent: included(["0.0.0.0/128.0.0.0"]), ipv4: ["0.0.0.0/1"], .none),
     RouteOffer(testDescription: "the address 0.0.0.0 alone: no offer",
-               sent: included(["0.0.0.0/255.255.255.255"]), ipv4: ["0.0.0.0/32"]),
+               sent: included(["0.0.0.0/255.255.255.255"]), ipv4: ["0.0.0.0/32"], .none),
     RouteOffer(testDescription: "a default route: IPv6 explicit",
-               sent: ipv6Header + included(["198.51.100.0/24", "::/0"]), ipv4: ["198.51.100.0/24"], ipv6: ["::/0"]),
+               sent: ipv6Header + included(["198.51.100.0/24", "::/0"]), ipv4: ["198.51.100.0/24"], ipv6: ["::/0"], .none, .explicit),
     RouteOffer(testDescription: "both halves: IPv6 explicit",
-               sent: ipv6Header + included(["198.51.100.0/24", "::/1", "8000::/1"]), ipv4: ["198.51.100.0/24"], ipv6: ["8000::/1", "::/1"]),
+               sent: ipv6Header + included(["198.51.100.0/24", "::/1", "8000::/1"]), ipv4: ["198.51.100.0/24"], ipv6: ["8000::/1", "::/1"], .none, .explicit),
     RouteOffer(testDescription: "only exceptions: IPv4 everything else, by the protocol",
-               sent: "X-CSTP-Split-Exclude: 203.0.113.0/255.255.255.0\r\n", ipv4Excluded: ["203.0.113.0/24"]),
+               sent: "X-CSTP-Split-Exclude: 203.0.113.0/255.255.255.0\r\n", ipv4Excluded: ["203.0.113.0/24"], .byProtocol),
     // The kept part cannot tell the next two apart from a server with an offer
     // that was lost: only the mark says that something is missing.
     RouteOffer(testDescription: "a default route that the limit cut off: unclear",
@@ -1535,9 +1561,12 @@ private let anyConnectOffers = [
                sent: included(sixtyFourHosts + ["0.0.0.0/0"]),
                ipv4: ["0.0.0.0/0"] + sixtyFourHosts.dropFirst().reversed(), isIncomplete: true),
     // The library reads names of headers with their exact letters. This list
-    // is lost without a mark, and the report looks like "no list".
+    // is lost without a mark, and only the names of the headers tell it from "no list".
     RouteOffer(testDescription: "a list under a name in other letters: unclear",
                sent: "X-CSTP-split-include: 198.51.100.0/255.255.255.0\r\n"),
+    // The same with an exception of an offer.
+    RouteOffer(testDescription: "a default route and an exception under a name in other letters: unclear",
+               sent: included(["0.0.0.0/0"]) + "X-CSTP-Split-exclude: 203.0.113.0/255.255.255.0\r\n", ipv4: ["0.0.0.0/0"]),
 ]
 
 @Test(arguments: anyConnectOffers) private func anAnyConnectServerSaysWhatItCarries(offer: RouteOffer) throws {
@@ -1586,6 +1615,7 @@ func anAnyConnectAnswerThatWasCutOffIsNoConnection(sent: String) throws {
     guard case .metadata(let second) = try tunnelEvent(runner) else { Issue.record("expected reconnected metadata"); return }
     #expect(second.ipv4SplitInclude.isEmpty)
     #expect(second.overflow.isEmpty)
+    #expect(first.allTrafficIPv4 == .none && second.allTrafficIPv4 == .byProtocol)
     try stopTunnel(runner)
     #expect(try tunnelEvent(runner) == .exited(.engineExited))
     try runner.finish(); try gateway.finish()
@@ -1596,22 +1626,22 @@ private func members(_ routes: [String], of element: String = "access-routes") -
 }
 private let ipv6Element = "<ip-address-v6>2001:db8::10</ip-address-v6>"
 
-/// The library has no rule for a GlobalProtect server without a list, so only
-/// a route that was sent is an offer.
+/// The library has no rule for a GlobalProtect server without a list, and it
+/// repairs a text that was cut off. So nothing is an offer there for now.
 private let globalProtectOffers = [
-    RouteOffer(testDescription: "no list: unclear", sent: ipv6Element),
-    RouteOffer(testDescription: "empty lists: unclear", sent: ipv6Element + members([]) + members([], of: "access-routes-v6")),
-    RouteOffer(testDescription: "a default route: IPv4 explicit, IPv6 unclear",
-               sent: ipv6Element + members(["0.0.0.0/0"]), ipv4: ["0.0.0.0/0"]),
-    RouteOffer(testDescription: "both halves: IPv4 explicit",
+    RouteOffer(testDescription: "no list: unclear", sent: ipv6Element, .unclear, .unclear),
+    RouteOffer(testDescription: "empty lists: unclear", sent: ipv6Element + members([]) + members([], of: "access-routes-v6"), .unclear, .unclear),
+    RouteOffer(testDescription: "a default route: unclear, as the text may have been repaired",
+               sent: ipv6Element + members(["0.0.0.0/0"]), ipv4: ["0.0.0.0/0"], .unclear, .unclear),
+    RouteOffer(testDescription: "both halves: unclear",
                sent: members(["0.0.0.0/1", "128.0.0.0/1"]), ipv4: ["128.0.0.0/1", "0.0.0.0/1"]),
-    RouteOffer(testDescription: "a default route: IPv6 explicit, IPv4 a list",
+    RouteOffer(testDescription: "an IPv6 default route and an IPv4 list: unclear",
                sent: ipv6Element + members(["198.51.100.0/24"]) + members(["::/0"], of: "access-routes-v6"),
-               ipv4: ["198.51.100.0/24"], ipv6: ["::/0"]),
+               ipv4: ["198.51.100.0/24"], ipv6: ["::/0"], .unclear, .unclear),
     // The address decides about the family, not the element around it.
-    RouteOffer(testDescription: "an IPv6 default route in the element for IPv4: IPv6 explicit",
-               sent: ipv6Element + members(["::/0"]), ipv6: ["::/0"]),
-    RouteOffer(testDescription: "a default route with exceptions: IPv4 explicit",
+    RouteOffer(testDescription: "an IPv6 default route in the element for IPv4: unclear",
+               sent: ipv6Element + members(["::/0"]), ipv6: ["::/0"], .unclear, .unclear),
+    RouteOffer(testDescription: "a default route with exceptions: unclear",
                sent: members(["0.0.0.0/0"]) + members(["203.0.113.0/24"], of: "exclude-access-routes"),
                ipv4: ["0.0.0.0/0"], ipv4Excluded: ["203.0.113.0/24"]),
     RouteOffer(testDescription: "no local network, but no list: unclear",

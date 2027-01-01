@@ -42,6 +42,27 @@ struct RouteCardsTests {
         card.parts.first { $0.title == title }?.lines
     }
 
+    @Test("what the server offered is said once for each family, and nothing when it is unclear")
+    func offers() throws {
+        func routes(_ ipv4: AllTrafficOffer, _ ipv6: AllTrafficOffer, skipped: [Report.Skipped] = []) throws -> RouteCardsDisplay.Card {
+            let base = try ConnectionDetailsUITests.metadata()
+            return Self.cards(try Self.report(skipped: skipped), metadata: try EngineNetworkMetadata(
+                ipv4: base.ipv4, ipv6: base.ipv6, mtu: base.mtu, dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [],
+                ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: base.gatewayAddress, overflow: [],
+                allTrafficIPv4: ipv4, allTrafficIPv6: ipv6)).routes
+        }
+        func sentences(_ card: RouteCardsDisplay.Card) -> [String] { card.parts.flatMap(\.notes) }
+        #expect(sentences(try routes(.none, .unclear)).isEmpty)
+        #expect(sentences(try routes(.byProtocol, .byProtocol)) == [
+            "This VPN sent no list of networks, which means all IPv4 addresses. Zeo did not use that.",
+            "This VPN sent no list of networks, which means all IPv6 addresses. Zeo did not use that.",
+        ])
+        let explicit = "This VPN reported a route for all IPv4 addresses. Zeo did not use it."
+        #expect(sentences(try routes(.explicit, .unclear)) == [explicit])
+        // The helper names the route too: still one sentence.
+        #expect(sentences(try routes(.explicit, .unclear, skipped: [.init(prefix: Self.prefix("0.0.0.0/0"), reason: .requiresFullTunnel)])) == [explicit])
+    }
+
     @Test("the routes card has the helper's number, the gateway's ranges as asked for, the skips and the shared addresses")
     func routes() throws {
         let metadata = try ConnectionDetailsUITests.metadata()

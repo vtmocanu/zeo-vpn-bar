@@ -224,8 +224,9 @@ final class Voice {
         case .waiting, .answered: break
         case .network(let report, let protection):
             metadata = report.metadata
-            if report.wantsAllTraffic {
-                try note(.allTraffic)
+            if report.hasWideRoute {
+                // An offer of all traffic is in the metadata.
+                if ![report.metadata.allTrafficIPv4, report.metadata.allTrafficIPv6].contains(where: \.isOffered) { try note(.wideRoute) }
                 if report.hasOnlyOwnNetworks { try note(.noOtherRoute) }
             }
             if report.unreadableRoutes > 0 { try note(.unreadableRoute) }

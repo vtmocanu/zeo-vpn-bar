@@ -50,6 +50,8 @@ struct RouteCardsDisplay: Equatable, Sendable {
                 received("Excluded by the gateway", (metadata.ipv4SplitExclude + metadata.ipv6SplitExclude).map(\.rawValue)),
             ]
         }
+        // Said once: the sentence may already stand below the routes that were left out.
+        if let metadata, !asked.isEmpty { asked[0]?.notes += RouteReportDisplay.offers(metadata).filter { !texts.allAddresses.contains($0) } }
         routes.state = largeShare
         routes.parts = asked.compactMap(\.self) + routes.parts + shared.map { Part(title: $0.title, lines: $0.lines, notes: $0.notes) }
         routes.notes = (overflow.contains(.routePrefixes) ? ["The gateway sent more ranges than the app keeps."] : []) + ["The number can differ from the list: one range can need several routes, routes to the VPN's DNS servers count too, and a range that was left out adds none."]

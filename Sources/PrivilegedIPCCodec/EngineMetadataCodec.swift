@@ -15,10 +15,11 @@ public enum EngineMetadataCodec {
     public enum OverflowForm: Sendable {
         /// Runner frames and the `engine.status` of a session with routes: a
         /// strictly sorted array of ``EngineNetworkOverflow`` tokens, and the
-        /// search names that are not used; anything else is refused.
+        /// search names that are not used and the offers of all traffic;
+        /// anything else is refused.
         case kinds
         /// The `engine.status` of a plain v2 session: a Boolean, true when any
-        /// kind is set, and no unused names, so an app that reads only the
+        /// kind is set, and no unused names or offers, so an app that reads only the
         /// aggregate decodes every helper reply. Decoding cannot tell which kind it was: true becomes the conservative
         /// ``EngineNetworkOverflow/routePrefixes``, which no route or DNS
         /// plan accepts.
@@ -53,6 +54,8 @@ public enum EngineMetadataCodec {
         if form == .kinds {
             members["unusedSearchDomains"] = .array(metadata.unusedSearchDomains.map { .string($0.rawValue) })
             members["moreUnusedSearchDomains"] = .bool(metadata.moreUnusedSearchDomains)
+            members["allTrafficIPv4"] = .string(metadata.allTrafficIPv4.rawValue)
+            members["allTrafficIPv6"] = .string(metadata.allTrafficIPv6.rawValue)
         }
         return .object(members)
     }
@@ -76,11 +79,13 @@ public enum EngineMetadataCodec {
         else {
             return nil
         }
-        var unused: [DNSDomain] = [], more = false
+        var unused: [DNSDomain] = [], more = false, offers = (ipv4: AllTrafficOffer.unclear, ipv6: AllTrafficOffer.unclear)
         if form == .kinds {
             guard let names = value.member("unusedSearchDomains").flatMap({ list($0, domain) }),
-                  case .bool(let mark)? = value.member("moreUnusedSearchDomains") else { return nil }
-            (unused, more) = (names, mark)
+                  case .bool(let mark)? = value.member("moreUnusedSearchDomains"),
+                  let ipv4Offer = value.member("allTrafficIPv4").flatMap(offer),
+                  let ipv6Offer = value.member("allTrafficIPv6").flatMap(offer) else { return nil }
+            (unused, more, offers) = (names, mark, (ipv4Offer, ipv6Offer))
         }
         return try? EngineNetworkMetadata(
             ipv4: ipv4,
@@ -96,8 +101,14 @@ public enum EngineMetadataCodec {
             gatewayAddress: gatewayAddress,
             overflow: overflow,
             unusedSearchDomains: unused,
-            moreUnusedSearchDomains: more
+            moreUnusedSearchDomains: more,
+            allTrafficIPv4: offers.ipv4,
+            allTrafficIPv6: offers.ipv6
         )
+    }
+
+    private static func offer(_ value: JSONValue) -> AllTrafficOffer? {
+        CodecScalars.string(from: value).flatMap(AllTrafficOffer.init(rawValue:))
     }
 
     // MARK: Helpers

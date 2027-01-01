@@ -323,7 +323,7 @@ struct VoiceTests {
             let taken = collector.address("198.51.100.6", prefix: 24, isIPv6: false)
             try #require(taken)
         }
-        collector.defaultRoute()
+        collector.defaultRoute(ipv4: true, ipv6: false)
         collector.unreadRoute("a.example.com", mask: "", isIPv6: false, isExcluded: true)
         let report = try collector.report()
         let old = OpenVPNProtection(cipher: .aes256CBC, digest: .sha256, unpacksCompression: true)
@@ -345,7 +345,7 @@ struct VoiceTests {
         let events = try listener.all()
         let notes = events.compactMap { if case .diagnostic(let line) = $0 { line.rawValue } else { nil } }
         let repairs = events.count { $0 == .reconnecting }
-        #expect(notes == [OpenVPNNote.allTraffic, .unreadableRoute, .oldCipher, .compression].map(\.rawValue))
+        #expect(notes == [OpenVPNNote.wideRoute, .unreadableRoute, .oldCipher, .compression].map(\.rawValue))
         #expect(repairs == 2 * rounds)
     }
 }
@@ -435,10 +435,10 @@ final class RunnerConnectionTests {
         let program = try Program()
         defer { program.finish() }
         try connect(program, attempt(server))
-        #expect(try program.event() == note(.allTraffic))
         #expect(try program.event() == .tlsConnected)
         guard case .up(let metadata) = try program.event() else { Issue.record("not up"); return }
         #expect(metadata.gatewayAddress.rawValue == TestServer.address)
+        #expect(metadata.allTrafficIPv4 == .explicit && metadata.allTrafficIPv6 == .none)
         #expect(metadata.ipv4SplitInclude.map(\.rawValue) == ["203.0.113.0/24", "198.51.100.0/24"])
         if who == "helper" { try program.tell(.stop) } else { shutdown(program.app, SHUT_WR) }
         #expect(program.appSeesTheEnd)

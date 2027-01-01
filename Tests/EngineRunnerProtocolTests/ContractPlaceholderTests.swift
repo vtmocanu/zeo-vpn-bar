@@ -3,5 +3,5 @@ import Testing
 
 @Test
 func runnerFrameVersionIsTwo() {
-    #expect(EngineRunnerProtocolContract.frameVersion == 3)
+    #expect(EngineRunnerProtocolContract.frameVersion == 4)
 }

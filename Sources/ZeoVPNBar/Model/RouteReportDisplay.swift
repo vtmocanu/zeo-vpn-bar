@@ -54,10 +54,26 @@ struct RouteReportDisplay: Equatable, Sendable {
     /// A route for every address of a family comes as one prefix or as its two
     /// halves. The report names a limited number of routes, so one can be missing.
     private static func allAddresses(_ skipped: [EngineNetworkReport.Skipped]) -> [String] {
-        let wide = Set(skipped.filter { $0.reason == .requiresFullTunnel }.map(\.prefix.rawValue))
-        return [("IPv4", "0.0.0.0/0", ["0.0.0.0/1", "128.0.0.0/1"]), ("IPv6", "::/0", ["::/1", "8000::/1"])]
-            .filter { wide.contains($0.1) || wide.isSuperset(of: $0.2) }
-            .map { "This VPN reported a route for all \($0.0) addresses. Zeo did not use it." }
+        let wide = skipped.filter { $0.reason == .requiresFullTunnel }.map(\.prefix)
+        return [IPAddressLiteral.Family.ipv4, .ipv6].filter { AllTrafficOffer.coversEverything(wide, $0) }.map(reportedAll)
+    }
+
+    private static func name(_ family: IPAddressLiteral.Family) -> String { family == .ipv4 ? "IPv4" : "IPv6" }
+
+    private static func reportedAll(_ family: IPAddressLiteral.Family) -> String {
+        "This VPN reported a route for all \(name(family)) addresses. Zeo did not use it."
+    }
+
+    /// What the server offered, one sentence for each family. Nothing for a
+    /// family without an offer or with an unclear one.
+    static func offers(_ metadata: EngineNetworkMetadata) -> [String] {
+        [(IPAddressLiteral.Family.ipv4, metadata.allTrafficIPv4), (.ipv6, metadata.allTrafficIPv6)].compactMap { family, offer in
+            switch offer {
+            case .explicit: reportedAll(family)
+            case .byProtocol: "This VPN sent no list of networks, which means all \(name(family)) addresses. Zeo did not use that."
+            case .none, .unclear: nil
+            }
+        }
     }
 
     static let partlyLocal = "Part of this VPN may go outside it (local network with the same addresses)"

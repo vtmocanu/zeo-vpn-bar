@@ -44,13 +44,15 @@ enum NetworkMetadataMapper {
         var option = options
         var dnsCount = 0
         var scannedOptions = 0
+        var routeHeaders = RouteHeaders(areAllSeen: options != nil)
         while let current = option {
-            guard scannedOptions < 1_024 else { overflow.insert(.dnsServers); break }
+            guard scannedOptions < 1_024 else { overflow.insert(.dnsServers); routeHeaders.areAllSeen = false; break }
             scannedOptions += 1
             if let name = current.pointee.option,
                strcmp(name, "X-CSTP-DNS") == 0 || strcmp(name, "X-CSTP-DNS-IP6") == 0 {
                 dnsCount += 1
             }
+            if let name = current.pointee.option { routeHeaders.see(name) }
             option = current.pointee.next.map { UnsafePointer($0) }
         }
         if dnsCount > EngineNetworkMetadata.maximumDNSServers { overflow.insert(.dnsServers) }
@@ -82,6 +84,11 @@ enum NetworkMetadataMapper {
             // Not for one that is sent twice or is a split name too: nothing is left out then.
             if !unused.isEmpty { overflow.insert(.searchDomains) }
         } else { defaultDomain = try info.domain.map { try domain($0) } }
+        func offer(_ family: IPAddressLiteral.Family, hasAddress: Bool) -> AllTrafficOffer {
+            guard hasAddress else { return .none }
+            guard engineProtocol == .anyConnect, !overflow.contains(.routePrefixes) else { return .unclear }
+            return routeHeaders.offer(of: include, family)
+        }
         return try EngineNetworkMetadata(
             ipv4: ipv4, ipv6: ipv6, mtu: mtu, dnsServers: dns,
             defaultDomain: defaultDomain, splitDNSDomains: domains,
@@ -90,8 +97,43 @@ enum NetworkMetadataMapper {
             ipv6SplitInclude: include.filter { $0.address.family == .ipv6 },
             ipv6SplitExclude: exclude.filter { $0.address.family == .ipv6 },
             gatewayAddress: gateway, overflow: overflow,
-            unusedSearchDomains: unused, moreUnusedSearchDomains: moreUnused
+            unusedSearchDomains: unused, moreUnusedSearchDomains: moreUnused,
+            allTrafficIPv4: offer(.ipv4, hasAddress: ipv4 != nil), allTrafficIPv6: offer(.ipv6, hasAddress: ipv6 != nil)
         )
+    }
+
+    /// What the headers of an AnyConnect server say about its route lists. The
+    /// library reads their names with exact letters (OpenConnect 9.21
+    /// cstp.c:621-641) and skips others without a word, so a list can be lost
+    /// that only the options still show. GlobalProtect has no such headers, and
+    /// the library repairs a configuration that was cut off (gpst.c:242), so
+    /// nothing tells there whether a list is whole.
+    private struct RouteHeaders {
+        private static let prefix = "X-CSTP-Split-", list = "X-CSTP-Split-Include"
+        private static let read: Set = [
+            "X-CSTP-Split-DNS", "X-CSTP-Split-Include", "X-CSTP-Split-Include-IP6", "X-CSTP-Split-Exclude", "X-CSTP-Split-Exclude-IP6",
+        ]
+        var areAllSeen: Bool
+        private var hasList = false
+        private var hasUnread = false
+
+        init(areAllSeen: Bool) { self.areAllSeen = areAllSeen }
+
+        mutating func see(_ name: UnsafePointer<CChar>) {
+            guard strncasecmp(name, Self.prefix, Self.prefix.utf8.count) == 0 else { return }
+            if strncasecmp(name, Self.list, Self.list.utf8.count) == 0 { hasList = true }
+            if !Self.read.contains(String(cString: name)) { hasUnread = true }
+        }
+
+        /// By the protocol (draft-mavrogiannopoulos-openconnect, 2.2.5) no
+        /// list at all means everything. It does not say what a list for only
+        /// the other family means.
+        func offer(of routes: [IPPrefix], _ family: IPAddressLiteral.Family) -> AllTrafficOffer {
+            guard areAllSeen, !hasUnread else { return .unclear }
+            if AllTrafficOffer.coversEverything(routes, family) { return .explicit }
+            if routes.contains(where: { $0.address.family == family }) { return .none }
+            return hasList || !routes.isEmpty ? .unclear : .byProtocol
+        }
     }
 
     private static func text(_ pointer: UnsafePointer<CChar>, limit: Int) throws -> String {

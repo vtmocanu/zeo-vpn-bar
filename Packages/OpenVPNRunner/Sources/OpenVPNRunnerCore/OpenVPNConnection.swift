@@ -194,7 +194,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
             OpenVPNConnection.at(context).collector.route(
                 String(cString: address!), prefix: Int(prefix), isIPv6: isIPv6, isExcluded: isExcluded)
         },
-        default_route: { context, _, _ in OpenVPNConnection.at(context).collector.defaultRoute() },
+        default_route: { context, ipv4, ipv6 in OpenVPNConnection.at(context).collector.defaultRoute(ipv4: ipv4, ipv6: ipv6) },
         dns_server: { context, address in OpenVPNConnection.at(context).collector.dnsServer(String(cString: address!)) },
         dns_domain: { context, domain in
             OpenVPNConnection.at(context).collector.dnsDomain(String(cString: domain!))

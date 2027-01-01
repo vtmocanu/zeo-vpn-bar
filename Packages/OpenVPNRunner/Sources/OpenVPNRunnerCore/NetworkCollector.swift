@@ -4,10 +4,12 @@ import VPNCore
 /// What the server's settings amount to, for the helper and for the user.
 public struct OpenVPNNetworkReport: Equatable, Sendable {
     public let metadata: EngineNetworkMetadata
-    /// The server wants to carry all traffic. That is reported, never applied.
-    public let wantsAllTraffic: Bool
+    /// The server sent a route that is too wide to be applied, or wants to
+    /// carry all traffic. Whether it offered that is in the metadata, for each
+    /// family; this is also true for half of the addresses.
+    public let hasWideRoute: Bool
     /// No route is applied but those to the VPN's own networks, and none was
-    /// unreadable. One that was too wide may have come: see `wantsAllTraffic`.
+    /// unreadable. One that was too wide may have come: see `hasWideRoute`.
     public let hasOnlyOwnNetworks: Bool
     /// Routes that could not be read, for example with a name in place of an
     /// address. The others are applied.
@@ -36,7 +38,12 @@ struct NetworkCollector {
     private var dnsServers: [IPAddressLiteral] = []
     private var domains: [DNSDomain] = []
     private var overflow: EngineNetworkOverflow = []
-    private var wantsAllTraffic = false
+    private var hasWideRoute = false
+    /// Those of length 0 and 1, at most six: only they can be everything.
+    private var wideRoutes: Set<IPPrefix> = []
+    private var redirected: Set<IPAddressLiteral.Family> = []
+    /// A family with an exclusion that is too wide to be kept.
+    private var wideExclusions: Set<IPAddressLiteral.Family> = []
     private var unreadableRoutes = 0
     /// The first one of each kind. One is enough to end the connection.
     private var unreadableIPv4Exclusion: String?
@@ -76,14 +83,40 @@ struct NetworkCollector {
         // A route to everything, or to a large part of it, is the same wish as
         // redirect-gateway. The helper takes no wider route than this.
         if value.length < (isIPv6 ? 16 : 8) {
-            if !isExcluded { wantsAllTraffic = true }
+            if isExcluded {
+                wideExclusions.insert(value.address.family)
+            } else {
+                hasWideRoute = true
+                if value.length <= 1 { wideRoutes.insert(value) }
+            }
             return true
         }
         insert(value, into: isExcluded ? \.excluded : \.included)
         return true
     }
 
-    mutating func defaultRoute() { wantsAllTraffic = true }
+    /// The library names only a family that the tunnel has an address of.
+    mutating func defaultRoute(ipv4: Bool, ipv6: Bool) {
+        hasWideRoute = true
+        if ipv4 { redirected.insert(.ipv4) }
+        if ipv6 { redirected.insert(.ipv6) }
+    }
+
+    /// Never by the protocol: a server without a word about it offers nothing.
+    /// A lost route can be an exception of the offer, so then it is unclear.
+    /// So is one with an exclusion that the metadata does not name, because it
+    /// lies in no route that is applied. The way to the server is no such loss:
+    /// the helper keeps it outside anyway.
+    private func offer(_ family: IPAddressLiteral.Family, hasAddress: Bool) -> AllTrafficOffer {
+        guard hasAddress else { return .none }
+        guard unreadableRoutes == 0, !overflow.contains(.routePrefixes), !wideExclusions.contains(family) else { return .unclear }
+        let isLost = excluded.contains { range in
+            range.address.family == family && !(range.address == gateway && range.length == gateway.bitWidth)
+                && !included.contains { $0.contains(range) }
+        }
+        guard redirected.contains(family) || AllTrafficOffer.coversEverything(Array(wideRoutes), family) else { return .none }
+        return isLost ? .unclear : .explicit
+    }
 
     mutating func dnsServer(_ text: String) -> Bool {
         guard let value = IPAddressLiteral(rawValue: text) else { return false }
@@ -155,10 +188,11 @@ struct NetworkCollector {
             ipv4SplitExclude: excluded.filter { $0.address.family == .ipv4 },
             ipv6SplitInclude: included.filter { $0.address.family == .ipv6 },
             ipv6SplitExclude: excluded.filter { $0.address.family == .ipv6 },
-            gatewayAddress: gateway, overflow: overflow
+            gatewayAddress: gateway, overflow: overflow,
+            allTrafficIPv4: offer(.ipv4, hasAddress: ipv4 != nil), allTrafficIPv6: offer(.ipv6, hasAddress: ipv6 != nil)
         )
         return OpenVPNNetworkReport(
-            metadata: metadata, wantsAllTraffic: wantsAllTraffic, hasOnlyOwnNetworks: hasOnlyOwnNetworks,
+            metadata: metadata, hasWideRoute: hasWideRoute, hasOnlyOwnNetworks: hasOnlyOwnNetworks,
             unreadableRoutes: unreadableRoutes, otherOmissions: otherOmissions, wantsBlocking: wantsBlocking)
     }
 
