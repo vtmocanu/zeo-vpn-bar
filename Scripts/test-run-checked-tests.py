@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-test of the part of run-checked-tests.py that ends a frozen run."""
+"""Self-test of run-checked-tests.py: the count of runs, and the end of a frozen run."""
 import importlib.util
 import os
 import signal
@@ -90,6 +90,21 @@ def main():
     ], checked.functions(REPORT)
     assert checked.functions("") == []
     assert set(checked.SILENCE) == set(checked.RUNS)
+
+    described = '{"targets": [{"type": "library"}, {"type": "test"}, {"type": "executable"}, {"type": "test"}]}'
+    assert checked.test_targets(described) == 2
+    for none in ('{"targets": [{"type": "library"}]}', '{"targets": []}'):
+        try:
+            checked.test_targets(none)
+        except SystemExit:
+            continue
+        raise AssertionError(none)
+    report = "[test] Test run with 3 tests in 1 suite passed after 0.1 seconds."
+    assert checked.problems([report] * 2, "test", set(), 2) == []
+    assert checked.problems([report], "test", set(), 2) == ["1 finished test runs, expected 2"]
+    assert checked.problems([report] * 3, "test", set(), 2) == ["3 finished test runs, expected 2"]
+    empty = report.replace("3 tests", "0 tests")
+    assert checked.problems([report, empty], "test", set(), 2) == ["a test run had no tests"]
 
     status, output, _ = run("echo one; echo two; exit 3")
     assert status == 0 and "RESULT (3, ['one', 'two'])" in output, output

@@ -6,7 +6,9 @@ Usage: Scripts/run-checked-tests.py TASK
 Swift Testing reports success when a condition skips a test, when a test
 cancels itself, and when a filter matches nothing. So this fails when a test is
 skipped or cancelled that is not listed in Tests/allowed-skips.txt, when a run
-has no test, or when a run is missing. In a workflow it passes on the number of
+has no test, or when a run is missing: SwiftPM reports one run for each test
+target of the package, and test:tsan one more for each target whose suites it
+runs apart. In a workflow it passes on the number of
 tests, so that two jobs can be compared. After a failure it repeats the lines of
 the failed tests at the end. Those checks are for test,
 test:tsan and test:openvpn-runner; any other task only has to succeed.
@@ -14,6 +16,7 @@ test:tsan and test:openvpn-runner; any other task only has to succeed.
 A run that prints nothing for the time in SILENCE is frozen: this prints which
 functions the test processes are in, ends them and fails.
 """
+import json
 import os
 import re
 import signal
@@ -24,7 +27,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUNS = {"test": 1, "test:tsan": 2, "test:openvpn-runner": 1}
+# The package whose test targets the target runs, and the reports that come on
+# top of one for each: TSAN_FORK_SELECTOR in the Taskfile names two targets.
+RUNS = {"test": (".", 0), "test:tsan": (".", 2), "test:openvpn-runner": ("Packages/OpenVPNRunner", 0)}
 # Seconds. The longest silences of good hosted runs were 42 and, with Thread
 # Sanitizer, 198. The OpenVPN runner's task builds its stack first, silent for
 # a whole library at a time; not yet timed on a hosted Mac.
@@ -45,7 +50,22 @@ def allowed(text, target):
     return {name for targets, name in pairs if target in targets.split(",")}
 
 
-def problems(lines, target, may_skip):
+def test_targets(description):
+    """How many test targets `swift package describe --type json` names."""
+    count = sum(target["type"] == "test" for target in json.loads(description)["targets"])
+    if not count:
+        sys.exit("the package has no test target")
+    return count
+
+
+def expected_runs(target):
+    package, more = RUNS[target]
+    described = subprocess.run(["swift", "package", "describe", "--package-path", package, "--type", "json"],
+                               cwd=ROOT, stdout=subprocess.PIPE, text=True, timeout=SILENCE[target], check=True)
+    return test_targets(described.stdout) + more
+
+
+def problems(lines, target, may_skip, expected):
     counts, skipped = [], set()
     for line in lines:
         if found := re.search(r"\bTest run with (\d+) tests? in \d+ suites? passed\b", line):
@@ -53,8 +73,8 @@ def problems(lines, target, may_skip):
         elif found := re.search(r"\] \S+ ((?:Suite|Test) .+?) (?:skipped(?:\.$|: \")|was cancelled after )", line):
             skipped.add(found[1])
     result = [f"not allowed to be skipped: {name}" for name in sorted(skipped - may_skip)]
-    if len(counts) != RUNS[target]:
-        result.append(f"{len(counts)} finished test runs, expected {RUNS[target]}")
+    if len(counts) != expected:
+        result.append(f"{len(counts)} finished test runs, expected {expected}")
     if 0 in counts:
         result.append("a test run had no tests")
     print(f"{target}: {counts} tests, {len(skipped)} of them or their suites skipped")
@@ -263,12 +283,14 @@ def main():
         status, _ = run(["task", target], SILENCE["test"])
         sys.exit(status if status >= 0 else 1)
     may_skip = allowed((ROOT / "Tests/allowed-skips.txt").read_text(), target)
+    # Before the tests, so that a package that cannot be read costs no run.
+    expected = expected_runs(target)
     status, lines = run(["task", target], SILENCE[target])
     if status:
         failed = [line for line in lines if re.search(r"\] ✘ (?:Suite|Test) ", line)]
         print("\n".join([f"{target} failed; {len(failed)} lines of failed tests:", *failed[-200:]]), flush=True)
         sys.exit(status if status > 0 else 1)
-    if found := problems(lines, target, may_skip):
+    if found := problems(lines, target, may_skip, expected):
         sys.exit("\n".join(found))
 
 
