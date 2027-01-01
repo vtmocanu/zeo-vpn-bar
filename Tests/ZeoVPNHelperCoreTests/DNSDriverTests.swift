@@ -632,8 +632,14 @@ struct DNSDriverTests {
     @Test("no readiness by the deadline withdraws the entry")
     func deadline() throws {
         let rig = try Rig(render: false)
+        // Set by the driver itself after a step, so no test thread reads its lifecycle.
+        let isGraded = Locked(false)
+        rig.driver.onLabel = { [weak driver = rig.driver] _ in
+            if let driver, driver.lifecycle.acceptedPolls >= 1 { isGraded.set(true) }
+        }
         rig.start()
-        usleep(400_000)
+        // One look at least, however busy this Mac is, before its time is over.
+        #expect(rig.await { isGraded.value })
         #expect(rig.driver.label == .none)
         rig.clock.advance(.seconds(11))
         #expect(rig.await { rig.driver.label == .dnsFailed })

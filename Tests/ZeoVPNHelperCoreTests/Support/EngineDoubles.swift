@@ -572,6 +572,8 @@ struct TestScheduler: EngineScheduler {
     }
 
     func run(after delay: Duration, _ work: @escaping @Sendable () -> Void) {
+        // Longer than any test run: never due, and no thread sleeps for it.
+        guard delay < .seconds(3_600) else { return }
         Thread {
             Thread.sleep(forTimeInterval: Double(delay.components.seconds) + Double(delay.components.attoseconds) / 1e18)
             work()
@@ -651,6 +653,10 @@ struct EngineHarness {
         )
         environment.stopTimeout = stopTimeout
         environment.reapTimeout = .milliseconds(500)
+        // The periodic look at the routes runs only in tests that set its
+        // interval. On a busy Mac another test can last longer than the real
+        // 5 seconds, and its doubles do not answer that look.
+        environment.routeCheckInterval = .seconds(3_600)
         environment.routes = routes
         environment.interfacePresence = presence
         environment.networkSnapshot = snapshot
