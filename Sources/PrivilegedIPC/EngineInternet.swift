@@ -223,8 +223,10 @@ public struct EngineInternetReport: Equatable, Sendable {
         }
         guard (prepared != nil) == (state == .testable) else { throw EngineResultError.inconsistentStatus }
         if let prepared {
-            // A `prepare` that ended, and older than whatever runs.
-            guard let last, prepared <= last.number, running.map({ prepared < $0 }) != false else { throw EngineResultError.inconsistentStatus }
+            // A `prepare` that ended well, and older than whatever runs. The
+            // last number there is can only be an `off`.
+            guard let last, prepared.rawValue < .max, prepared < last.number || prepared == last.number && last.outcome == .done,
+                  running.map({ prepared < $0 }) != false else { throw EngineResultError.inconsistentStatus }
         }
         self.state = state; self.running = running; self.last = last; self.givenBack = givenBack; self.prepared = prepared
     }

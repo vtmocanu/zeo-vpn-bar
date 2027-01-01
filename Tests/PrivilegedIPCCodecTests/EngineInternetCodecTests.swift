@@ -46,7 +46,11 @@ private func allReports() -> [Report] {
             for givenBack in [nil] + Report.GivenBack.allCases.map(Optional.some) {
                 for running in [nil, highest] {
                     let ended = last.map { Report.Ended(number: running == nil ? highest : before, outcome: $0) }
-                    let prepared = state == .testable ? ended?.number : nil
+                    // Beside any outcome but its own good end the preparation
+                    // is an older request.
+                    let prepared = state != .testable ? nil : ended.map { ended in
+                        ended.outcome == .done && ended.number != highest ? ended.number : number(ended.number.rawValue - 1)
+                    }
                     if let report = try? Report(state: state, running: running, last: ended, givenBack: givenBack, prepared: prepared) {
                         found.append(report)
                     }
@@ -227,6 +231,14 @@ struct EngineInternetCodecTests {
             last(["outcome": .string("cleanupPending"), "reason": .string("noOffer")]), last(["extra": .null]), ["last": .array([])],
         ]
         for (index, overrides) in bad.enumerated() { #expect(!decodes(overrides), "bad report \(index)") }
+        // A preparation is a `prepare` that ended well, and never the last number.
+        let testable: [String: JSONValue] = ["state": .string("testable"), "prepared": .number("3")]
+        #expect(decodes(testable))
+        for outcome: [String: JSONValue] in [["outcome": .string("cleanupPending")], ["outcome": .string("refused"), "reason": .string("noOffer")]] {
+            #expect(!decodes(testable.merging(last(outcome)) { $1 }))
+        }
+        let highest: JSONValue = .number("4294967295")
+        #expect(!decodes(testable.merging(["prepared": highest]) { $1 }.merging(last(["number": highest])) { $1 }))
     }
 
     @Test("the next request follows the highest number in the status, also for an app that was started again")

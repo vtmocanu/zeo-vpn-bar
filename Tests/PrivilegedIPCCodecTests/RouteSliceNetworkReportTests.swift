@@ -146,7 +146,7 @@ struct RouteSliceNetworkReportTests {
                       .init(prefix: prefix("198.51.100.128/25"), reason: .takeoverFailed)],
             skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: .takeoverFailed, requestedReconnects: 2)
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
-        #expect(bytes == #"{"addedDomains":[],"addedRoutes":[],"dns":null,"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"internet":{"givenBack":null,"last":null,"running":null,"state":"none"},"leftOutRoutes":[],"ownDNSServers":[],"#
+        #expect(bytes == #"{"addedDomains":[],"addedRoutes":[],"dns":null,"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"internet":{"givenBack":null,"last":null,"prepared":null,"running":null,"state":"none"},"leftOutRoutes":[],"ownDNSServers":[],"#
             + #""protectionRouteCount":0,"requestedReconnects":2,"retainedProtectionCount":0,"reusedHostRouteCount":0,"#
             + #""skipped":[{"owner":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","prefix":"198.51.100.0/24","reason":"ownedByOtherProfile"},"#
             + #"{"prefix":"203.0.113.0/24","reason":"foreignRoute"},{"prefix":"198.51.100.128/25","reason":"takeoverFailed"}],"#
