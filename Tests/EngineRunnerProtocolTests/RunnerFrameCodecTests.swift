@@ -541,14 +541,14 @@ struct RunnerFrameCodecRejectionTests {
         let badMTU = metadataJSON.replacingOccurrences(of: "\"mtu\":1400", with: "\"mtu\":100")
         #expect(tunnelEventError(envelope("up", "{\"metadata\":\(badMTU)}")) == .invalidBody)
         #expect(tunnelEventError(envelope("up", "{\"metadata\":\(metadataJSON)}")) == nil)
+        // The sample without its offer, which a lost route may not stand beside.
+        let noOffer = metadataJSON.replacingOccurrences(of: "\"byProtocol\"", with: "\"unclear\"")
         // Overflow is a strictly sorted array of known kinds; the version 1
         // Boolean is refused rather than read as either value.
         for bad in ["false", "true", "[\"routePrefixes\",\"dnsServers\"]", "[\"dnsServers\",\"dnsServers\"]", "[\"other\"]", "[1]", "\"dnsServers\""] {
-            let mutated = metadataJSON.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":\(bad)")
+            let mutated = noOffer.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":\(bad)")
             #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(mutated)}")) == .invalidBody, "\(bad)")
         }
-        // The sample without its offer, which a lost route may not stand beside.
-        let noOffer = metadataJSON.replacingOccurrences(of: "\"byProtocol\"", with: "\"unclear\"")
         // Every kind round-trips by name, in token order.
         for (kind, token) in EngineNetworkOverflow.wireTokens {
             let sample = kind == .routePrefixes ? noOffer : metadataJSON
