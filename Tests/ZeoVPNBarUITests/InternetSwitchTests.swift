@@ -21,7 +21,7 @@ struct InternetSwitchTests {
                 effects = change.answered(step: step, worked: true)
             case .testThroughTunnel(_, _, let step): effects = change.testedThroughTunnel(step: step, answeredFrom: address)
             case .giveBack(_, let step): effects = change.gaveBack(step: step, proven: true)
-            case .sayReturned: effects = []
+            case .awaitProof, .sayReturned: effects = []
             }
             all += effects
         }
@@ -134,9 +134,22 @@ struct InternetSwitchTests {
         _ = change.answered(step: 1, worked: true)
         _ = change.testedThroughTunnel(step: 2, answeredFrom: address)
         _ = change.answered(step: 3, worked: true)
-        #expect(change.helperGaveBack(first, cleanupPending: cleanupPending).isEmpty)
+        #expect(change.helperGaveBack(taken: 1, because: .routeLost, cleanupPending: false).isEmpty)
+        #expect(change.phase == .testingSecond, "a word about another move")
+        let effects = change.helperGaveBack(taken: 3, because: .routeLost, cleanupPending: cleanupPending)
+        #expect(effects == (cleanupPending ? [.awaitProof(connection(first), step: 5)] : []))
         #expect(change.answered(step: 4, worked: true).isEmpty)
-        #expect(change.phase == (cleanupPending ? .cleanupPending : .stopped(.givenBack)))
+        if cleanupPending { #expect(change.gaveBack(step: 5, proven: true).isEmpty) }
+        #expect(change.phase == .stopped(.givenBack(.routeLost)))
+    }
+
+    @Test("a replacement does not inherit the failure of the attempt before it")
+    func replacementStarts() {
+        var change = InternetSwitch()
+        _ = change.choose(a, connected: first)
+        _ = change.answered(step: 1, worked: false)
+        _ = change.connected(a, second)
+        #expect(change.gaveBack(step: 2, proven: true) == [.prepare(connection(second), step: 3)])
     }
 
     @Test("the normal connection, or a deleted profile, takes back only what was asked")
