@@ -32,13 +32,10 @@ struct LeftOutRoutesSection: View {
                 }
                 .editorCard()
             }
+            if let allOff = display.allOff { warning(allOff) }
             FieldErrorText(error: editor.fieldErrors[.leftOutRoutes])
             addedRoutes(display)
-            ForEach(display.warnings, id: \.self) { warning in
-                Label { Text(verbatim: warning) } icon: { Image(systemName: "exclamationmark.triangle") }
-                    .foregroundStyle(StatusColor.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            ForEach(display.warnings, id: \.self) { warning($0) }
             if LeftOutRoutesDisplay.isAvailable {
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(LeftOutRoutesDisplay.everything, isOn: .constant(false))
@@ -50,6 +47,12 @@ struct LeftOutRoutesSection: View {
                 .padding(.top, 8)
             }
         }
+    }
+
+    private func warning(_ text: String) -> some View {
+        Label { Text(verbatim: text) } icon: { Image(systemName: "exclamationmark.triangle") }
+            .foregroundStyle(StatusColor.warning)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder

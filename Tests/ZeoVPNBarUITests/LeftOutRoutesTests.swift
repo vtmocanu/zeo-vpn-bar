@@ -59,11 +59,21 @@ struct LeftOutRoutesTests {
         // Only the address beside the server.
         #expect(warnings(routes("198.51.100.64/32")) == [server])
         #expect(warnings(routes("203.0.113.0/24")).isEmpty)
-        #expect(warnings(routes("198.51.100.0/24", "203.0.113.0/24", "2001:db8:1::/64")) == ["All routes shown here are excluded.", server])
+        let all = routes("198.51.100.0/24", "203.0.113.0/24", "2001:db8:1::/64")
+        #expect(warnings(all) == [server])
+        func allOff(_ off: Set<IPPrefix>, shown: Set<IPPrefix> = [], added: Set<IPPrefix> = []) -> String? {
+            LeftOutRoutesDisplay(reported: reported, shown: shown, leftOut: off, added: added, isAvailable: true).allOff
+        }
+        #expect(allOff(all) == "All of these routes are off." && allOff(routes("203.0.113.0/24")) == nil)
+        #expect(allOff(all, added: routes("192.0.2.0/24")) == nil)
+        // A route that is on in the list: inside a wider one that is off, or not reported now.
+        for (off, shown) in [(routes("198.51.0.0/16", "203.0.113.0/24", "2001:db8:1::/64"), []), (all, routes("192.0.2.0/24"))] {
+            #expect(allOff(off, shown: shown) == "Every reported route shown here is off or left out.")
+        }
         // A reported range without a switch is not shown, so nothing is said about it.
         let wide = ReportedNetwork(routes: ["224.0.0.0/3", "203.0.113.0/24"].map(prefix), dnsServers: [])
         let display = LeftOutRoutesDisplay(reported: wide, shown: [], leftOut: routes("203.0.113.0/24"), isAvailable: true)
-        #expect(display.rows.map(\.id) == ["203.0.113.0/24"] && display.warnings == ["All routes shown here are excluded."])
+        #expect(display.rows.map(\.id) == ["203.0.113.0/24"] && display.allOff == "All of these routes are off." && display.warnings.isEmpty)
         #expect(warnings(routes("198.51.100.64/26"), available: false).isEmpty)
     }
 

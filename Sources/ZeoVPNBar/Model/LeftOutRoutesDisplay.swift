@@ -51,6 +51,9 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     let addedMeaning: String
     /// The longer explanations of the list and its switches.
     let routesInfo: [String]
+    /// Directly under the list, while no reported route is left and the user
+    /// added none.
+    let allOff: String?
     let warnings: [String]
 
     /// Whether the helper can leave routes out.
@@ -141,12 +144,13 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
         } else {
             "Last reported by the VPN."
         }
+        // A row can be on and still be left out, by a wider one that is off.
+        allOff = if isAvailable, !known.isEmpty, added.isEmpty, known.allSatisfy({ route in leftOut.contains { $0.contains(route) } }) {
+            rows.allSatisfy { !$0.isOn } ? "All of these routes are off." : "Every reported route shown here is off or left out."
+        } else { nil }
         var warnings: [String] = []
         let servers = servers.isEmpty ? reported?.dnsServers ?? [] : servers
         if isAvailable, !leftOut.isEmpty {
-            if !known.isEmpty, added.isEmpty, known.allSatisfy({ route in leftOut.contains { $0.contains(route) } }) {
-                warnings.append("All routes shown here are excluded.")
-            }
             // Without any name to publish, no DNS server is asked.
             for server in servers where usesDNS && leftOut.contains(where: { Self.isNeeded($0, by: server) }) {
                 warnings.append("The DNS server \(server.rawValue) needs a route that is off. Names of this VPN may then not be found.")
