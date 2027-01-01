@@ -23,7 +23,7 @@ private final class RunnerNotes: @unchecked Sendable {
         lock.withLock { notes.append("\(elapsed): \(note)") }
     }
 
-    /// No test here expects this. The library's `select` cannot take a descriptor of
+    /// Only for a test that does not expect this. The library's `select` cannot take a descriptor of
     /// `FD_SETSIZE` or more, and its failure looks the same as a gateway that is too slow.
     func recordUnreachable() {
         add("unreachable")
@@ -35,15 +35,20 @@ private final class RunnerNotes: @unchecked Sendable {
 /// Ends the runner's input, and closes the descriptors when its thread has ended:
 /// a number that is closed earlier can belong to another test when the thread
 /// uses it again. ``AuthRun/finish()`` is what checks that the thread ends.
-private func end(_ thread: DispatchGroup, near: Int32, others: [Int32]) {
+/// `certificate` is kept until then too, because its file goes with it.
+private func end(_ thread: DispatchGroup, near: Int32, others: [Int32], certificate: ClientCertificate? = nil) {
     _ = shutdown(near, SHUT_RDWR)
-    thread.notify(queue: .global()) { for descriptor in [near] + others { close(descriptor) } }
+    thread.notify(queue: .global()) {
+        for descriptor in [near] + others { close(descriptor) }
+        withExtendedLifetime(certificate) {}
+    }
 }
 
 /// The real auth runner on its own thread, over a socket pair.
 final class AuthRun: @unchecked Sendable {
     let app: Int32
     let runner: Int32
+    private var certificate: ClientCertificate?
     private let thread = DispatchGroup()
     private let notes = RunnerNotes()
 
@@ -65,13 +70,14 @@ final class AuthRun: @unchecked Sendable {
         }.start()
     }
 
-    func start(port: UInt16, pin: String, password: String) throws {
+    func start(port: UInt16, pin: String, password: String, certificate: ClientCertificate? = nil) throws {
+        self.certificate = certificate
         let request = AuthRunnerRequest.authStart(try AuthStartRequest(
             engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil,
             username: VPNUsername(rawValue: "fixture-user"),
             endpoints: [VPNEndpoint(host: loopbackHost(), port: Int(port))],
-            serverPins: [#require(ServerPin(rawValue: pin))], clientCertificatePath: nil,
-            loginPassword: secret(password), certificatePassphrase: nil))
+            serverPins: [#require(ServerPin(rawValue: pin))], clientCertificatePath: certificate.flatMap { RunnerFilePath(rawValue: $0.bundle) },
+            loginPassword: secret(password), certificatePassphrase: certificate.map { _ in try secret(ClientCertificate.passphrase) }))
         try RunnerFrameIO.writeFrame(RunnerFrameCodec.encode(request), to: app, stream: .appToAuth)
     }
 
@@ -100,7 +106,7 @@ final class AuthRun: @unchecked Sendable {
     /// The next prompt or terminal event, for a login that asks a challenge.
     enum Step { case form(GatewayAuthForm), cookie([UInt8]), failed(AuthFailureCode) }
 
-    func step() throws -> Step {
+    func step(mayBeUnreachable: Bool = false) throws -> Step {
         var budget = RunnerStreamBudget()
         while true {
             let frame = try RunnerFrameIO.readFrame(from: app, stream: .authToApp, budget: &budget)
@@ -112,7 +118,7 @@ final class AuthRun: @unchecked Sendable {
             case .form(let form): return .form(form)
             case .succeeded(let success): return .cookie(success.withCookieBytes { Array($0) })
             case .failed(let code):
-                if code == .gatewayUnreachable { notes.recordUnreachable() }
+                if code == .gatewayUnreachable, !mayBeUnreachable { notes.recordUnreachable() }
                 return .failed(code)
             case .serverKey: throw RunnerProtocolError.invalidBody
             }
@@ -127,19 +133,21 @@ final class AuthRun: @unchecked Sendable {
     }
 
     func finish() throws { try #require(thread.wait(timeout: .now() + 30) == .success) }
-    deinit { end(thread, near: app, others: [runner]) }
+    deinit { end(thread, near: app, others: [runner], certificate: certificate) }
 }
 
 /// The real tunnel runner on its own thread.
-private final class TunnelRun: @unchecked Sendable {
+final class TunnelRun: @unchecked Sendable {
     let helper: Int32
     let runner: Int32
     let tunnel: Int32
     let packets: Int32
+    private let identity: Int32
     private let thread = DispatchGroup()
     private let notes = RunnerNotes()
 
-    init() throws {
+    /// The runner reads the certificate file from a descriptor of its own.
+    init(certificate: ClientCertificate? = nil) throws {
         var commands: [Int32] = [-1, -1]
         var traffic: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &commands) == 0)
@@ -149,25 +157,27 @@ private final class TunnelRun: @unchecked Sendable {
         try #require(hasTraffic)
         helper = commands[0]; runner = commands[1]
         tunnel = traffic[0]; packets = traffic[1]
+        identity = certificate.map { open($0.bundle, O_RDONLY | O_CLOEXEC) } ?? -1
         var timeout = timeval(tv_sec: 15, tv_usec: 0)
         try #require(setsockopt(helper, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
+        try #require(certificate == nil || identity >= 0)
         thread.enter()
-        Thread { [runner, tunnel, thread, notes] in
-            _ = OpenConnectRunnerMain.runTunnel(on: runner, tunnelDescriptor: tunnel, identityDescriptor: -1,
+        Thread { [runner, tunnel, identity, thread, notes] in
+            _ = OpenConnectRunnerMain.runTunnel(on: runner, tunnelDescriptor: tunnel, identityDescriptor: identity,
                                                 routeProbe: { _ in false }, trace: { notes.add($0) })
             _ = shutdown(runner, SHUT_WR)
             thread.leave()
         }.start()
     }
 
-    func start(port: UInt16, pin: String, cookie: [UInt8]) throws {
+    func start(port: UInt16, pin: String, cookie: [UInt8], passphrase: String? = nil) throws {
         var builder = try SecretBytesBuilder(capacity: cookie.count)
         for byte in cookie { try builder.append(byte) }
         let host = loopbackHost()
         let command = try TunnelStartCommand(
             engineProtocol: .anyConnect, connectURL: #require(EngineConnectURL(rawValue: "https://\(host):\(port)/")),
             gatewayAddress: #require(IPAddressLiteral(rawValue: host)), serverPin: #require(ServerPin(rawValue: pin)),
-            cookie: builder.finish(), certificatePassphrase: nil)
+            cookie: builder.finish(), certificatePassphrase: passphrase.map { try secret($0) })
         try RunnerFrameIO.writeFrame(RunnerFrameCodec.encode(TunnelRunnerCommand.tunnelStart(command)), to: helper,
                                      stream: .helperToTunnel)
     }
@@ -188,7 +198,7 @@ private final class TunnelRun: @unchecked Sendable {
     }
 
     func finish() throws { try #require(thread.wait(timeout: .now() + 30) == .success) }
-    deinit { end(thread, near: helper, others: [runner, tunnel, packets]) }
+    deinit { end(thread, near: helper, others: [runner, tunnel, packets] + (identity < 0 ? [] : [identity])) }
 }
 
 @Suite("Live fixture: the real runner against slot A", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))

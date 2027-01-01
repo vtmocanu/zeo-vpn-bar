@@ -23,12 +23,14 @@ struct live_gateway_tls {
     gnutls_x509_privkey_t key, ca_key;
     gnutls_x509_crt_t cert, ca;
     gnutls_certificate_credentials_t credentials;
+    gnutls_datum_t client; /* the required client certificate's DER, or empty */
     char pin[LIVE_PIN_SIZE];
 };
 
 struct live_gateway_conn {
     int descriptor;
     int established;
+    const live_gateway_tls *tls;
     gnutls_session_t session;
 };
 
@@ -251,6 +253,7 @@ void live_gateway_tls_free(live_gateway_tls *tls)
     if (tls->ca) gnutls_x509_crt_deinit(tls->ca);
     if (tls->key) gnutls_x509_privkey_deinit(tls->key);
     if (tls->ca_key) gnutls_x509_privkey_deinit(tls->ca_key);
+    gnutls_free(tls->client.data);
     free(tls);
 }
 
@@ -285,6 +288,18 @@ failed:
 }
 
 const char *live_gateway_tls_pin(const live_gateway_tls *tls) { return tls->pin; }
+
+int live_gateway_tls_require_client(live_gateway_tls *tls, const unsigned char *pem, size_t size)
+{
+    if (size == 0 || size > 16384 || tls->client.data) return -EINVAL;
+    gnutls_datum_t datum = { .data = (unsigned char *)pem, .size = (unsigned int)size };
+    gnutls_x509_crt_t cert = NULL;
+    int result = gnutls_x509_crt_init(&cert);
+    if (result >= 0) result = gnutls_x509_crt_import(cert, &datum, GNUTLS_X509_FMT_PEM);
+    if (result >= 0) result = gnutls_x509_crt_export2(cert, GNUTLS_X509_FMT_DER, &tls->client);
+    if (cert) gnutls_x509_crt_deinit(cert);
+    return result < 0 ? -EPROTO : 0;
+}
 
 int live_gateway_loopback_host(char *buffer, size_t size)
 {
@@ -333,6 +348,7 @@ live_gateway_conn *live_gateway_conn_new(live_gateway_tls *tls, int descriptor, 
     live_gateway_conn *conn = calloc(1, sizeof(*conn));
     if (!conn) { close(descriptor); *error = -ENOMEM; return NULL; }
     conn->descriptor = descriptor;
+    conn->tls = tls;
     if (gnutls_init(&conn->session, GNUTLS_SERVER | GNUTLS_NONBLOCK) < 0 ||
         gnutls_set_default_priority(conn->session) < 0 ||
         gnutls_credentials_set(conn->session, GNUTLS_CRD_CERTIFICATE, tls->credentials) < 0) {
@@ -340,6 +356,8 @@ live_gateway_conn *live_gateway_conn_new(live_gateway_tls *tls, int descriptor, 
         *error = -EPROTO;
         return NULL;
     }
+    /* No issuer is named, so the client sends the one certificate it has. */
+    if (tls->client.data) gnutls_certificate_server_set_request(conn->session, GNUTLS_CERT_REQUIRE);
     gnutls_transport_set_int(conn->session, descriptor);
     *error = 0;
     return conn;
@@ -352,6 +370,8 @@ static int tls_handshake(gnutls_session_t session, int descriptor, int timeout_m
     for (;;) {
         int result = gnutls_handshake(session);
         if (result == 0) return 0;
+        /* TLS 1.3 and TLS 1.2 name a missing client certificate differently. */
+        if (result == GNUTLS_E_CERTIFICATE_REQUIRED || result == GNUTLS_E_NO_CERTIFICATE_FOUND) return -EACCES;
         if (result != GNUTLS_E_AGAIN && result != GNUTLS_E_INTERRUPTED) return -EPROTO;
         short events = gnutls_record_get_direction(session) ? POLLOUT : POLLIN;
         int waited = wait_ready(descriptor, events, deadline, listener, stop_fd, refuse_limit, refused);
@@ -401,6 +421,18 @@ int live_gateway_conn_handshake(live_gateway_conn *conn, int timeout_ms, int lis
     int result = tls_handshake(conn->session, conn->descriptor, timeout_ms, listener, stop_fd, refuse_limit, refused);
     if (result == 0) conn->established = 1;
     return result;
+}
+
+int live_gateway_conn_client_certificate(const live_gateway_conn *conn, unsigned char sha256[32])
+{
+    const gnutls_datum_t *required = &conn->tls->client;
+    unsigned int count = 0;
+    if (!conn->established || !required->data) return -EACCES;
+    /* The handshake proved that the client has this certificate's key. */
+    const gnutls_datum_t *sent = gnutls_certificate_get_peers(conn->session, &count);
+    if (!sent || count == 0 || sent[0].size != required->size ||
+        memcmp(sent[0].data, required->data, required->size) != 0) return -EACCES;
+    return gnutls_hash_fast(GNUTLS_DIG_SHA256, sent[0].data, sent[0].size, sha256) < 0 ? -EPROTO : 0;
 }
 
 ssize_t live_gateway_conn_recv(live_gateway_conn *conn, void *buffer, size_t size, int timeout_ms,
@@ -456,7 +488,7 @@ void live_gateway_client_free(live_gateway_client *client)
     free(client);
 }
 
-live_gateway_client *live_gateway_client_connect(uint16_t port, int timeout_ms, int *error)
+static live_gateway_client *client_connect(uint16_t port, const char *priorities, int timeout_ms, int *error)
 {
     live_gateway_client *client = calloc(1, sizeof(*client));
     if (!client) { *error = -ENOMEM; return NULL; }
@@ -467,7 +499,8 @@ live_gateway_client *live_gateway_client_connect(uint16_t port, int timeout_ms, 
     *error = -EPROTO;
     if (gnutls_certificate_allocate_credentials(&client->credentials) < 0 ||
         gnutls_init(&client->session, GNUTLS_CLIENT | GNUTLS_NONBLOCK) < 0 ||
-        gnutls_set_default_priority(client->session) < 0 ||
+        (priorities ? gnutls_priority_set_direct(client->session, priorities, NULL)
+                    : gnutls_set_default_priority(client->session)) < 0 ||
         gnutls_credentials_set(client->session, GNUTLS_CRD_CERTIFICATE, client->credentials) < 0) goto failed;
     gnutls_transport_set_int(client->session, client->descriptor);
     int result = tls_handshake(client->session, client->descriptor, timeout_ms, -1, -1, 0, NULL);
@@ -488,6 +521,18 @@ live_gateway_client *live_gateway_client_connect(uint16_t port, int timeout_ms, 
 failed:
     live_gateway_client_free(client);
     return NULL;
+}
+
+live_gateway_client *live_gateway_client_connect(uint16_t port, int timeout_ms, int *error)
+{
+    return client_connect(port, NULL, timeout_ms, error);
+}
+
+live_gateway_client *live_gateway_client_connect_tls(uint16_t port, int minor, int timeout_ms, int *error)
+{
+    if (minor != 2 && minor != 3) { *error = -EINVAL; return NULL; }
+    return client_connect(port, minor == 2 ? "NORMAL:-VERS-ALL:+VERS-TLS1.2" : "NORMAL:-VERS-ALL:+VERS-TLS1.3",
+                          timeout_ms, error);
 }
 
 const char *live_gateway_client_peer_pin(const live_gateway_client *client) { return client->pin; }
