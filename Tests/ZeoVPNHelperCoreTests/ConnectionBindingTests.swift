@@ -454,7 +454,8 @@ struct CountedRequestTests {
         let gate = OpenRequestGate(), health = WaitingHealth()
         let server = BindingListener(gate: gate) { HelperRequestRouter(healthProvider: health) }
         defer { server.listener.invalidate() }
-        let client = try await connect(to: server)
+        // The connection may be used from any thread; its type does not say so.
+        nonisolated(unsafe) let client = try await connect(to: server)
 
         async let reply = perform(client, Self.healthFrame())
         let isInside = await eventually(timeout: .seconds(50)) { health.inside.value == 1 }

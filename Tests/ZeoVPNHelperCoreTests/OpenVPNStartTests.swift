@@ -854,7 +854,7 @@ struct OpenVPNStartConnectionTests {
         proxy.perform(try startFrame(fixture.lease, attempt(1)), channel: ends.runner) { started.add($0, $1) }
         let isChecked = await eventually(timeout: .seconds(50)) { check.hasWaiter }
         let (wasFree, wasIdle) = (isFree(requests), fixture.engines.supervisor.isIdle)
-        check.open()
+        check.release()
         #expect(isChecked && !wasFree && !wasIdle)
         #expect(await eventually(timeout: .seconds(50)) { started.count == 1 })
         #expect(started.code == .invalidArgument)
@@ -883,7 +883,7 @@ struct OpenVPNStartConnectionTests {
         // The router has replied and nobody waits: only the check is left.
         let isUnanswered = await eventually(timeout: .seconds(50)) { isFree(requests) }
         let endedEarly = requests.endIfIdle(mayEnd: { coordinator.hasNothingToLose() }, end: {})
-        check.open()
+        check.release()
         #expect(isChecked && isUnanswered && !endedEarly)
         #expect(await eventually(timeout: .seconds(50)) { requests.endIfIdle(mayEnd: { coordinator.hasNothingToLose() }, end: {}) })
     }
@@ -898,7 +898,7 @@ struct OpenVPNStartConnectionTests {
         fixture.router.connectionInvalidated()
         #expect(await eventually { answers.count == 1 })
         let wasIdle = fixture.engines.supervisor.isIdle
-        check.open()
+        check.release()
         #expect(!wasIdle)
         #expect(await eventually { fixture.engines.supervisor.isIdle })
     }
