@@ -149,17 +149,28 @@ final class RootRouteSliceMulti {
         // Last: the gateway waits only ten seconds for the sign-in, and one
         // that comes earlier stays in its listener's queue.
         if participant.connectionCount > 1, standing != nil {
-            try LaneMessage(kind: .progress, body: Data("next-connection".utf8)).write(to: gateway.channel)
+            do { try LaneMessage(kind: .progress, body: Data("next-connection".utf8)).write(to: gateway.channel) }
+            catch { reportGatewayEnding(gateway); throw error }
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         while !relay.hasConnected && !relay.hasFailed && relay.terminalProgress == nil && ContinuousClock.now < deadline {
             guard !cancellation.isRequested else { throw RootRunFailure.interrupted }
-            guard try agent.child.poll() == nil else { throw journeyFailure("m2-agent-exited-before-connect", relay, as: .childExit) }
-            guard try gateway.child.poll() == nil else { throw journeyFailure("m2-gateway-exited-before-connect", relay, as: .childExit) }
+            guard try agent.child.poll() == nil else {
+                reportGatewayEnding(gateway)
+                throw journeyFailure("m2-agent-exited-before-connect", relay, as: .childExit)
+            }
+            guard try gateway.child.poll() == nil else {
+                reportGatewayEnding(gateway)
+                throw journeyFailure("m2-gateway-exited-before-connect", relay, as: .childExit)
+            }
             Thread.sleep(forTimeInterval: 0.025)
         }
-        guard relay.hasConnected, !relay.hasFailed, relay.terminalProgress == nil else { throw journeyFailure("m2-connect", relay) }
-        try waitForFixedProgress(descriptor: gateway.channel, code: "tunnel-established", lifetime: .seconds(15))
+        guard relay.hasConnected, !relay.hasFailed, relay.terminalProgress == nil else {
+            // The sign-in can have failed because the gateway ended.
+            reportGatewayEnding(gateway)
+            throw journeyFailure("m2-connect", relay)
+        }
+        try waitForTunnel(gateway)
         let launches = environment.processes.launched
         guard launches.count == launchesBefore + 1, let launch = launches.last,
               let process = environment.processes.inspect(launch.pid),
@@ -174,6 +185,37 @@ final class RootRouteSliceMulti {
         try KernelInterfaceSnapshot.read(name).requireHostAddresses([IPAddressLiteral(rawValue: member.tunnelAddress)!], mtu: 1400)
         participant.interface = name
         return name
+    }
+
+    /// The gateway's word that the tunnel stands. Any other whole word can be
+    /// its last one.
+    private func waitForTunnel(_ gateway: (child: LaneChild, channel: Int32)) throws {
+        guard let message = try? LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(15))) else {
+            reportGatewayEnding(gateway)
+            throw AgentReadinessFailure.missingReady
+        }
+        guard message.kind == .progress, message.body == Data("tunnel-established".utf8) else {
+            reportGatewayEnding(gateway, read: message)
+            throw AgentReadinessFailure.malformedReady
+        }
+    }
+
+    /// Writes down the last word of a gateway that ended by itself. Only for a
+    /// case that fails already; what it finds changes nothing in the result.
+    private func reportGatewayEnding(_ gateway: (child: LaneChild, channel: Int32), read first: LaneMessage? = nil) {
+        func ending(_ message: LaneMessage?) -> GatewayEnding? {
+            guard let message, message.kind == .progress else { return nil }
+            return GatewayEnding(text: String(decoding: message.body, as: UTF8.self))
+        }
+        var found = ending(first)
+        // Before it there can be the word that a tunnel stands.
+        for _ in 0..<2 where found == nil {
+            guard let message = try? LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(1))) else { break }
+            found = ending(message)
+        }
+        // A gateway that still runs has no last word.
+        let status = try? gateway.child.poll()
+        if let found { ZeoVPNPrivilegedLane.report("gateway-ending", "observed", found.text) } else if let status, status != nil { ZeoVPNPrivilegedLane.report("gateway-ending", "observed", "reason-unknown") }
     }
 
     /// Disconnects member `index` cooperatively and waits until its runner is
@@ -194,7 +236,7 @@ final class RootRouteSliceMulti {
         while !gone() && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
         guard gone() else { throw RootJourneyFailure.engineTeardown }
         if participant.connectionCount >= participant.member.connections ?? 1 {
-            try stopLaneFixture(gateway.child, channel: gateway.channel)
+            do { try stopLaneFixture(gateway.child, channel: gateway.channel) } catch { reportGatewayEnding(gateway); throw error }
             participant.gateway = nil
             participant.ready = nil
         }

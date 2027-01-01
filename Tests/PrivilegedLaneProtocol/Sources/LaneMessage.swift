@@ -156,6 +156,7 @@ public struct LaneMessage: Sendable {
     }
 
     public static func selfTest() throws {
+        try GatewayEnding.selfTest()
         let valid = try LaneMessage(kind: .setup, body: Data("fixture".utf8))
         let decoded = try decode(valid.encoded())
         guard decoded.kind == valid.kind, decoded.body == valid.body else { throw LaneMessageError.ioFailure }
