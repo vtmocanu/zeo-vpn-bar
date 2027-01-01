@@ -833,6 +833,25 @@ struct NetworkReleaseExecutorTests {
         #expect(rig.journaled(b) == kept && rig.network.snapshot.leases.map(\.leaseID) == [b.id])
     }
 
+    @Test("a key whose removal is still open goes to nobody, though it is empty: a VPN that stays does not take it over")
+    func openRemovalIsNoFreeKey() throws {
+        let rig = try ReleaseRig()
+        let a = try rig.lease(1, profileA), b = try rig.lease(2, profileB)
+        let host = "203.0.113.53/32", other = "198.51.100.0/25"
+        try rig.connect(a, .init(v4: [host, other]))
+        try rig.connect(b, .init(v4: [host, other, "203.0.113.128/25"]))
+        let open = Route(destination: host, gatewayKind: .address, gateway: "192.0.2.1", gatewayIndex: nil, gatewayScope: 0, interfaceIndex: 4,
+                         scoped: false, phase: .removing)
+        #expect(rig.fixture.coordinator.updateProtectionRoutes(leaseID: b.id, attemptID: rig.attemptID(b), routes: [open]))
+        // The write that would prune it fails.
+        rig.fixture.sandbox.fileSystem.inject(.rename, times: 1)
+        let outcome = try rig.release(a)
+        #expect(outcome.takeovers == [.added(b.id, [link(other, b)], replanned: false)])
+        #expect(!adds(rig.routes).contains(link(host, b)) && rig.journaled(b) == [open])
+        let facts = NetworkOwnership.ReleaseFacts(ledger: rig.fixture.coordinator, routes: rig.routes, snapshot: rig.fixture.harness.snapshot)
+        #expect(NetworkOwnership.pruneRemoved(holder: rig.pending(b), facts: facts).isEmpty && rig.journaled(b).isEmpty)
+    }
+
     @Test("a delete without an answer, and then a row like ours from somebody else: it is never deleted; its record goes once the key is empty")
     func identicalRowAfterTimeout() throws {
         let (rig, a, _) = try sharedResolver()

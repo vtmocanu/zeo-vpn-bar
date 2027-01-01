@@ -229,13 +229,18 @@ extension RouteSlicePlan {
         // its row is gone or differs (never a second owner). This lease's own
         // entry or in-flight route keeps the key only when its row is absent
         // or matches; any other row at the key is foreign.
+        // A key whose protection is still being removed is nobody's to take.
         var crossSkipped: [CrossLeasePlan.Skipped] = []
         var kept: [IPPrefix] = []
+        try charge(input.journaledProtections.count)
+        let openRemovals = input.journaledProtections.openRemovals
         for candidate in candidates {
             try charge()
             let rows = rowsAtKey[candidate] ?? []
             if let owned = owners[candidate], owned.owner != me {
                 crossSkipped.append(.init(prefix: candidate, reason: .ownedByOtherProfile(owned.owner)))
+            } else if openRemovals.contains(candidate) {
+                crossSkipped.append(.init(prefix: candidate, reason: .foreignRoute))
             } else if rows.isEmpty {
                 kept.append(candidate)
             } else if let mine = owners[candidate]?.route ?? inFlight[candidate], present(mine) {

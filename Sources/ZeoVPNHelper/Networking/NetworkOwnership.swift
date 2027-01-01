@@ -958,7 +958,9 @@ extension NetworkOwnership.Table {
                 return unresolved(lease.leaseID)
             }
         }
+        let openRemovals = additions.isEmpty ? [] : facts.ledger.allProtectionRoutes().openRemovals
         for route in additions {
+            guard !openRemovals.contains(route.prefix) else { foreign.append(route); continue }
             do {
                 try facts.routes.add(route)
             } catch RouteTableError.exists {
