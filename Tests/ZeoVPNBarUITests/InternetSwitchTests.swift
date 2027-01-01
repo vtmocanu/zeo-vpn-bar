@@ -18,7 +18,7 @@ struct InternetSwitchTests {
         while let effect = effects.first {
             switch effect {
             case .lookUp(_, _, let step): effects = change.lookedUp(step: step, address: address)
-            case .prepare(_, let step), .testThroughTunnel(_, _, _, let step), .take(_, _, let step),
+            case .prepare(_, _, let step), .testThroughTunnel(_, _, _, let step), .take(_, _, let step),
                  .testOrdinaryWay(_, _, _, let step):
                 effects = change.answered(step: step, worked: true)
             case .giveBack(_, let step): effects = change.gaveBack(step: step, proven: true)
@@ -45,7 +45,7 @@ struct InternetSwitchTests {
         let effects = run(&change, change.choose(a, connected: first))
         let c = connection(first)
         #expect(effects == [
-            lookUp(first, 1), .prepare(c, step: 2), .testThroughTunnel(c, .apple, address, step: 3),
+            lookUp(first, 1), .prepare(c, address, step: 2), .testThroughTunnel(c, .apple, address, step: 3),
             .take(c, preparation: 2, step: 4), .testOrdinaryWay(c, .apple, address, step: 5),
         ])
         #expect(change.phase == .through && change.chosen == a)

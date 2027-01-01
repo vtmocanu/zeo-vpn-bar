@@ -56,7 +56,7 @@ struct InternetSwitch: Equatable, Sendable {
         /// ``InternetTestPage/canTest(_:attached:servers:)`` accepts.
         case lookUp(Connection, InternetTestPage, step: Int)
         /// The route that lets the test use the tunnel before anything moves.
-        case prepare(Connection, step: Int)
+        case prepare(Connection, IPAddressLiteral, step: Int)
         case testThroughTunnel(Connection, InternetTestPage, IPAddressLiteral, step: Int)
         /// `preparation` is the step of the ``prepare`` that the tested move
         /// uses up: the caller names the helper's request of that step, and the
@@ -214,7 +214,7 @@ struct InternetSwitch: Equatable, Sendable {
             return []
         }
         (address, held, preparation) = (found, connection, step + 1)
-        return next(.preparing) { .prepare(connection, step: $0) }
+        return next(.preparing) { .prepare(connection, found, step: $0) }
     }
 
     /// Whether the helper has proven that nothing of what was asked is left. A
