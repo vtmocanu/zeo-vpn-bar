@@ -262,7 +262,7 @@ tasks:
       - Scripts/renew-app-profile.sh {{if eq (.UPDATE | default "0") "1"}}--update{{end}}
 
   app:build-live:
-    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_OPENVPN=1 or proof for a test build with the OpenVPN engine)
+    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_OPENVPN=1 for a test build with the OpenVPN engine)
     cmds:
       - Scripts/build-live-app.sh
 
