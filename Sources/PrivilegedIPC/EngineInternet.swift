@@ -31,7 +31,10 @@ public struct EngineInternetRequest: ~Copyable, Sendable {
 
 /// The app counts its requests up, for each attempt from 1. The helper keeps
 /// only the last one it took: the same number again starts nothing, a lower
-/// one is refused.
+/// one is refused. Only the answer `starting` takes a number; after
+/// `unchanged` or a refusal it is still free. An `off` during an `on` is the
+/// running request at once, and its result replaces that of the `on`, so an
+/// app that reads a higher number than its own knows that it was replaced.
 public struct InternetRequestNumber: RawRepresentable, Comparable, Hashable, Sendable {
     public static let first = InternetRequestNumber(value: 1)
 
@@ -78,6 +81,9 @@ public enum EngineInternetResult: Equatable, Sendable {
 
 /// `network.internet` in the status of a VPN.
 public struct EngineInternetReport: Equatable, Sendable {
+    /// What the helper last proved. During an `on` it stays `none` until all
+    /// routes are read back; during an `off` it stays `on` until the first one
+    /// is taken away, and is `unknown` from then on.
     public enum State: String, CaseIterable, Sendable {
         /// This VPN does not carry the internet traffic.
         case none
@@ -110,6 +116,8 @@ public struct EngineInternetReport: Equatable, Sendable {
     public enum Reason: String, CaseIterable, Sendable {
         /// The VPN is not up, reconnects, or has another tunnel now.
         case notConnected
+        /// This Mac has no default route on a real interface.
+        case noNetwork
         /// The server does not offer to carry all traffic.
         case noOffer
         /// The server leaves ranges out.
@@ -121,7 +129,8 @@ public struct EngineInternetReport: Equatable, Sendable {
         /// No way to a VPN server or a DNS server of this Mac is proven that
         /// goes around every tunnel of Zeo.
         case noWayAround
-        /// More ways around would be needed than one VPN may hold.
+        /// More ways around would be needed than one VPN, or all together, may
+        /// hold.
         case tooManyWaysAround
         /// A local range, such as the attached network, has no route of its
         /// own, so its traffic would go into the VPN.
@@ -134,6 +143,10 @@ public struct EngineInternetReport: Equatable, Sendable {
         /// The helper could not write down what it was about to do.
         case notRecorded
         case outOfTime
+        /// The connection of the app that asked was gone before the end.
+        case appGone
+        /// An `off` stopped it.
+        case replaced
     }
 
     /// Why the helper gave the traffic back by itself, with the VPN still up.
@@ -143,7 +156,8 @@ public struct EngineInternetReport: Equatable, Sendable {
         /// One of its routes was gone.
         case routeLost
         case routesUnreadable
-        /// The way around to a server was gone.
+        /// The way around to a VPN server or a DNS server was gone, or none
+        /// could be made for a new one.
         case wayAroundLost
         /// A local range had no route of its own any more.
         case localRangeMissing

@@ -138,8 +138,9 @@ struct EngineInternetCodecTests {
             == #"{"givenBack":"offerGone","last":{"number":3,"outcome":"done","reason":null},"running":null,"state":"none"}"#)
         #expect(Report.State.allCases.map(\.rawValue) == ["none", "on", "unknown", "cleanupPending"])
         #expect(Report.Reason.allCases.map(\.rawValue) == [
-            "notConnected", "noOffer", "serverLeavesOut", "userLeavesOut", "heldByAnother", "cleanupPending", "noWayAround", "tooManyWaysAround",
+            "notConnected", "noNetwork", "noOffer", "serverLeavesOut", "userLeavesOut", "heldByAnother", "cleanupPending", "noWayAround", "tooManyWaysAround",
             "localRangeMissing", "routeTaken", "routesUnreadable", "routeFailed", "notRecorded", "outOfTime",
+            "appGone", "replaced",
         ])
         #expect(Report.GivenBack.allCases.map(\.rawValue) == ["offerGone", "routeLost", "routesUnreadable", "wayAroundLost", "localRangeMissing"])
         let all = allReports()

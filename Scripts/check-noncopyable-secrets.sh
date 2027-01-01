@@ -83,6 +83,7 @@ secret_types=(
     PrivilegedIPC:EngineStatusRequest
     PrivilegedIPC:EngineStopRequest
     PrivilegedIPC:EngineReconnectRequest
+    PrivilegedIPC:EngineInternetRequest
     PrivilegedIPC:DNSApproveRequest
     PrivilegedIPCCodec:RequestFrameDecodeResult
     PrivilegedIPCCodec:EngineStartFrame
