@@ -771,7 +771,14 @@ enum StalledAt: CaseIterable, Sendable { case signIn, repair }
         #expect(ending.repairs == 0)
         // Nothing came after that one request.
         #expect(seen.repairs == 0 && seen.repaired == 0 && seen.logouts == 0)
-        #expect(seen.empty == 0 && seen.refusedTLS == 0 && seen.unfinished == 0)
+        #expect(seen.leftWithCookie == 0)
+        if seen.empty + seen.refusedTLS + seen.unfinished > 0 {
+            print("Connections left after the stop, \(kind): empty \(seen.empty), TLS left \(seen.refusedTLS), no request \(seen.unfinished): "
+                + ending.trace.suffix(40).joined(separator: " "))
+        }
+        #expect(seen.empty == 0)
+        #expect(seen.refusedTLS == 0)
+        #expect(seen.unfinished == 0)
         #expect(!ending.showsSecret)
     }
 }
