@@ -442,6 +442,15 @@ took. The case does not show an encrypted question, one over TCP that is cut in
 two packets, the app's window or the
 output of `zeovpn`.
 
+Seen on 1 January 2027: with the server answering, a name of the VPN was
+answered, and the question for the other name was seen outside the tunnel. Its
+answer came at once as "no data", which the case did not count as an answer,
+so the case ended as not decided. While the server was silent, the warning came
+in its time, and a name of the VPN ended after 30 seconds without an address
+(`getaddrinfo` said "no such host", which is only measured); after the server
+answered again, the name did too. The other name was not asked during the
+silence, so that part has not run.
+
 ### Approved names lane case (passed 1 January 2027)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases names-approved`
