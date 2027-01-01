@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import OpenVPNChannel
 import os
@@ -60,14 +61,40 @@ struct RunnerChannelTests {
         #expect(isOver)
     }
 
-    /// The session hangs up when it is stopped.
+    /// The session hangs up when it is stopped. Half of a question's length is
+    /// sent first: once it is gone from the channel, the reader has it and waits
+    /// for the rest.
     @Test func hangingUpEndsTheWaitForAQuestion() async throws {
         let (channel, runner) = try #require(RunnerChannel.pair())
-        let wait = Task { await channel.question(within: .seconds(600)) == nil }
-        let clock = ContinuousClock.now
+        let appEnd = try #require(Mirror(reflecting: channel).children.first { $0.label == "descriptor" }?.value as? Int32)
+        let runnerEnd = runner.fileDescriptor
+        try #require(send(runnerEnd, [0, 0] as [UInt8], 2, 0) == 2)
+        let reading = Task { await channel.question(within: .seconds(600)) == nil }
+        // Ends a test that fails: the other end closes, which the reader sees.
+        let deadline = Task {
+            do { try await Task.sleep(for: .seconds(20)) } catch { return false }
+            OpenVPNChannel.hangUp(runnerEnd)
+            return true
+        }
+        var byte: UInt8 = 0
+        var failure: Int32 = 0
+        while failure == 0 {
+            switch recv(appEnd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) {
+            case 1:
+                // A cancelled test also goes on to the end, so that the deadline
+                // never uses the number of a channel that is closed.
+                do { try await Task.sleep(for: .milliseconds(2)) } catch { failure = ECANCELED }
+            case 0: failure = ECONNRESET
+            default: failure = errno
+            }
+        }
+        // Open and empty, not closed.
+        #expect(failure == EAGAIN)
         channel.hangUp()
-        #expect(await wait.value)
-        #expect(ContinuousClock.now - clock < .seconds(20))
+        #expect(await reading.value)
+        deadline.cancel()
+        let isTooLate = await deadline.value
+        #expect(!isTooLate)
         try runner.close()
     }
 }
