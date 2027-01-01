@@ -159,7 +159,10 @@ fetch_sources() {
 # pinned archive.
 check_licenses() {
     local extracted="$1" index component source relative present
-    present="$(cd "${licenses%/*}" && find licenses notices ! -type d -print | LC_ALL=C sort)"
+    # A link would not be compared below.
+    present="$(cd "${licenses%/*}" && find licenses notices ! -type d ! -type f -print)"
+    [[ -z "$present" ]] || fail "a licence text or notice is not a regular file: $present"
+    present="$(cd "${licenses%/*}" && find licenses notices -type f -print | LC_ALL=C sort)"
     [[ "$present" == "$(printf '%s\n' "${legal_texts[@]}")" ]] \
         || fail 'the licence texts and notices are not exactly the expected files'
     for index in "${!pin_names[@]}"; do
