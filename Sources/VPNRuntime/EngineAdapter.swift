@@ -56,6 +56,8 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     /// The server said that it ends the connection, or a time without use that
     /// was agreed with it is over.
     case serverEnded
+    /// After a reconnect the server gave another address or other settings.
+    case networkSettingsChanged
     /// The helper could not apply or keep the route plan; the report's
     /// failure token says why.
     case networkApplyFailed

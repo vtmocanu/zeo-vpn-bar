@@ -157,6 +157,34 @@ candidate="$(mutant ExtraHelper)"
 cp "$candidate/$runner_path" "$candidate/Contents/Helpers/extra"
 expect_rejected "$candidate" 'Contents/Helpers holds something other than the runner and the command-line tool' 'extra file beside the runner'
 
+# The settings that the app is built from, each time with one line too many.
+settings="$temp_dir/settings"
+mkdir -p "$settings/ZeoVPNBar.xcodeproj" "$settings/Packages/OpenVPNRunner" "$settings/Configurations"
+cp "$root/Packages/OpenVPNRunner/Package.swift" "$settings/Packages/OpenVPNRunner/"
+reset_settings() {
+    cp "$root/Package.swift" "$settings/"
+    cp "$root/ZeoVPNBar.xcodeproj/project.pbxproj" "$settings/ZeoVPNBar.xcodeproj/"
+    cp "$root/Configurations/Base.xcconfig" "$settings/Configurations/"
+}
+reset_settings
+"$root/Scripts/verify-app-bundle.sh" --settings "$settings" >"$log" 2>&1 || fail "the settings as they are were refused: $(cat "$log")"
+expect_settings_rejected() {
+    local file="$1" line="$2" message="$3"
+    printf '%s\n' "$line" >>"$settings/$file"
+    if "$root/Scripts/verify-app-bundle.sh" --settings "$settings" >"$log" 2>&1; then fail "the settings were accepted with: $line"; fi
+    grep -F -- "$message" "$log" >/dev/null || fail "the settings with \"$line\" failed elsewhere: $(cat "$log")"
+    reset_settings
+}
+part='the app is built with a part of the OpenVPN engine'
+expect_settings_rejected Package.swift '// .product(name: "OpenVPNRunner", package: "Other")' "$part"
+expect_settings_rejected ZeoVPNBar.xcodeproj/project.pbxproj '/* OpenVPNRunner */ = {isa = PBXNativeTarget; };' "$part"
+expect_settings_rejected ZeoVPNBar.xcodeproj/project.pbxproj 'path = SignedOpenVPNRunner/other;' "$part"
+expect_settings_rejected Configurations/Base.xcconfig 'OTHER_LDFLAGS = -lssl' "$part"
+for line in 'ZEO_OPENVPN_ENGINE = YES' 'ZEO_OPENVPN_ENGINE[arch=arm64] = YES' 'ZEO_OPENVPN_ENGINE[sdk=macosx*][arch=arm64]=YES'; do
+    expect_settings_rejected Configurations/Base.xcconfig "$line" 'the settings switch the OpenVPN engine on'
+done
+expect_settings_rejected ZeoVPNBar.xcodeproj/project.pbxproj '"ZEO_OPENVPN_ENGINE[arch=arm64]" = YES;' 'the settings switch the OpenVPN engine on'
+
 # The OpenVPN engine in a build without it: its library or its OpenSSL in a
 # program of the app, and in a file at any other place, its licence texts, its
 # runner, and the mark of its proof mode.

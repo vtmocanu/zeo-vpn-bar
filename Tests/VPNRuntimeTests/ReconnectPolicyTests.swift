@@ -4,6 +4,7 @@ import VPNRuntime
 
 private let eligible: [RuntimeFailureCause] = [
     .gatewayUnreachable, .serverNotAnswering, .serverLost, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect,
+    .networkSettingsChanged,
 ]
 
 private let ineligible: [RuntimeFailureCause] = [

@@ -20,7 +20,8 @@ public struct OpenVPNStart: ~Copyable {
     /// What the server asked in an earlier run. `code` is the answer to it, and
     /// there is no password.
     public var question: SecretBytes?
-    public var cipher: OpenVPN.Cipher = .aes256GCM
+    /// For a server that names none. Nil when the profile does not know it.
+    public var cipher: OpenVPN.Cipher?
     /// The user accepted the warning about AES-CBC for this profile.
     public var allowsCBC = false
     public var digest: OpenVPN.Digest = .sha1

@@ -558,6 +558,8 @@ actor OpenVPNSession: EngineSession {
         case (.engineExited, .handshake?): .handshakeFailed
         case (.engineExited, .endedByServer?): .serverEnded
         case (.engineExited, .invalidConfiguration?): .importUnusable
+        // The runner compares all settings, not only the address.
+        case (.ipChangedOnReconnect, _): .networkSettingsChanged
         default: EngineFailureReason(status.exitReason)
         }
     }

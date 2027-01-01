@@ -10,6 +10,7 @@ What was tried, on 30 December 2026: steps 1 to 4 in a fresh copy of the source,
 - **The app is for the Mac that built it.** Do not pass it on to others.
 - **One Zeo per Mac.** The helper's name, the profile folder and the folder for the `zeovpn` tool are the same in every build. Do not run two copies.
 - **The app applies the VPN's routes that pass its checks. It uses the VPN's names only after you have approved them:** connect the VPN and choose Review… on its page. Zeo asks again when the names, the DNS servers, the VPN server or its key change. See [Approve a VPN's names](approve-names.md). Until then names are looked up with the DNS that your Mac already uses, which may not know the VPN's internal names. Routes and DNS servers of your own are in the editor; see [Usage](usage.md#profiles).
+- **Not fully tested yet:** the code that installs a VPN's routes and uses its names is now in every build. The tests of this version that need administrator rights have not run yet.
 - **The helper runs as root.** Read what you build, and build only commits from this repository's `main` branch.
 
 ## What you need
@@ -81,10 +82,10 @@ If the task still finds no valid profile, stop here: the next step cannot work w
 ```bash
 export ZEOVPN_LIVE_SHA="$(git rev-parse HEAD)"
 export ZEOVPN_LIVE_RUN="run-$(date +%Y%m%d-%H%M)"
-task app:build-live
+ZEOVPN_OPENVPN=0 task app:build-live
 ```
 
-The first build takes longer, because it also builds OpenConnect. The task checks the signatures, the identifiers and the profile, and stops if one does not fit. The finished app is here:
+`ZEOVPN_OPENVPN=0` makes sure that you get the normal app, also if your shell has another value set. The first build takes longer, because it also builds OpenConnect. The task checks the signatures, the identifiers and the profile, and stops if one does not fit. The finished app is here:
 
 ```bash
 open ".build/live-app/$ZEOVPN_LIVE_SHA/$ZEOVPN_LIVE_RUN/DerivedData/Build/Products/Integration"

@@ -37,6 +37,35 @@ if [[ "${1:-}" == '--release-package' ]]; then
     exit 0
 fi
 
+# Nothing that the app is built from may link the OpenVPN engine: the root
+# package, the project and its settings below the given folder. The project names
+# the runner as a file that Scripts/build-openvpn-runner.sh made, and leaves it
+# out unless ZEO_OPENVPN_ENGINE is YES, which no settings file may say.
+stack_names='\.deps/openvpn|zeo-vpn-bar/openvpn/|OpenVPNRunner|COpenVPN|openvpn3client'
+openssl_names='lib(ssl|crypto)([.0-9]*)\.(a|dylib|tbd)|-l ?"?(ssl|crypto)([^a-z]|$)|linkedLibrary\("(ssl|crypto)"'
+# The one place where the runner's name may stand: the signed copy of that file.
+signed_copy='SignedOpenVPNRunner/io\.github\.vtmocanu\.zeo-vpn-bar\.openvpn-runner'
+check_settings() {
+    local root="$1" files text switches status=0
+    files=("$root/Package.swift" "$root/ZeoVPNBar.xcodeproj/project.pbxproj" "$root"/Configurations/*.xcconfig)
+    grep -qE "$stack_names" "$root/Packages/OpenVPNRunner/Package.swift" \
+        || fail 'the search for the OpenVPN stack does not find it in its own package'
+    text="$(sed -E "s#$signed_copy##g" "${files[@]}")" || fail 'the settings of the app cannot be read'
+    grep -E "$stack_names|$openssl_names" <<<"$text" >&2 || status=$?
+    [[ "$status" -eq 1 ]] || fail 'the app is built with a part of the OpenVPN engine, or its settings cannot be read'
+    # Also with a condition, such as [arch=arm64], and in quotes.
+    switches="$(grep -hE 'ZEO_OPENVPN_ENGINE(\[[^]]*\])*"?[[:space:]]*=' "${files[@]}")" \
+        || fail 'the switch of the OpenVPN engine is missing from the settings'
+    [[ "$switches" == 'ZEO_OPENVPN_ENGINE = NO' ]] || fail 'the settings switch the OpenVPN engine on'
+}
+# `--settings <folder>`: only this check, for its own controls.
+if [[ "${1:-}" == '--settings' ]]; then
+    [[ "$#" -eq 2 ]] || fail 'usage: verify-app-bundle.sh --settings <folder>'
+    check_settings "$2"
+    printf '%s\n' 'Settings check passed.'
+    exit 0
+fi
+
 # `--openvpn` or `--openvpn-proof` (first): a bundle with the OpenVPN engine
 # (PRD #125), and one that also has the mode for its root proof. Every other caller gets the default, which refuses both.
 openvpn=NO
@@ -382,21 +411,8 @@ diff -r "$repository_root/ThirdParty/licenses" "$bundled_licenses/licenses" >/de
     || fail 'bundled licence texts are missing or differ from ThirdParty/licenses'
 
 # The OpenVPN engine (PRD #125) is in the bundle only when the caller asks for
-# it, and then only in its runner. First, nothing that the app is built from may
-# link it: the root package, the project and its settings. The project names the
-# runner as a file that Scripts/build-openvpn-runner.sh made, and leaves it out
-# unless ZEO_OPENVPN_ENGINE is YES, which no settings file may say.
-stack_names='\.deps/openvpn|zeo-vpn-bar/openvpn/|Packages/OpenVPNRunner|COpenVPN|openvpn3client'
-openssl_names='lib(ssl|crypto)([.0-9]*)\.(a|dylib|tbd)|-l ?"?(ssl|crypto)([^a-z]|$)|linkedLibrary\("(ssl|crypto)"'
-grep -qE "$stack_names" "$repository_root/Packages/OpenVPNRunner/Package.swift" \
-    || fail 'the search for the OpenVPN stack does not find it in its own package'
-status=0
-grep -nE "$stack_names|$openssl_names" "$repository_root/Package.swift" "$repository_root/ZeoVPNBar.xcodeproj/project.pbxproj" \
-    "$repository_root"/Configurations/*.xcconfig >&2 || status=$?
-[[ "$status" -eq 1 ]] || fail 'the app is built with a part of the OpenVPN engine, or its settings cannot be read'
-switches="$(grep -hE 'ZEO_OPENVPN_ENGINE[[:space:]]*=' "$repository_root/ZeoVPNBar.xcodeproj/project.pbxproj" "$repository_root"/Configurations/*.xcconfig)" \
-    || fail 'the switch of the OpenVPN engine is missing from the settings'
-[[ "$switches" == 'ZEO_OPENVPN_ENGINE = NO' ]] || fail 'the settings switch the OpenVPN engine on'
+# it, and then only in its runner. First, what the app is built from.
+check_settings "$repository_root"
 for binary in "$app_executable" "$helper" "${runners[@]}" "$cli"; do
     for arch in arm64 x86_64; do
         # Only the indented lines are libraries; the first line is the program's path.

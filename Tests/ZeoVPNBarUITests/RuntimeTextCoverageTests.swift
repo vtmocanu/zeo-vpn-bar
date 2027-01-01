@@ -19,7 +19,7 @@ struct RuntimeTextCoverageTests {
             .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .ipChangedOnReconnect,
             .sessionRejected, .invalidAuthResult, .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld,
             .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .serverNotAnswering, .serverLost,
-            .handshakeFailed, .serverEnded, .exclusionUnreadable(range: nil)]
+            .handshakeFailed, .serverEnded, .networkSettingsChanged, .exclusionUnreadable(range: nil)]
         let errors: [RuntimeError] = [.backendNotInstalled(.openConnect), .backendNotInstalled(.openVPN),
             .profileNotFound, .profileDeletionInProgress, .attemptInProgress, .helperRemovalInProgress, .appQuitting,
             .startWithdrawn, .cleanupOwed,
@@ -33,5 +33,8 @@ struct RuntimeTextCoverageTests {
         #expect(UIText.runtime(.staleAttempt).contains("ended"))
         #expect(RuntimeText.failure(.sessionRejected).contains("sign in again"))
         #expect(RuntimeText.failure(.samlRequired).contains("not supported"))
+        // OpenConnect ends this way only for another address, OpenVPN for any other setting too.
+        #expect(!FailureCopy(.ipChangedOnReconnect).explanation.contains("settings"))
+        #expect(FailureCopy(.networkSettingsChanged).explanation.contains("other network settings"))
     }
 }
