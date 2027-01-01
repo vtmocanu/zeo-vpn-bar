@@ -39,6 +39,21 @@ stack_libraries=(openvpn3client ssl crypto lz4)
 # the loop never ends.
 library_defines=(ASIO_STANDALONE USE_ASIO HAVE_LZ4 USE_OPENSSL USE_TUN_BUILDER
     OPENVPN_CORE_API_VISIBILITY_HIDDEN OPENVPN_IO_REQUIRES_STOP)
+# Every text under ThirdParty/openvpn, sorted: one that is gone must not pass.
+legal_texts=(
+    licenses/asio/asio/COPYING
+    licenses/asio/asio/LICENSE_1_0.txt
+    licenses/lz4/lib/LICENSE
+    licenses/openssl/LICENSE.txt
+    licenses/openvpn3/LICENSE.md
+    licenses/openvpn3/LICENSES/LicenseRef-Unicode-CVTUTF.txt
+    licenses/openvpn3/LICENSES/MPL-2.0.txt
+    notices/openssl/crypto/LPdir_unix.c.txt
+    notices/openssl/crypto/seed/seed.c.txt
+    notices/openssl/crypto/x509/v3_pci.c.txt
+    notices/openssl/include/internal/o_dir.h.txt
+    notices/openssl/include/openssl/seed.h.txt
+)
 frameworks=(CoreFoundation IOKit CoreServices SystemConfiguration)
 
 fail() {
@@ -143,7 +158,10 @@ fetch_sources() {
 # Every committed licence text must equal the file at the same path in the
 # pinned archive.
 check_licenses() {
-    local extracted="$1" index component source relative
+    local extracted="$1" index component source relative present
+    present="$(cd "${licenses%/*}" && find licenses notices ! -type d -print | LC_ALL=C sort)"
+    [[ "$present" == "$(printf '%s\n' "${legal_texts[@]}")" ]] \
+        || fail 'the licence texts and notices are not exactly the expected files'
     for index in "${!pin_names[@]}"; do
         component="${pin_names[$index]}"
         source="$extracted/${pin_directories[$index]}"

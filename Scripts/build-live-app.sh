@@ -39,6 +39,10 @@ verify_run() {
     git -C "$root" archive "$sha" | tar -x -C "$temporary/reviewed" || return 1
     "$snapshot" --tree "$root" "$sha" "$temporary/reviewed" || return 1
     "$temporary/reviewed/Scripts/verify-signed-artifacts.sh" --live "$app" "$log" "$output/app.provisionprofile" "$source/Configurations/LocalSigning.xcconfig" "$mode" || return 1
+    # The signed file in the app, not the one that the build script looked at.
+    if [[ "$mode" != normal ]]; then
+        "$temporary/reviewed/Scripts/check-openvpn-runner.sh" "$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner" || return 1
+    fi
     "$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" "$output/app.provisionprofile" "$mode" "$log" >"$temporary/seal.txt" || return 1
     cmp -s "$output/artifact-seal.txt" "$temporary/seal.txt" || fail 'built artifact or signing copy differs from its receipt'
 }
@@ -59,8 +63,8 @@ if [[ "${1:-}" == '--verify' ]]; then
     [[ -f "$output/source-sha" && "$(cat "$output/source-sha")" == "$sha" ]] \
         || fail 'build source SHA record is missing or different'
     read_mode
-    # An explicit request must match the recorded mode; the record decides.
-    [[ -z "${ZEOVPN_OPENVPN:-}" || "$requested" == "$mode" ]] \
+    # Unset asks for a normal run here, too, so no test build passes unnoticed.
+    [[ "$requested" == "$mode" ]] \
         || fail "requested $requested mode, but this run was built in $mode mode"
     printf 'Verifying live app at %s (run %s) in %s mode.\n' "$sha" "$run" "$mode"
     verify_run

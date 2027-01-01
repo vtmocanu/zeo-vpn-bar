@@ -355,6 +355,7 @@ extension AppModel {
         case .serverCompression: return "serverCompression"
         case .handshakeFailed: return "handshakeFailed"
         case .serverEnded: return "serverEnded"
+        case .networkSettingsChanged: return "networkSettingsChanged"
         case .exclusionUnreadable: return "exclusionUnreadable"
         case .networkApplyFailed: return "networkApplyFailed"
         case .routeSliceBusy: return "routeSliceBusy"

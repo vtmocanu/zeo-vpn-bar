@@ -744,6 +744,7 @@ struct OpenVPNSessionTests {
         (.engineExited, .serverTooOld, .serverTooOld), (.engineExited, .serverCompression, .serverCompression),
         (.engineExited, .handshake, .handshakeFailed), (.engineExited, .endedByServer, .serverEnded),
         (.engineExited, .invalidConfiguration, .importUnusable), (.engineExited, .other, .engineExited),
+        (.ipChangedOnReconnect, .settingsChanged, .networkSettingsChanged), (.ipChangedOnReconnect, .oldCipher, .networkSettingsChanged),
         (.helperStopped, .endedByServer, .helperStopped), (.engineCrashed, .handshake, .engineCrashed),
         // A note never changes the helper's reason into another one.
         (.helperStopped, .noCommonCipher, .helperStopped), (.engineCrashed, .noAnswer, .engineCrashed),

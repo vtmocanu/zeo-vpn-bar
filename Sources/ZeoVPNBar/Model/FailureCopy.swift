@@ -94,6 +94,8 @@ struct FailureCopy: Equatable, Sendable {
         case .invalidMetadata:
             self.init("The network settings for this connection could not be used.", "If this keeps happening, ask your VPN administrator.")
         case .ipChangedOnReconnect:
+            self.init("The tunnel's address changed when the engine reconnected.", Self.tryAgain)
+        case .networkSettingsChanged:
             self.init("The VPN's address or other network settings changed when it reconnected.", Self.tryAgain)
         case .sessionRejected:
             self.init("The gateway rejected the VPN session.", "Try again to start a new sign-in.")

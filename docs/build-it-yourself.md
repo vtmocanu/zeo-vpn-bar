@@ -82,10 +82,10 @@ If the task still finds no valid profile, stop here: the next step cannot work w
 ```bash
 export ZEOVPN_LIVE_SHA="$(git rev-parse HEAD)"
 export ZEOVPN_LIVE_RUN="run-$(date +%Y%m%d-%H%M)"
-task app:build-live
+ZEOVPN_OPENVPN=0 task app:build-live
 ```
 
-The first build takes longer, because it also builds OpenConnect. The task checks the signatures, the identifiers and the profile, and stops if one does not fit. The finished app is here:
+`ZEOVPN_OPENVPN=0` makes sure that you get the normal app, also if your shell has another value set. The first build takes longer, because it also builds OpenConnect. The task checks the signatures, the identifiers and the profile, and stops if one does not fit. The finished app is here:
 
 ```bash
 open ".build/live-app/$ZEOVPN_LIVE_SHA/$ZEOVPN_LIVE_RUN/DerivedData/Build/Products/Integration"

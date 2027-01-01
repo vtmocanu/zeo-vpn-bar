@@ -69,6 +69,7 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case serverCompression
     case handshakeFailed
     case serverEnded
+    case networkSettingsChanged
     /// The range in the server's own words, which are untrusted text.
     case exclusionUnreadable(range: String?)
     case networkApplyFailed
@@ -109,6 +110,7 @@ public enum RuntimeFailureCause: Equatable, Sendable {
         case .serverCompression: self = .serverCompression
         case .handshakeFailed: self = .handshakeFailed
         case .serverEnded: self = .serverEnded
+        case .networkSettingsChanged: self = .networkSettingsChanged
         case .networkApplyFailed: self = .networkApplyFailed
         case .routeSliceBusy: self = .routeSliceBusy
         }

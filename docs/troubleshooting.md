@@ -177,7 +177,7 @@ The profile's row, its page and `zeovpn status` give the reason:
 - **Gave up after 5 tries.** The gateway stayed unreachable. Connect when the network is back.
 - **An hourly limit.** A profile gets at most 10 automatic tries and 2 automatic sign-in attempts in an hour, so that a connection that keeps dropping does not send request after request to your phone. Connecting by hand still works.
 - **Cleanup is not confirmed.** The app could not confirm that the helper released the last connection. If the profile shows Retry (Retry Cleanup on its page), use it, then connect.
-- **Not reconnecting after this failure.** Only these causes are retried: the gateway or server could not be reached or was lost, the route to it was unusable, the VPN stopped passing data, or the VPN's address or other network settings changed when it reconnected.
+- **Not reconnecting after this failure.** Only these causes are retried: the gateway or server could not be reached or was lost, the route to it was unusable, the VPN stopped passing data, or the tunnel's address changed when it reconnected (for OpenVPN, also when other network settings changed).
 - **The sign-in needs you.** Answer the prompt; the attempt goes on.
 - **Connect was not available or was refused**, for example because the helper is not ready.
 
