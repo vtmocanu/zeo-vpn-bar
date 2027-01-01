@@ -217,7 +217,10 @@ struct RouteSliceDNSPlanTests {
         #expect(try RouteSliceDNSPlan.make(input(shown)) == searchOnly)
         #expect(EngineSupervisor.sameDNSPolicy(shown, try metadata(servers: ["198.51.100.53"], overflow: .searchDomains, unused: ["other.test"])))
         #expect(EngineSupervisor.sameRoutePolicy(shown, try metadata(servers: ["198.51.100.53"], overflow: .searchDomains)))
-        #expect(!EngineSupervisor.sameDNSPolicy(shown, try metadata(servers: ["198.51.100.53"])))
+        // Nor do they come or go as a change of the names in use; a name that was cut off does.
+        #expect(EngineSupervisor.sameDNSPolicy(shown, m) && EngineSupervisor.sameDNSPolicy(m, shown))
+        #expect(!EngineSupervisor.sameDNSPolicy(shown, try metadata(servers: ["198.51.100.53"], overflow: [.searchDomains, .splitDNSDomains])))
+        #expect(!EngineSupervisor.sameDNSPolicy(shown, try metadata(servers: ["198.51.100.53"], domains: ["b.test"], overflow: .searchDomains)))
         #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(m, helperTunnels: [8])) }
         #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(m, tunnelIndex: 0, helperTunnels: [0])) }
         #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(m, hosts: ["198.51.100.201"])) }

@@ -1408,7 +1408,8 @@ struct RouteSliceScopedDNSTests {
         let next: EngineNetworkMetadata = switch change {
         case 1: try routedMetadata(dns: ["198.51.100.53", "198.51.100.54"], split: ["corp.test"])
         case 2: try routedMetadata(split: ["corp.test"], defaultDomain: "corp.test")
-        case 3: try routedMetadata(overflow: [.searchDomains], split: ["corp.test"])
+        // Names were cut off. Unused search names alone change nothing: unusedNamesAtAReconnect.
+        case 3: try routedMetadata(overflow: [.splitDNSDomains], split: ["corp.test"])
         default: try routedMetadata(split: ["corp.test"])
         }
         runner.push(.reconnecting)
@@ -2074,14 +2075,93 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.store.keys.count == 2 && sliceStatus(rig.fixture, a, attempt: 3)?.network?.dnsHold == nil)
     }
 
-    @Test("beside a name both want, one that lies inside another VPN's still holds them all")
-    func pilotSameAndNestedName() async throws {
-        let rig = try DNSFixture()
-        try rig.grant(second: (["203.0.113.153"], ["corp.test", "a." + "corp.test", "lab.test"]))
+    @Test("a name above, below or the same as the first VPN's is left out of the later one and named; its other names go in", arguments: [
+        ("lab.test", ["a.lab.test"]), ("a.lab.test", ["lab.test"]), ("lab.test", ["lab.test"]),
+        ("lab.test", ["lab.test", "a.lab.test", "b.a.lab.test"]), ("b.a.lab.test", ["lab.test", "a.lab.test"]),
+    ])
+    func pilotNestedNames(first: String, leftOut: [String]) async throws {
+        // One that only ends with the same letters, and one beside the first VPN's name under the same one, do not compete.
+        let others = ["mylab.test", "c.lab.test"].filter { $0 != "c.lab.test" || first == "a.lab.test" }
+        let rig = try DNSFixture(alsoRendered: [first], renderedForSecond: others)
+        try rig.grant(domains: [first], second: (["203.0.113.153"], leftOut + others))
         twoProfiles(rig)
-        _ = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: ["corp.test"]))
-        let b = try await startOtherWithDNS(rig, launch: 1, domain: "corp.test", also: ["a." + "corp.test", "lab.test"])
-        #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network?.dnsHold == .namesHeld && rig.store.keys.count == 1)
+        let (a, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: [first]))
+        // In use before the later one connects. On a busy Mac that one can otherwise be ready first.
+        #expect(await eventually { rig.status(a)?.network?.dns == .configured })
+        let kept = try #require(rig.store.keys.first), entry = rig.store.value(kept)
+        let b = try await startOtherWithDNS(rig, launch: 1, domain: leftOut[0], also: Array(leftOut.dropFirst()) + others)
+        func later() -> EngineNetworkReport? { sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network }
+        #expect(await eventually { later()?.dns == .configured })
+        let report = try #require(later())
+        #expect(report.dnsHold == nil && report.dnsPlan?.matchDomainCount == others.count)
+        #expect(Set(report.dnsSkippedDomains.map(\.domain.rawValue)) == Set(leftOut))
+        #expect(report.dnsSkippedDomains.allSatisfy { $0.reason == .heldByOtherVPN })
+        let own = try #require(rig.store.keys.first { $0 != kept })
+        let rest = try ResolverEntry(servers: [address("203.0.113.153")], matchDomains: others.map { DNSDomain(rawValue: $0)! }, interfaceName: nil)
+        #expect(rig.store.keys.count == 2 && rig.store.value(own) == .entry(rest))
+        #expect(rig.store.value(kept) == entry && rig.status(a)?.network?.dns == .configured)
+    }
+
+    @Test("a left-out name does not come back when the first VPN ends, only with the next connection")
+    func nestedNameComesWithTheNextConnection() async throws {
+        let rig = try DNSFixture(alsoRendered: ["a.lab.test"], renderedForSecond: ["lab.test", "other.test"])
+        try rig.grant(domains: ["a.lab.test"], second: (["203.0.113.153"], ["lab.test", "other.test"]))
+        twoProfiles(rig)
+        let (a, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: ["a.lab.test"]))
+        let first = try #require(rig.store.keys.first)
+        let b = try await startOtherWithDNS(rig, launch: 1, domain: "lab.test", also: ["other.test"])
+        func later(_ n: Int) -> EngineNetworkReport? { sliceStatus(rig.fixture, b, profile: profileB, attempt: n)?.network }
+        #expect(await eventually { later(2)?.dns == .configured })
+        let own = try #require(rig.store.keys.first { $0 != first }), entry = rig.store.value(own)
+        _ = rig.fixture.stop(a, profileA, attempt(1))
+        #expect(await eventually { rig.status(a)?.engineState == .exited && rig.store.keys == [own] })
+        // Two whole checks: with the first VPN gone, only B reads its key. The second read comes after the first check has ended.
+        for check in 1...2 {
+            let before = rig.store.reads
+            rig.clockOffset.set((DNSDriver.revalidationInterval + .seconds(1)) * check)
+            #expect(await eventually { rig.store.reads > before }, "check \(check)")
+        }
+        #expect(later(2)?.dns == .configured && rig.store.keys == [own])
+        #expect(rig.store.value(own) == entry && later(2)?.dnsSkippedDomains.map(\.domain.rawValue) == ["lab.test"])
+
+        let metadata = try #require(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.metadata)
+        _ = rig.fixture.stop(b, profileB, attempt(2))
+        #expect(await eventually { sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState == .exited && rig.store.keys.isEmpty })
+        guard case .success = rig.fixture.supervisor.start(try startRequest(b, profile: profileB, attempt: attempt(3), gateway: address("192.0.2.77")),
+                                                           connection: rig.fixture.connection, routeSlice: true) else { Issue.record("refused"); return }
+        let runner = try #require(await rig.fixture.launchedRunner(2))
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(metadata))
+        #expect(await eventually { later(3)?.dns == .configured })
+        #expect(later(3)?.dnsPlan?.matchDomainCount == 2 && later(3)?.dnsSkippedDomains.isEmpty == true)
+    }
+
+    @Test("search names that are not used come and go at a reconnect: the names in use stay, and no new connection is asked for", arguments: [false, true])
+    func unusedNamesAtAReconnect(gains: Bool) async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let without = pushed, with = try routedMetadata(overflow: .searchDomains, split: without.splitDNSDomains.map(\.rawValue), defaultDomain: without.defaultDomain?.rawValue)
+        let (before, after) = gains ? (without, with) : (with, without)
+        let (lease, runner) = try await startSlice(rig.fixture, metadata: before)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        let key = try #require(rig.store.keys.first), entry = rig.store.value(key)
+        runner.push(.reconnecting)
+        #expect(await eventually { rig.status(lease)?.engineState == .reconnecting })
+        runner.push(.metadata(after))
+        #expect(await eventually { rig.status(lease)?.metadata == after && rig.status(lease)?.engineState == .up })
+        for check in 1...2 {
+            let before = rig.store.reads
+            rig.clockOffset.set((DNSDriver.revalidationInterval + .seconds(1)) * check)
+            #expect(await eventually { rig.store.reads > before }, "check \(check)")
+        }
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        #expect(rig.store.keys == [key] && rig.store.value(key) == entry && rig.status(lease)?.network?.dnsChangedSinceConnect == false)
+        // Another first name still ends them.
+        runner.push(.reconnecting)
+        #expect(await eventually { rig.status(lease)?.engineState == .reconnecting })
+        runner.push(.metadata(try routedMetadata(split: ["lab.test"])))
+        #expect(await eventually { rig.store.keys.isEmpty && rig.status(lease)?.network?.dnsChangedSinceConnect == true })
     }
 
     @Test("every approved name is held, and a new one of the profile waits: held, and the new name can be approved")
