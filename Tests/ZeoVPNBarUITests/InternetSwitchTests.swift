@@ -143,6 +143,19 @@ struct InternetSwitchTests {
         #expect(change.phase == .stopped(.givenBack(.routeLost)))
     }
 
+    @Test("a drop while the helper still cleans up is said after the return")
+    func dropWhileTheHelperCleansUp() {
+        var change = InternetSwitch()
+        _ = change.choose(a, connected: first)
+        _ = change.answered(step: 1, worked: true)
+        _ = change.testedThroughTunnel(step: 2, answeredFrom: address)
+        _ = change.answered(step: 3, worked: true)
+        #expect(change.helperGaveBack(taken: 3, because: .routeLost, cleanupPending: true).count == 1)
+        _ = change.ended(a, first)
+        _ = change.gaveBack(step: 5, proven: true)
+        #expect(run(&change, change.connected(a, second)).last == .sayReturned(a))
+    }
+
     @Test("a replacement does not inherit the failure of the attempt before it")
     func replacementStarts() {
         var change = InternetSwitch()

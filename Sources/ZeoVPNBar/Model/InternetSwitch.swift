@@ -147,14 +147,15 @@ struct InternetSwitch: Equatable, Sendable {
         guard move == taken, let held else { return [] }
         switch phase {
         case .taking, .testingSecond, .through:
-            (moved, why) = (false, .givenBack(reason))
+            why = .givenBack(reason)
+            // Until the clean-up is proven, a drop is still a drop.
             guard !cleanupPending else {
                 step += 1
                 phase = .cleanupPending
                 return [.awaitProof(held, step: step)]
             }
             step += 1
-            self.held = nil
+            (self.held, moved) = (nil, false)
             phase = .stopped(.givenBack(reason))
         case .normal, .waiting, .preparing, .testingFirst, .givingBack, .cleanupPending, .stopped: break
         }
