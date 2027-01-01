@@ -413,10 +413,11 @@ stored approval stay on purpose; the last clean-up removes them.
    the host routes must go and stay away for 31 seconds, on the same
    connection.
 3. Nothing is published, and the VPN asks again.
-4. The profile leaves out the gateway's names and routes and has one name and
-   one route of its own. The tunnel has only that route, and the gateway's is in
+4. The profile leaves out the gateway's names and routes and has one name, one
+   route and one DNS server of its own. The tunnel has only that route, and the gateway's is in
    the routing table for no interface, before the yes and after it. After the
-   yes, the resolver entry holds only the profile's own name.
+   yes, the resolver entry holds only the profile's own name, at the profile's own DNS
+   server and not at the gateway's.
 
 Like the case above, it reads the system's state. A helper that starts again
 between two connections is not tested. The run has a helper of its own, so it

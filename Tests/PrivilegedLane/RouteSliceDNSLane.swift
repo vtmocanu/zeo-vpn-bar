@@ -223,7 +223,8 @@ final class RootDNSEvidence {
         }
     }
 
-    /// Whether no rendered resolver names the fixture domain or server; nil
+    /// Whether no rendered resolver names a fixture domain or server, the
+    /// gateway's or the profile's own; nil
     /// when the rendering could not be read.
     static func renderingClean() -> Bool? {
         guard case .success(let dump) = ResolverRenderingReader.production().read(until: .now.advanced(by: .seconds(10))) else {
@@ -236,7 +237,8 @@ final class RootDNSEvidence {
         dump.resolvers.allSatisfy { resolver in
             var domain = resolver.domain?.lowercased() ?? ""
             if domain.hasSuffix(".") { domain.removeLast() }
-            return domain != RootDNSFixture.domain && !resolver.nameservers.contains(.ipv4(RootDNSFixture.server))
+            return ![RootDNSFixture.domain, AuthAgentSetup.ownName].contains(domain)
+                && ![RootDNSFixture.server, AuthAgentSetup.ownServer].contains { resolver.nameservers.contains(.ipv4($0)) }
         }
     }
 

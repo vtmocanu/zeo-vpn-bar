@@ -108,16 +108,16 @@ extension RootPilotBaseline {
     }
 
     /// Connected, with names that wait for the user's yes and nothing of them
-    /// in place. Returns what the yes is to name. `ownRouteOnly`: the profile
-    /// leaves out the gateway's routes and has one of its own.
-    func requireHeld(_ recorder: RouteSliceStatusRecorder, interface: String, ownRouteOnly: Bool = false) throws -> DNSProposalDigest {
+    /// in place. Returns what the yes is to name. `ownOnly`: the profile leaves
+    /// out the gateway's routes and has a route and a DNS server of its own.
+    func requireHeld(_ recorder: RouteSliceStatusRecorder, interface: String, ownOnly: Bool = false) throws -> DNSProposalDigest {
         guard let held = recorder.report(for: interface, until: .now.advanced(by: .seconds(30)), where: { $0.dnsProposal != nil }),
               held.dns == .publicationHeld, held.dnsHold == .notApproved, let proposal = held.dnsProposal else {
             report("dns-step", "observed", recorder.diagnosis(for: interface))
             throw rootDNSFailure(.proposal)
         }
         try requireNothingPublished()
-        if ownRouteOnly { try requireOwnRoute(held, interface: interface) } else { try RootDNSEvidence.requireTunnelRoute(interface) }
+        if ownOnly { try requireOwnRouteAndServer(held, interface: interface) } else { try RootDNSEvidence.requireTunnelRoute(interface) }
         return proposal
     }
 
@@ -132,22 +132,23 @@ extension RootPilotBaseline {
         }
     }
 
-    /// The report says that the gateway's routes are not used and which one the
-    /// profile has, and the kernel has only that one.
-    func requireOwnRoute(_ report: EngineNetworkReport, interface: String) throws {
-        guard !report.usesGatewayRoutes, report.addedRoutes == [RootDNSEvidence.ownRoute] else { throw rootDNSFailure(.wrongReason) }
+    /// The report says that the gateway's routes are not used and which route
+    /// and DNS server the profile has, and the kernel has only that route.
+    func requireOwnRouteAndServer(_ report: EngineNetworkReport, interface: String) throws {
+        guard !report.usesGatewayRoutes, report.addedRoutes == [RootDNSEvidence.ownRoute],
+              report.ownDNSServers.map(\.rawValue) == [AuthAgentSetup.ownServer] else { throw rootDNSFailure(.wrongReason) }
         try RootDNSEvidence.requireOwnRouteAlone(interface)
     }
 
-    /// Configured with exactly the profile's own name, at the gateway's DNS
-    /// server, with the guard and both host routes on the tunnel, and with the
-    /// profile's own route still the only one.
-    func requireOwnName(_ recorder: RouteSliceStatusRecorder, interface: String, tunnel: UInt32) throws {
+    /// Configured with exactly the profile's own name, at its own DNS server
+    /// and not the gateway's, with the guard and both host routes on the
+    /// tunnel, and with the profile's own route still the only one.
+    func requireOwnNameAndServer(_ recorder: RouteSliceStatusRecorder, interface: String, tunnel: UInt32) throws {
         guard let configured = recorder.report(for: interface, until: .now.advanced(by: .seconds(60)), where: { $0.dns == .configured }) else {
             report("dns-step", "observed", recorder.diagnosis(for: interface))
             throw rootDNSFailure(.notConfigured)
         }
-        guard let server = IPAddressLiteral(rawValue: RootDNSFixture.server), let name = DNSDomain(rawValue: AuthAgentSetup.ownName) else {
+        guard let server = IPAddressLiteral(rawValue: AuthAgentSetup.ownServer), let name = DNSDomain(rawValue: AuthAgentSetup.ownName) else {
             throw rootDNSFailure(.activation)
         }
         let expected = try ResolverEntry(servers: [server], matchDomains: [name], interfaceName: nil), keys = try evidence.helperKeys()
@@ -158,7 +159,7 @@ extension RootPilotBaseline {
         guard RootPilotEvidence.standing(tunnel) else { throw rootDNSFailure(.hostRoute) }
         guard !configured.usesGatewayNames else { throw rootDNSFailure(.wrongReason) }
         // Again: the names may not have brought the gateway's route along.
-        try requireOwnRoute(configured, interface: interface)
+        try requireOwnRouteAndServer(configured, interface: interface)
     }
 }
 
@@ -166,7 +167,7 @@ extension RootRouteSliceMultiCases {
     static let namesApproved = [RootRouteSliceMember(slot: 1, includes: [RootDNSFixture.include], tunnelAddress: "192.0.2.10", connections: 4)]
 }
 
-let rootRouteSliceNamesApprovedReason = "stored-yes-used-by-the-next-connection-taken-back-while-connected-not-used-after-it-and-own-name-and-route-used-alone"
+let rootRouteSliceNamesApprovedReason = "stored-yes-used-by-the-next-connection-taken-back-while-connected-not-used-after-it-and-own-name-route-and-server-used-alone"
 
 /// `names-approved`: four connections, one after the other, through one helper
 /// and one gateway. After each, its entry, guard, routes and tunnel must be
@@ -177,8 +178,9 @@ let rootRouteSliceNamesApprovedReason = "stored-yes-used-by-the-next-connection-
 ///    takes the approval back: the names go and stay away, the VPN stays.
 /// 3. Nothing is published, and the VPN asks again.
 /// 4. The profile leaves out the gateway's names and routes and has one of each
-///    of its own: only its route is on the tunnel, before and after the yes, and
-///    after the yes only its name is published.
+///    of its own, and a DNS server of its own: only its route is on the tunnel,
+///    before and after the yes, and after the yes only its name is published,
+///    at its server and not at the gateway's.
 ///
 /// It reads the system's state, not whether a program's lookup was answered.
 /// The helper is the same one throughout, so a restart of it is not shown.
@@ -240,10 +242,12 @@ func rootRouteSliceNamesApproved(_ lane: RootRouteSliceMulti, baseline: RootPilo
     } while ContinuousClock.now < deadline
     try leave(third)
 
-    let fourth = try connect("own-name-and-route") { $0.approveOnSignal = true; $0.ownNameOnly = true; $0.ownRouteOnly = true }
-    let own = try baseline.requireHeld(fourth.recorder, interface: fourth.interface, ownRouteOnly: true)
+    let fourth = try connect("own-name-route-and-server") {
+        $0.approveOnSignal = true; $0.ownNameOnly = true; $0.ownRouteOnly = true; $0.ownServerOnly = true
+    }
+    let own = try baseline.requireHeld(fourth.recorder, interface: fourth.interface, ownOnly: true)
     try fourth.agent.requestApproval()
-    try baseline.requireOwnName(fourth.recorder, interface: fourth.interface, tunnel: fourth.tunnel)
+    try baseline.requireOwnNameAndServer(fourth.recorder, interface: fourth.interface, tunnel: fourth.tunnel)
     try baseline.requireStarted(fourth.recorder, interface: fourth.interface, by: own)
     try leave(fourth)
 }
