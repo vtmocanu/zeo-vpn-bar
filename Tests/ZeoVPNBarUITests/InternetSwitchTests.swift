@@ -64,6 +64,19 @@ struct InternetSwitchTests {
         #expect(change.heldProfile == nil && change.holdings == 2)
     }
 
+    @Test("a preparation that is gone is made anew, once")
+    func preparationRunsOut() {
+        var change = InternetSwitch()
+        moving(&change)
+        #expect(change.preparationGone(step: 4) == [.giveBack(connection(first), step: 5)])
+        #expect(change.gaveBack(step: 5, proven: true) == [lookUp(first, 6)])
+        _ = change.lookedUp(step: 6, address: address)
+        _ = change.answered(step: 7, worked: true)
+        _ = change.answered(step: 8, worked: true)
+        #expect(change.preparationGone(step: 9) == [.giveBack(connection(first), step: 10)])
+        #expect(change.gaveBack(step: 10, proven: true).isEmpty && change.phase == .stopped(.refused))
+    }
+
     @Test("a VPN that is off is waited for")
     func waiting() {
         var change = InternetSwitch()
