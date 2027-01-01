@@ -226,6 +226,20 @@ import VPNCore
         #expect(gone == .closed)
     }
 
+    /// The whole greeting is there, but the time that the caller gave is over. A
+    /// start that took more time than it was given would accept it.
+    @Test func aStartTakesNoMoreTimeThanItWasGiven() async throws {
+        let pair = try Pair()
+        let record = try record()
+        try OpenVPNChannel.greet(greeting(), on: pair.runner, until: soon)
+        let over = ContinuousClock.now
+        let late = await failure {
+            try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: over, isCurrent: { true })
+        }
+        #expect(late == .timedOut)
+        #expect(pair.waiting(at: pair.runner) == 0)
+    }
+
     /// The test's own clock passes the limit at the moment when the part is
     /// read, so the speed of the Mac does not matter. It stands at 2 seconds
     /// before that: a wait that starts again when the part is only seen would
