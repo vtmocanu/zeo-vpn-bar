@@ -71,17 +71,20 @@ struct RunnerChannelTests {
         let appEnd = try #require(Mirror(reflecting: channel).children.first { $0.label == "descriptor" }?.value as? Int32)
         let runnerEnd = runner.fileDescriptor
         try #require(send(runnerEnd, [0, 0] as [UInt8], 2, 0) == 2)
-        let reading = Task { await channel.question(within: .seconds(600)) == nil }
-        // Ends a test that fails: the other end closes, which the reader sees.
+        // Three limits, so that a fault ends as a failure: the look below gives
+        // up first, then the other end hangs up, then the reader's own time ends.
+        let reading = Task { await channel.question(within: .seconds(90)) == nil }
         let deadline = Task {
-            do { try await Task.sleep(for: .seconds(20)) } catch { return false }
+            do { try await Task.sleep(for: .seconds(40)) } catch { return false }
             OpenVPNChannel.hangUp(runnerEnd)
             return true
         }
         var byte: UInt8 = 0
         var failure: Int32 = 0
+        let lastLook = ContinuousClock.now + .seconds(20)
         while failure == 0 {
             switch recv(appEnd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) {
+            case 1 where ContinuousClock.now >= lastLook: failure = ETIMEDOUT
             case 1:
                 // A cancelled test also goes on to the end, so that the deadline
                 // never uses the number of a channel that is closed.
@@ -90,7 +93,7 @@ struct RunnerChannelTests {
             default: failure = errno
             }
         }
-        // Open and empty, not closed.
+        // Open and empty: not closed, and not still full.
         #expect(failure == EAGAIN)
         channel.hangUp()
         #expect(await reading.value)
