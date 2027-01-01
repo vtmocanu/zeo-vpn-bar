@@ -500,7 +500,7 @@ struct DNSDriverTests {
         #expect(snapshot.label == .dnsConfigured && snapshot.diagnosis?.failure == nil && snapshot.diagnosis?.added == true)
         #expect(snapshot.diagnosis?.lastPoll == .passed && (snapshot.diagnosis?.gradedPolls ?? 0) >= 2)
         rig.driver.control.requestStop()
-        #expect(rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
+        try #require(rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
         #expect(rig.driver.cleanUp())
         #expect(try rig.store.session().helperKeys().isEmpty)
         #expect(rig.table.rows.isEmpty && rig.journal.record == nil && rig.cleaned.value == nil)
@@ -582,11 +582,11 @@ struct DNSDriverTests {
         driver.onEvidence = { driver.control.requestStop(); stopped.set(true) }
         rig.readActivation = { stopped.value ? .ownerGone : activationRead() }
         rig.start()
-        #expect(rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
+        try #require(rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
         // No revoke ran: the published entry and both guards wait for the claimant.
         #expect(stopped.value && rig.seen.value.acceptedPolls == 0)
         #expect(try rig.store.session().helperKeys().count == 1 && rig.table.rows.count == 2)
-        #expect(rig.driver.control.claim())
+        try #require(rig.driver.control.claim())
         let clear = rig.driver.cleanUp()
         rig.driver.control.endClaim(verified: clear)
         #expect(clear && rig.table.rows.isEmpty && rig.outsideWrites.value == 0)
@@ -611,7 +611,7 @@ struct DNSDriverTests {
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsConfigured })
         rig.driver.control.requestStop()
-        #expect(rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
+        try #require(rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
         rig.session.failNext = .unavailable
         #expect(!rig.driver.cleanUp())
         #expect(rig.store.keys.isEmpty)
@@ -926,6 +926,8 @@ struct DNSDriverTests {
           arguments: ["close", "lookup"])
     func restartLosesAuthorizationWhileBlocking(during: String) throws {
         let rig = try configuredRig()
+        // The restart is due a second after the loss, and not before the hooks are set.
+        rig.clock.stop()
         rig.store.restartConfigd()
         rig.clock.advance(.seconds(16))
         #expect(rig.await { if case .storeLost(.publication) = rig.seen.value.state { true } else { false } })
@@ -937,6 +939,7 @@ struct DNSDriverTests {
             rig.routes.onGet = { _ in if armed.value { activation.set(.ownerGone) } }
         }
         rig.onSection.set { armed.set(true) }
+        rig.clock.start()
         rig.clock.advance(.seconds(1))
         #expect(rig.await { rig.seen.value.state == .dnsFailed(.activationRevoked) })
         #expect(rig.table.rows.isEmpty && rig.store.keys.isEmpty && rig.journal.record == nil)
@@ -946,15 +949,18 @@ struct DNSDriverTests {
     @Test("a stop requested while the restart closes the old session latches cleanup only: never republish-ready")
     func restartStoppedWhileClosing() throws {
         let rig = try configuredRig()
+        // As above.
+        rig.clock.stop()
         rig.store.restartConfigd()
         rig.clock.advance(.seconds(16))
         #expect(rig.await { if case .storeLost(.publication) = rig.seen.value.state { true } else { false } })
-        let control = rig.driver.control, armed = Locked(false)
-        rig.session.onClose = { if armed.value { control.requestStop() } }
+        let control = rig.driver.control, armed = Locked(false), isAskedToStop = Locked(false)
+        rig.session.onClose = { if armed.value { control.requestStop(); isAskedToStop.set(true) } }
         rig.onSection.set { armed.set(true) }
+        rig.clock.start()
         rig.clock.advance(.seconds(1))
-        _ = control.awaitExit(until: .now + .seconds(5), now: { .now })
-        #expect(armed.value)
+        #expect(control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
+        #expect(isAskedToStop.value)
         if case .republishReady = rig.seen.value.state { Issue.record("republish-ready after a stop") }
         #expect(rig.store.keys.isEmpty)
     }
@@ -1011,11 +1017,15 @@ struct DNSDriverTests {
         let control = rig.driver.control
         // The first poll's evidence is overtaken by a reconnect that has not finished.
         rig.driver.onEvidence = { if !control.epoch.reconnecting { control.reconnectStarted() } }
+        // A label is published at the end of a step, so that poll is then over.
+        let isPollOver = Locked(false)
+        rig.driver.onLabel = { _ in if control.epoch.reconnecting { isPollOver.set(true) } }
         rig.start()
-        usleep(500_000)
+        try #require(rig.await { isPollOver.value })
         #expect(rig.seen.value.acceptedPolls == 0 && rig.driver.label == .none)
         rig.clock.advance(.seconds(11))
         #expect(rig.await { rig.seen.value.state == .dnsFailed(.notReady) })
+        #expect(rig.seen.value.acceptedPolls == 0)
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
         stop(rig)
     }
