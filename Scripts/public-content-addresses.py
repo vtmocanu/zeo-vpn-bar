@@ -12,6 +12,10 @@ ALLOWED = {
     "Tests/VPNCoreTests/NetworkPolicyTests.swift": frozenset({
         "169.254.7.0/24", "fe80::/64",
     }),
+    # The refusals of an own hostname need one of each (user, 2027-01-01).
+    "Tests/VPNCoreTests/HostEntryTests.swift": frozenset({
+        "127.0.0.1", "169.254.1.1",
+    }),
     "Tests/ZeoVPNHelperCoreTests/LeftOutRoutesTests.swift": frozenset({
         "127.0.0.0/8",
     }),
