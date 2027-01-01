@@ -21,10 +21,15 @@ The examples use `office.example` for a VPN's name, `192.0.2.53` for its DNS ser
 
 ## 1. Write down what you have
 
-Do this while your own setup works and the VPN is connected the old way:
+Do this while your own setup works and the VPN is connected the old way. Make a new folder first, with this command alone:
 
 ```bash
 mkdir -m 700 ~/dns-backup ~/dns-backup/moved
+```
+
+If it says "File exists", stop: the folder is there from an earlier try, and the next commands would write over your old notes. Use another name, such as `dns-backup-2`, here and in all later commands. Go on only when the command says nothing:
+
+```bash
 scutil --dns > ~/dns-backup/dns-before.txt
 netstat -rn -f inet > ~/dns-backup/routes-before.txt
 ls -l /etc/resolver
@@ -32,7 +37,6 @@ networksetup -listallnetworkservices
 networksetup -getdnsservers "Wi-Fi" | tee ~/dns-backup/servers-wifi.txt
 ```
 
-- "File exists" for the first command means that the folder is there from an earlier try. Use another name, such as `dns-backup-2`, here and in all later commands, so that old and new copies do not mix.
 - "No such file or directory" for `/etc/resolver` means that you have no such files. Skip what this guide says about them.
 - Repeat the last command for each network service you use, with its name from the list and another file name. "There aren't any DNS Servers set" means that the service takes its servers from the network, which is the normal case.
 - An address that begins with `127.`, or `::1`, is this Mac itself. If a service or `dns-before.txt` lists one as DNS server, your Mac sends its questions to a program on this Mac. That is usually the forwarder, but it can be another program.
@@ -50,7 +54,7 @@ Keep this order: the new DNS server has to answer before the old one stops.
 1. Disconnect the VPN in the old program.
 2. Stop whatever rewrites DNS settings: a script, a launch agent, or a setting of the old VPN program. If it still runs, it undoes the next steps. Leave the forwarder running for now. If one service does both and you cannot stop only the rewriting, names will fail from here until point 3 is done. In that case, if you go back, start that service before you set a DNS server on this Mac itself again. Use the program's own way to stop it, if it has one. Services that you or your setup added are often files in `~/Library/LaunchAgents`, `/Library/LaunchAgents` (agents) or `/Library/LaunchDaemons` (daemons); newer programs can keep them inside the app.
 3. Decide whether you still need the forwarder for other names.
-   - **You do.** Keep it and the DNS servers as they are, only remove its rules for the VPN's names, restart it so that it reads the change, and go on with point 4 of this list.
+   - **You do.** If it is the same service that rewrites the DNS settings and you cannot switch off only the rewriting, do not go on: restarting it would bring the rewriting back. Start it again, [go back](#going-back) from its point 5 on, and begin anew when you have a way to keep the forwarding alone. Otherwise keep it and the DNS servers as they are, only remove its rules for the VPN's names, restart it so that it reads the change, and go on with point 4 of this list.
    - **You do not.** Give each network service its normal servers back. `Empty` means "from the network":
 
      ```bash
