@@ -58,20 +58,25 @@ enum NetworkMetadataMapper {
         let include = try prefixes(info.split_includes, overflow: &overflow)
         let exclude = try prefixes(info.split_excludes, overflow: &overflow)
         let defaultDomain: DNSDomain?
+        var unused: [DNSDomain] = [], moreUnused = false
         if let pushed = info.domain, engineProtocol == .globalProtect {
             // OpenConnect 9.21 gpst.c:509-518 joins search suffixes with spaces.
-            // A4 keeps the first, validates every extra, and reports the loss;
-            // search suffixes are not split DNS. Bound the source text before
+            // A4 uses the first, validates every extra, and reports the loss;
+            // search suffixes are not split DNS. The extras are only shown. Bound the source text before
             // creating Swift values. gpst.c:489-502 silently discards DNS
             // servers beyond three, which its public API cannot expose.
             let suffixes = try text(pushed, limit: 32_768).split(separator: " ")
             guard !suffixes.isEmpty else { throw EngineNetworkMetadataError.invalidDNSServer }
             var first: DNSDomain?
+            var seen = Set(domains)
             for suffix in suffixes {
                 guard let validated = DNSDomain(rawValue: String(suffix)) else {
                     throw EngineNetworkMetadataError.invalidDNSServer
                 }
                 if first == nil { first = validated }
+                // The first comes before the others, so it is never among them.
+                guard seen.insert(validated).inserted, validated != first else { continue }
+                if unused.count < EngineNetworkMetadata.maximumUnusedSearchDomains { unused.append(validated) } else { moreUnused = true }
             }
             defaultDomain = first
             if suffixes.count > 1 { overflow.insert(.searchDomains) }
@@ -83,7 +88,8 @@ enum NetworkMetadataMapper {
             ipv4SplitExclude: exclude.filter { $0.address.family == .ipv4 },
             ipv6SplitInclude: include.filter { $0.address.family == .ipv6 },
             ipv6SplitExclude: exclude.filter { $0.address.family == .ipv6 },
-            gatewayAddress: gateway, overflow: overflow
+            gatewayAddress: gateway, overflow: overflow,
+            unusedSearchDomains: unused, moreUnusedSearchDomains: moreUnused
         )
     }
 

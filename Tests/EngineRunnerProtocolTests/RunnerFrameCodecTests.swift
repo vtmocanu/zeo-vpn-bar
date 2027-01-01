@@ -95,14 +95,15 @@ private func metadata() throws -> EngineNetworkMetadata {
         ipv6SplitInclude: [],
         ipv6SplitExclude: [],
         gatewayAddress: gateway(),
-        overflow: []
+        overflow: [],
+        unusedSearchDomains: [#require(DNSDomain(rawValue: "other.example.com"))]
     )
 }
 
 private let metadataJSON = """
 {"defaultDomain":null,"dnsServers":["198.51.100.53"],"gatewayAddress":"203.0.113.1","ipv4":{"address":"198.51.100.2","netmask":"255.255.255.0"},\
-"ipv4SplitExclude":[],"ipv4SplitInclude":["192.0.2.0/24"],"ipv6":null,"ipv6SplitExclude":[],"ipv6SplitInclude":[],"mtu":1400,\
-"overflow":[],"splitDNSDomains":["example.com"]}
+"ipv4SplitExclude":[],"ipv4SplitInclude":["192.0.2.0/24"],"ipv6":null,"ipv6SplitExclude":[],"ipv6SplitInclude":[],"moreUnusedSearchDomains":false,"mtu":1400,\
+"overflow":[],"splitDNSDomains":["example.com"],"unusedSearchDomains":["other.example.com"]}
 """
 
 /// Runs `body` over the frame's bytes.
@@ -157,7 +158,7 @@ private func decodeTunnelCommand(_ frame: String) throws -> TunnelRunnerCommand 
 }
 
 private func envelope(_ type: String, _ body: String) -> String {
-    "{\"body\":\(body),\"frameVersion\":2,\"type\":\"\(type)\"}"
+    "{\"body\":\(body),\"frameVersion\":3,\"type\":\"\(type)\"}"
 }
 
 @Suite("Runner protocol: frame codec golden bytes and round trips")
@@ -495,14 +496,16 @@ struct RunnerFrameCodecRejectionTests {
         #expect(tunnelCommandError("") == .frameLengthInvalid)
         #expect(tunnelCommandError(envelope("stop", "{\"x\":\"" + String(repeating: "a", count: 16_384) + "\"}")) == .frameLengthInvalid)
         #expect(tunnelCommandError("{") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2}") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2,\"type\":\"stop\",\"x\":1}") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2,\"type\":7}") == .malformedFrame)
-        // Version 1 carried a Boolean metadata overflow: refused, never read.
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":3}") == .malformedFrame)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":3,\"type\":\"stop\",\"x\":1}") == .malformedFrame)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":3,\"type\":7}") == .malformedFrame)
+        // Version 1 carried a Boolean metadata overflow, version 2 no unused
+        // names: refused, never read.
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2,\"type\":\"stop\"}") == .unsupportedFrameVersion)
         #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":1,\"type\":\"stop\"}") == .unsupportedFrameVersion)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":3,\"type\":\"stop\"}") == .unsupportedFrameVersion)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":\"2\",\"type\":\"stop\"}") == .unsupportedFrameVersion)
-        #expect(tunnelCommandError("{\"body\":[],\"frameVersion\":2,\"type\":\"stop\"}") == .invalidBody)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":4,\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":\"3\",\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":[],\"frameVersion\":3,\"type\":\"stop\"}") == .invalidBody)
         #expect(tunnelCommandError(envelope("stop", "{\"x\":1}")) == .invalidBody)
         #expect(tunnelCommandError(String(repeating: "[", count: 9) + String(repeating: "]", count: 9)) == .limitExceeded)
         // Positive control.
@@ -713,7 +716,9 @@ struct RunnerFrameMaximalTests {
             ipv6SplitInclude: v6,
             ipv6SplitExclude: v6,
             gatewayAddress: #require(IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")),
-            overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains]
+            overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains],
+            unusedSearchDomains: (0..<32).map { try #require(DNSDomain(rawValue: String(longDomain.dropLast(2)) + String(format: "%02d", $0 + 50))) },
+            moreUnusedSearchDomains: true
         )
         let frame = try RunnerFrameCodec.encode(TunnelRunnerEvent.metadata(record))
         #expect(frame.count <= RunnerStream.tunnelToHelper.maximumFrameBytes)

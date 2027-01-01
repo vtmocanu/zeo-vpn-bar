@@ -604,7 +604,10 @@ struct RouteSliceNetworkReportTests {
             dnsServers: [address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff1"), address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff2"), address("198.51.100.53")],
             defaultDomain: longDomain, splitDNSDomains: domains,
             ipv4SplitInclude: v4, ipv4SplitExclude: v4, ipv6SplitInclude: v6, ipv6SplitExclude: v6,
-            gatewayAddress: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"), overflow: .routePrefixes)
+            gatewayAddress: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"), overflow: .known,
+            unusedSearchDomains: (0..<EngineNetworkMetadata.maximumUnusedSearchDomains).map { index in
+                DNSDomain(rawValue: "s\(index + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test")!
+            }, moreUnusedSearchDomains: true)
         let diagnostics = (0..<EngineWireLimits.diagnosticsMaximumLines).map { _ in EngineDiagnosticLine(rawValue: String(repeating: "\"", count: 256))! } // twice as long in JSON
         // Owner skips are the largest entries.
         let owned = (0..<EngineNetworkReport.maximumSkipped).map {
@@ -641,6 +644,7 @@ struct RouteSliceNetworkReportTests {
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
         let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: slice, operation: .engineStatus,
                                                           body: .success(PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)))
+        print("Maximal engine.status frame: \(frame.count) bytes, \(nodes(PayloadEncoders.engineStatusResultPayload(result, routeSlice: true))) nodes")
         #expect(frame.count <= PrivilegedIPCWireContract.maximumFrameBytes)
         let payload = PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)
         #expect(nodes(payload) < PrivilegedIPCWireContract.maximumTotalNodes)

@@ -11,6 +11,9 @@ public enum EngineNetworkMetadataError: Error, Equatable, Sendable {
     case familyMismatch
     /// An overflow bit outside the known kinds, which no wire form could carry.
     case unknownOverflowKind
+    /// An unused search name that is there twice or is used, or the mark for
+    /// more of them beside a list that is not full.
+    case invalidUnusedSearchDomains
 }
 
 /// A pushed IPv4 host address and its contiguous netmask.
@@ -70,7 +73,8 @@ public struct EngineNetworkOverflow: OptionSet, Hashable, Sendable {
     /// A split include or exclude list, of either family, was truncated: the
     /// received routes are incomplete.
     public static let routePrefixes = Self(rawValue: 1 << 2)
-    /// More than one search suffix; only the first is kept.
+    /// More than one search suffix; only the first is used. The others are
+    /// in ``EngineNetworkMetadata/unusedSearchDomains``.
     public static let searchDomains = Self(rawValue: 1 << 3)
 
     /// Every known kind.
@@ -103,17 +107,22 @@ public struct EngineNetworkOverflow: OptionSet, Hashable, Sendable {
 /// structurally. Cross-engine checks (another tunnel's address, another
 /// interface's address) belong to the helper.
 ///
-/// "Wire" means these exact key names in the `engine.status` result and in the
-/// runner `up` and `metadata` frames, sorted by UTF-8 bytes.
+/// "Wire" means these exact key names in the `engine.status` result of a
+/// session with routes and in the runner `up` and `metadata` frames, sorted by
+/// UTF-8 bytes. A plain v2 status has ``plainWireKeys``.
 public struct EngineNetworkMetadata: Equatable, Sendable {
     public static let wireKeys = [
         "defaultDomain", "dnsServers", "gatewayAddress", "ipv4", "ipv4SplitExclude",
-        "ipv4SplitInclude", "ipv6", "ipv6SplitExclude", "ipv6SplitInclude", "mtu", "overflow", "splitDNSDomains",
+        "ipv4SplitInclude", "ipv6", "ipv6SplitExclude", "ipv6SplitInclude", "moreUnusedSearchDomains", "mtu",
+        "overflow", "splitDNSDomains", "unusedSearchDomains",
     ]
+    /// What an app or helper from before ``unusedSearchDomains`` reads.
+    public static let plainWireKeys = wireKeys.filter { $0 != "moreUnusedSearchDomains" && $0 != "unusedSearchDomains" }
     public static let ipv4Keys = ["address", "netmask"]
     public static let ipv6Keys = ["address", "prefixLength"]
     public static let maximumDNSServers = 3
     public static let maximumSplitDNSDomains = 32
+    public static let maximumUnusedSearchDomains = 32
     public static let maximumPrefixesPerList = 64
     public static let mtuRange: ClosedRange<UInt16> = 576...9_000
     public static let minimumIPv6MTU: UInt16 = 1_280
@@ -137,6 +146,12 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     /// What the engine dropped because the gateway pushed more entries than
     /// these bounds; empty when nothing was dropped.
     public private(set) var overflow: EngineNetworkOverflow
+    /// Search names that the gateway sent and nothing uses, in its order: not
+    /// the default domain, no split name, each once, at most 32. For display
+    /// only; no plan and no approval reads them.
+    public let unusedSearchDomains: [DNSDomain]
+    /// The gateway sent more of them than are kept.
+    public let moreUnusedSearchDomains: Bool
 
     public init(
         ipv4: IPv4Assignment?,
@@ -150,7 +165,9 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         ipv6SplitInclude: [IPPrefix],
         ipv6SplitExclude: [IPPrefix],
         gatewayAddress: IPAddressLiteral,
-        overflow: EngineNetworkOverflow
+        overflow: EngineNetworkOverflow,
+        unusedSearchDomains: [DNSDomain] = [],
+        moreUnusedSearchDomains: Bool = false
     ) throws {
         // An unknown bit would encode as no token and reach the helper as [].
         guard EngineNetworkOverflow.known.isSuperset(of: overflow) else { throw EngineNetworkMetadataError.unknownOverflowKind }
@@ -163,11 +180,19 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         }
         guard dnsServers.count <= Self.maximumDNSServers,
               splitDNSDomains.count <= Self.maximumSplitDNSDomains,
+              unusedSearchDomains.count <= Self.maximumUnusedSearchDomains,
               [ipv4SplitInclude, ipv4SplitExclude, ipv6SplitInclude, ipv6SplitExclude].allSatisfy({
                   $0.count <= Self.maximumPrefixesPerList
               })
         else {
             throw EngineNetworkMetadataError.tooManyEntries
+        }
+        let unused = Set(unusedSearchDomains)
+        guard unused.count == unusedSearchDomains.count, unused.isDisjoint(with: splitDNSDomains),
+              defaultDomain.map({ !unused.contains($0) }) ?? true,
+              !moreUnusedSearchDomains || unused.count == Self.maximumUnusedSearchDomains
+        else {
+            throw EngineNetworkMetadataError.invalidUnusedSearchDomains
         }
         guard dnsServers.allSatisfy(Self.isUsableDNSServer) else {
             throw EngineNetworkMetadataError.invalidDNSServer
@@ -190,6 +215,8 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         self.ipv6SplitExclude = ipv6SplitExclude
         self.gatewayAddress = gatewayAddress
         self.overflow = overflow
+        self.unusedSearchDomains = unusedSearchDomains
+        self.moreUnusedSearchDomains = moreUnusedSearchDomains
     }
 
     /// The same settings with the DNS servers of the profile's policy in place

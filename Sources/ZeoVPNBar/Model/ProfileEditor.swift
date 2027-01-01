@@ -395,6 +395,9 @@ final class ProfileEditor {
         }
     }
 
+    /// The tab that its view shows first.
+    @ObservationIgnored var opensAt = ProfileEditorTab.general
+
     /// Adds the typed name to the draft, or marks what is wrong with it.
     func addTypedDomain() {
         let typed = DNSDomain.typed(draft.newName)

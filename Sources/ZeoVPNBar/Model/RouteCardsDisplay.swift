@@ -19,6 +19,8 @@ struct RouteCardsDisplay: Equatable, Sendable {
         var state: String?
         var parts: [Part] = []
         var notes: [String] = []
+        /// On the names card only.
+        var unused: UnusedNamesDisplay?
     }
 
     let routes: Card
@@ -26,8 +28,9 @@ struct RouteCardsDisplay: Equatable, Sendable {
 
     /// While the attempt is up. `shared` are the addresses that other
     /// connected VPNs have routes for too, `largeShare` what the page says
-    /// about a VPN that takes much of all public addresses.
-    init(_ report: EngineNetworkReport, metadata: EngineNetworkMetadata?, shared: [SharedAddressesDisplay], largeShare: String? = nil,
+    /// about a VPN that takes much of all public addresses, `savedNames` the
+    /// names the user has added in the profile.
+    init(_ report: EngineNetworkReport, metadata: EngineNetworkMetadata?, shared: [SharedAddressesDisplay], largeShare: String? = nil, savedNames: [DNSDomain] = [],
          profileNames: [ProfileID: String]) {
         let texts = RouteReportDisplay(report, ended: false, profileNames: profileNames)
         let overflow = metadata?.overflow ?? []
@@ -65,6 +68,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
             ].compactMap(\.self) + names.parts
         }
         names.notes = overflow.subtracting(.routePrefixes).isEmpty ? [] : ["The gateway sent more DNS settings than the app keeps."]
+        names.unused = metadata.flatMap { UnusedNamesDisplay($0, report: report, saved: savedNames) }
         self.names = names
     }
 

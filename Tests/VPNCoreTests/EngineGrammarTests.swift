@@ -294,7 +294,9 @@ struct EngineNetworkMetadataTests {
     @Test
     func keysAndBoundsAreFrozen() {
         #expect(EngineNetworkMetadata.wireKeys == EngineNetworkMetadata.wireKeys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) })
-        #expect(EngineNetworkMetadata.wireKeys.count == 12)
+        #expect(EngineNetworkMetadata.wireKeys.count == 14)
+        #expect(EngineNetworkMetadata.plainWireKeys.count == 12)
+        #expect(EngineNetworkMetadata.maximumUnusedSearchDomains == 32)
         #expect(EngineNetworkMetadata.ipv4Keys == ["address", "netmask"])
         #expect(EngineNetworkMetadata.ipv6Keys == ["address", "prefixLength"])
         #expect(EngineNetworkMetadata.maximumDNSServers == 3)
@@ -314,6 +316,25 @@ struct EngineNetworkMetadataTests {
             v6Include: [prefix("2001:db8::/32")]
         )
         #expect(record.mtu == 1_280)
+    }
+
+    @Test("unused search names: each once, none that is used, at most 32, and the mark only beside a full list")
+    func unusedSearchNames() throws {
+        func make(_ unused: [String], more: Bool = false) throws -> EngineNetworkMetadata {
+            try EngineNetworkMetadata(
+                ipv4: v4(), ipv6: nil, mtu: 1_400, dnsServers: [], defaultDomain: DNSDomain(rawValue: "first.example"),
+                splitDNSDomains: [#require(DNSDomain(rawValue: "split.example"))], ipv4SplitInclude: [], ipv4SplitExclude: [],
+                ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: address("203.0.113.1"), overflow: .searchDomains,
+                unusedSearchDomains: unused.map { try #require(DNSDomain(rawValue: $0)) }, moreUnusedSearchDomains: more)
+        }
+        let full = (0..<32).map { "n\($0).example" }
+        #expect(try make(["b.example", "a.example"]).unusedSearchDomains.map(\.rawValue) == ["b.example", "a.example"])
+        #expect(try make(full, more: true).moreUnusedSearchDomains)
+        for bad in [["a.example", "a.example"], ["first.example"], ["split.example"]] {
+            #expect(throws: EngineNetworkMetadataError.invalidUnusedSearchDomains) { try make(bad) }
+        }
+        #expect(throws: EngineNetworkMetadataError.invalidUnusedSearchDomains) { try make(["a.example"], more: true) }
+        #expect(throws: EngineNetworkMetadataError.tooManyEntries) { try make(full + ["one.example"]) }
     }
 
     @Test
