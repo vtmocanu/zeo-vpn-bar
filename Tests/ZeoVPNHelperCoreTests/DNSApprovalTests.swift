@@ -210,8 +210,8 @@ struct DNSApprovalTests {
         let hosts = (10..<26).map { "h\($0)\(String(repeating: "c", count: 60)).\(String(repeating: "e", count: 11)).test" }
         let keys = try ["A", "B", "C", "D"].map { try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: $0, count: 42) + "A=")) }
         let most = try gateways(hosts, keys: keys)
-        func asked(_ list: Int, long: Bool) throws -> DNSPilotSubject {
-            let names = try (10..<74).map { index in
+        func asked(_ list: Int, long: Bool, names count: Int = 64) throws -> DNSPilotSubject {
+            let names = try (10..<10 + count).map { index in
                 let name = long ? "x\(list)\(index)\(String(repeating: "c", count: 59)).\(label).\(label).\(String(repeating: "e", count: 53)).test" : "n\(list)-\(index).test"
                 return try #require(DNSDomain(rawValue: name))
             }
@@ -248,6 +248,13 @@ struct DNSApprovalTests {
             #expect(try reads(approvals), "\(kept) lists")
         }
         #expect(kept == 6)
+        if !longNames, case .decided(let six) = approvals.user {
+            // Up to the last value: six full lists have 774, this one 106.
+            #expect(try six.adding(yes(asked(7, long: false, names: 42), most, at: now + 7)) == nil)
+            let full = try #require(try six.adding(yes(asked(7, long: false, names: 41), most, at: now + 7)))
+            #expect(full.yeses.count == 7)
+            #expect(try reads(DNSApprovals(user: .decided(full), grant: .absent)))
+        }
         // A record with more, from before this limit, still counts.
         let yeses = try (1...DNSApproval.maximumYeses).map { try yes(asked($0, long: false), most) }
         let earlier = try #require(DNSApproval(uid: 501, profileID: profile, decidedAt: now, decision: .approved(yeses)))
