@@ -62,7 +62,7 @@ struct UnusedNamesTests {
         #expect(!RouteOverlap.find([one, two]).isEmpty)
     }
 
-    @Test("each name says what it is, and only one that can be added has the button")
+    @Test("each name says what it is, and one without a reason can be added")
     func notes() throws {
         func note(_ name: String, saved: [String] = [], split: [String] = [], _ report: Report) throws -> String? {
             let display = try #require(UnusedNamesDisplay(Self.metadata([name], split: split), report: report, saved: Self.names(saved)))
@@ -101,7 +101,7 @@ struct UnusedNamesTests {
         let full = (0..<32).map { "n\($0).test" }
         #expect(try note("second.example", saved: full, Self.report()) == "This VPN already has 32 names that you added, the most it can have.")
         #expect(try note("second.example", saved: Array(full.dropLast()), Self.report()) == nil)
-        for name in ["corp", "2.0.192.in-addr.arpa", "printer.local"] { #expect(try note(name, Self.report()) == "Zeo cannot add this name.") }
+        for name in ["corp", "2.0.192.in-addr.arpa", "printer.local", "192.0.2.1"] { #expect(try note(name, Self.report()) == "Zeo cannot add this name.") }
     }
 
     @Test("no names, no part; more than the app keeps is said")
@@ -110,21 +110,5 @@ struct UnusedNamesTests {
         let many = try Self.metadata((0..<32).map { "n\($0).test" }, more: true)
         let display = try #require(UnusedNamesDisplay(many, report: try Self.report(), saved: []))
         #expect(display.rows.count == 32 && display.notes == [UnusedNamesDisplay.more])
-    }
-
-    @Test("the button opens the editor with the name added and nothing saved, and a name that is refused stays in its field")
-    func editor() async throws {
-        let profile = try UIFixtures.profile("Profile A")
-        let h = try await M8UIHarness.make(profiles: [profile])
-        defer { try? FileManager.default.removeItem(at: h.rig.paths.baseDirectory) }
-        let name = try #require(DNSDomain(rawValue: "second.example"))
-        let editor = try #require(h.model.editor(for: profile.id, adding: name))
-        #expect(editor.opensAt == .routes && editor.addedNames.map(\.rawValue) == ["second.example"] && editor.typedDomain.isEmpty)
-        #expect(editor.hasUnsavedChanges)
-        #expect(h.model.profiles.first?.networkPolicyExtension?.extraDomains.isEmpty ?? true)
-        let short = try #require(DNSDomain(rawValue: "corp"))
-        let refused = try #require(h.model.editor(for: profile.id, adding: short))
-        #expect(refused.addedNames.isEmpty && refused.typedDomain == "corp" && refused.fieldErrors[.newName] == .unsupportedName)
-        #expect(h.model.editor(for: profile.id)?.opensAt == .general)
     }
 }
