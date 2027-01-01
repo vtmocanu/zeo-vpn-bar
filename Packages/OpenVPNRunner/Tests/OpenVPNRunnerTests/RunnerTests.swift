@@ -452,7 +452,13 @@ final class RunnerConnectionTests {
         defer { server.stop() }
         let program = try Program(isFull: true)
         defer { program.finish() }
-        try connect(program, attempt(server))
+        do { try connect(program, attempt(server)) } catch {
+            // Until here the runner has said nothing to the helper, so a
+            // helper that does not read cannot be what holds it.
+            let state = program.isRunning ? "still runs" : "has ended with \(program.exitCode() ?? -1)"
+            Issue.record("the start failed with \(error), and the runner \(state)")
+            return
+        }
         // The server has sent its settings, so the runner has something to say.
         // The time is from before the look that finds them, so a pause of this
         // test cannot make the wait look shorter.
