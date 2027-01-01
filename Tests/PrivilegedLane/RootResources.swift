@@ -21,6 +21,7 @@ final class RootResources: @unchecked Sendable {
     /// index read right after creation.
     private var feths: [(unit: UInt32, index: UInt32)] = []
     private var routes: [RootScopedRoute] = []
+    private var heldRows: [LaneHeldRows] = []
     private var descriptors: Set<Int32> = []
     private var journeyCleanups: [() throws -> Void] = []
     /// Every clean-up attempt of this invocation, its journeys' included.
@@ -110,6 +111,11 @@ final class RootResources: @unchecked Sendable {
         lock.withLock { precondition(!cleaned); routes.append(route) }
     }
 
+    /// Before anything can be put on the list.
+    func record(_ rows: LaneHeldRows) {
+        lock.withLock { precondition(!cleaned && !cleaning); heldRows.append(rows) }
+    }
+
     func record(descriptor: Int32) {
         lock.withLock { precondition(!cleaned && descriptor >= 0); descriptors.insert(descriptor) }
     }
@@ -187,6 +193,9 @@ final class RootResources: @unchecked Sendable {
         let opened = lock.withLock { interfaces }
         let ownedRoutes = lock.withLock { routes }
         for route in ownedRoutes { attempt { try route.remove() } }
+        // No helper writes any more, and their interfaces still stand.
+        let held = lock.withLock { heldRows }
+        for rows in held { attempt { try rows.removeStanding() } }
         for interface in opened { interface.removeHostAddresses(); interface.close() }
         let interfaceDeadline = ContinuousClock.now.advanced(by: .seconds(5))
         while opened.contains(where: { if_nametoindex($0.name.rawValue) != 0 }) && ContinuousClock.now < interfaceDeadline {
@@ -212,6 +221,7 @@ final class RootResources: @unchecked Sendable {
             if if_nametoindex(name) != 0 { firstFailure = firstFailure ?? RootResourceFailure.interfaceRemains }
         }
         for route in ownedRoutes { attempt { try route.verifyRemoved() } }
+        for rows in held { attempt { try rows.requireGone() } }
         lock.withLock {
             descriptors.forEach { Darwin.close($0) }
             descriptors.removeAll()

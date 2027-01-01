@@ -58,6 +58,7 @@ enum FixtureSplitInclude: String, Decodable, CaseIterable {
 enum FixtureTunnelAddress: String, Decodable, CaseIterable {
     case first = "192.0.2.10"
     case second = "192.0.2.11"
+    case third = "192.0.2.12"
 }
 
 struct GatewaySetup: Decodable {
@@ -76,7 +77,7 @@ struct GatewaySetup: Decodable {
     /// tunnel and report each answered nonce to the lane. Only `true`, only
     /// beside `fixtureDNS`.
     var answerDNS: Bool? = nil
-    /// Only `true`, only beside `fixtureDNS`: hold the tunnel for up to
+    /// Only `true`, only beside `fixtureDNS` or a tunnel address: hold the tunnel for up to
     /// eleven minutes instead of two.
     var longHold: Bool? = nil
     /// Only `true`, only beside split includes: once the client connects
@@ -113,7 +114,7 @@ struct GatewaySetup: Decodable {
               setup.certificateMode == nil || setup.clientCertificate,
               setup.tunnelAddress == nil || setup.splitIncludes != nil,
               setup.fixtureDNS == nil || setup.fixtureDNS == true && setup.splitIncludes?.contains(.firstDocumentation) == true,
-              setup.longHold == nil || setup.longHold == true && setup.fixtureDNS == true,
+              setup.longHold == nil || setup.longHold == true && (setup.fixtureDNS == true || setup.tunnelAddress != nil),
               setup.freezes == nil || setup.freezes == true && setup.splitIncludes != nil && setup.fixtureDNS == nil
                 && setup.certificateMode == nil,
               setup.silencesDNS == nil || setup.silencesDNS == true && setup.fixtureDNS == true && setup.answerDNS == nil
@@ -539,6 +540,10 @@ func selfTest() async throws {
           try GatewaySetup.decode(JSONSerialization.data(withJSONObject: base)).assignedAddress == .first else {
         throw FixtureFailure.protocolViolation
     }
+    // A third one, whose gateway stays long.
+    let third = base.merging(["splitIncludes": ["203.0.113.0/24"], "tunnelAddress": "192.0.2.12", "longHold": true]) { $1 }
+    let long = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: third))
+    guard long.assignedAddress == .third, long.longHold == true else { throw FixtureFailure.protocolViolation }
     // The re-point case's second profile: the upper /27 with the second address.
     var upper = base
     upper["splitIncludes"] = ["203.0.113.32/27"]
@@ -641,7 +646,7 @@ func selfTest() async throws {
     do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: unlisted)); throw FixtureFailure.protocolViolation }
     catch is DecodingError {}
     var unknownAddress = second
-    unknownAddress["tunnelAddress"] = "192.0.2.12"
+    unknownAddress["tunnelAddress"] = "192.0.2.13"
     do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: unknownAddress)); throw FixtureFailure.protocolViolation }
     catch is DecodingError {}
     for refused: [String: Any] in [["splitIncludes": []], ["splitIncludes": ["198.51.100.0/24", "198.51.100.0/24"]],

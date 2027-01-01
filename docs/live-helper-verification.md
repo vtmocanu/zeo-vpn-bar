@@ -385,6 +385,23 @@ tunnel, is measured. With a way out again, the protection must name it within
 15 seconds, both VPNs must stay, and none is left at the end. It does not show
 a real change of network or of the default route.
 
+### Refused removal lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases network-removal-refused`
+runs one case alone (PRD #4, issue #144), with stand-in gateways and
+documentation addresses. Two VPNs cover two documentation resolvers, and each
+resolver has a protection route. Then one of the two is no longer a resolver
+of the Mac, and the test refuses the one removal that the helper asks for. The
+refusal is the only thing that is not real. The route must stay as it was and
+its record must say `removing`; the other protection must still follow the way
+out to another router within 15 seconds, and both VPNs must stay. A third VPN
+must be refused, and the helper must not write at the old route's address
+again. After the case has taken the route away, the record must go; the third
+VPN is still refused until the VPN that holds the record disconnects, and then
+it must connect, without a clean-up by hand. Before the VPNs, the case proves
+that such a route goes with its interface. It does not cover two removals that
+fail at once, nor why a real removal would fail.
+
 ### Names while connected lane case (not yet run)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases names-while-connected`

@@ -32,6 +32,7 @@ enum RouteSliceLaneControls {
         try LaterLocalNetwork.selfTest()
         try TunnelCount.selfTest()
         try FrozenVPNTiming.selfTest()
+        try RefusedRemovalScene.selfTest()
         // Only a case's own grade ends as clean. Whatever a cleanup throws does not.
         guard routeSliceCleanEnding(RouteSliceMultiFailure.inconclusive)
                 == .init(status: "inconclusive", reason: "case-inconclusive-owned-resource-cleanup-complete", exit: 75),
@@ -140,9 +141,17 @@ final class RouteSliceStatusRecorder: @unchecked Sendable {
     private var networkFailure: EngineNetworkReport.Failure?
     private var exit: String?
     var ended: (failure: EngineNetworkReport.Failure?, exit: String?) { lock.withLock { (networkFailure, exit) } }
+    /// The helper's answer to a start that it refused.
+    private var refusal: PrivilegedIPCErrorCode?
+    var startRefusal: PrivilegedIPCErrorCode? { lock.withLock { refusal } }
+    /// Whether the agent asked for a clean-up, as "Retry Cleanup" does.
+    private var recovered = false
+    var askedForCleanup: Bool { lock.withLock { recovered } }
     private var upByInterface: [String: (report: EngineNetworkReport?, at: ContinuousClock.Instant)] = [:]
     func observe(_ body: Data) throws {
         let response = try WireEnvelopeCodec.decodeResponseFrame(body)
+        if response.operation == .leaseRecover { lock.withLock { recovered = true } }
+        if response.operation == .engineStart, case .failure(let error) = response.body { lock.withLock { refusal = error.code } }
         guard response.operation == .engineStatus, case .success(let result) = response.body else { return }
         let status = try ResultPayloadDecoders.decodeEngineStatus(
                 result, routeSlice: true, openVPN: PrivilegedIPCWireContract.hasOpenVPN(response.protocolVersion))
@@ -699,6 +708,8 @@ enum RouteSliceOptIn {
     case localRange
     /// PRD #4 M5: the Mac's way out moves to another router.
     case routerChange
+    /// Issue #144: an old protection whose removal is refused.
+    case refusedRemoval
     /// PRD #4 M6: a VPN whose gateway does not answer any more.
     case silentVPN
     /// PRD #4, acceptance example 6: a VPN whose DNS server does not answer any more.
@@ -843,6 +854,19 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             }
             try cleanup()
             report("route-slice-cases", "pass", "network-router-change-and-owned-resource-cleanup")
+            return
+        }
+        if case .refusedRemoval? = selection {
+            try run("network-removal-refused") {
+                let scene = RefusedRemovalScene()
+                try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                    identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.refusedRemoval,
+                    seams: { scene.addSeams(to: &$0) }) { lane in
+                    try rootRouteSliceRefusedRemoval(lane, scene: scene, cancellation: cancellation)
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", "network-removal-refused-and-owned-resource-cleanup")
             return
         }
         if case .silentVPN? = selection {

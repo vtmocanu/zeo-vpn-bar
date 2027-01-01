@@ -37,6 +37,8 @@ struct RootRouteSliceMember {
     var answersCheck = false
     /// The servers behind its gateway, for each of its connections in turn.
     var websites: [WebsiteCheckServers] = []
+    /// It stays for a case that can last longer than two minutes.
+    var staysLong = false
 
     var profileID: ProfileID { AuthAgentSetup.profiles[slot]!.id }
 }
@@ -67,6 +69,7 @@ final class RootRouteSliceParticipant {
     var relay: RootAgentRelay?
     var interface: String?
     var launch: RootRuntimeProcesses.Launch?
+    fileprivate var hasProbe = false
     init(member: RootRouteSliceMember, files: RootLaneFiles) { self.member = member; self.files = files }
 }
 
@@ -99,59 +102,10 @@ final class RootRouteSliceMulti {
     /// verified runner. Returns the utun's name.
     @discardableResult
     func connect(_ index: Int) throws -> String {
-        let participant = participants[index]
-        let member = participant.member
-        let files = participant.files
-        // A member that connects again has its probe already.
-        if participant.launch == nil { try files.copyProbe(from: source, invokingUID: invoking.uid) }
+        let participant = participants[index], member = participant.member
         let interfacesBefore = resources.interfaceNames.count
         let launchesBefore = environment.processes.launched.count
-        let gateway: (child: LaneChild, channel: Int32), ready: RootGatewayReady
-        participant.recorder = RouteSliceStatusRecorder()
-        // Only a gateway for several connections is still there.
-        let standing = participant.gateway, known = participant.ready
-        if let standing, let known { (gateway, ready) = (standing, known) } else {
-            gateway = try spawnLaneDesktopChild(agent: false, files: files, resources: resources, invoking: invoking, source: source, fixture: fixture)
-            participant.gateway = gateway
-            var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": false,
-                                               "splitIncludes": member.includes, "tunnelAddress": member.tunnelAddress]
-            if member.freezes { gatewaySetup["freezes"] = true }
-            if member.silencesDNS { gatewaySetup["fixtureDNS"] = true; gatewaySetup["silencesDNS"] = true }
-            if member.answersCheck { gatewaySetup["answersCheck"] = true }
-            participant.website = member.websites.indices.contains(participant.connectionCount) ? member.websites[participant.connectionCount] : nil
-            if let website = participant.website { gatewaySetup["website"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(website)) }
-            if let connections = member.connections { gatewaySetup["fixtureDNS"] = true; gatewaySetup["connections"] = connections }
-            try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gateway.channel)
-            let readyMessage = try LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(15)))
-            guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
-            ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: false)
-            participant.ready = ready
-        }
-        participant.connectionCount += 1
-        let agent = try spawnLaneDesktopChild(agent: true, files: files, resources: resources, invoking: invoking, source: source,
-                                              fixture: fixture)
-        participant.agent = agent
-        do { try waitForAgentReady(descriptor: agent.channel, lifetime: .seconds(15)) }
-        catch { _ = try agent.child.killAndReap(); throw error }
-        guard let arm = identity.codeDirectoryHashes[.arm64], let x86 = identity.codeDirectoryHashes[.x86_64] else {
-            throw RootJourneyFailure.runnerIdentity
-        }
-        var setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path, arm64Hash: arm.hex, x86Hash: x86.hex,
-                                   host: ready.host, port: ready.port, pin: ready.pin, identityFile: nil)
-        setup.profileSlot = member.slot
-        if !member.leftOut.isEmpty { setup.leftOut = member.leftOut }
-        if member.freezes { setup.longHold = true; setup.reconnectOnSignal = true }
-        if member.pushesNames { setup.longHold = true }
-        participant.adjustAgent(&setup)
-        let recorder = participant.recorder
-        // An approval belongs to a user, so the helper must know who asks.
-        let router = !member.pushesNames ? HelperServiceFactory.makeRouter(sharing: helper)
-            : HelperServiceFactory.makeRouter(sharing: helper, clientUID: invoking.uid)
-        let relay = RootAgentRelay(descriptor: agent.channel, router: router,
-                                   observeReply: { try recorder.observe($0) })
-        participant.relay = relay
-        relay.start(lifetime: .seconds(setup.longHold == true ? 660 : 180))
-        try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agent.channel)
+        let (gateway, agent, relay, standing) = try begin(participant)
         // Last: the gateway waits only ten seconds for the sign-in, and one
         // that comes earlier stays in its listener's queue.
         if participant.connectionCount > 1, standing != nil {
@@ -180,6 +134,94 @@ final class RootRouteSliceMulti {
         try KernelInterfaceSnapshot.read(name).requireHostAddresses([IPAddressLiteral(rawValue: member.tunnelAddress)!], mtu: 1400)
         participant.interface = name
         return name
+    }
+
+    /// Member `index` signs in, and its start is refused by the helper, which
+    /// starts nothing for it. Returns the helper's answer to the start. The
+    /// gateway waits for a tunnel that never comes, and ends with an error.
+    func refusedStart(_ index: Int) throws -> PrivilegedIPCErrorCode? {
+        let participant = participants[index]
+        let interfacesBefore = resources.interfaceNames.count, launchesBefore = environment.processes.launched.count
+        let (gateway, agent, relay, _) = try begin(participant)
+        func wait(_ limit: Duration, _ step: String, _ holds: () throws -> Bool) throws {
+            let end = ContinuousClock.now.advanced(by: limit)
+            while try !holds() {
+                guard !cancellation.isRequested else { throw RootRunFailure.interrupted }
+                guard ContinuousClock.now < end else { throw journeyFailure(step, relay) }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+        }
+        try wait(.seconds(60), "start-neither-refused-nor-made") { relay.hasConnected || relay.terminalProgress != nil || relay.hasFailed }
+        guard !relay.hasConnected, relay.terminalProgress == .failed else { throw journeyFailure("start-not-refused", relay) }
+        try relay.finish(expectedAgentFailure: true)
+        try wait(.seconds(15), "refused-agent-remained") { try agent.child.poll() != nil }
+        try wait(.seconds(30), "refused-gateway-remained") { try gateway.child.poll() != nil }
+        guard environment.processes.launched.count == launchesBefore, resources.interfaceNames.count == interfacesBefore else {
+            throw journeyFailure("refused-start-left-something", relay)
+        }
+        relay.invalidate()
+        participant.agent = nil; participant.relay = nil; participant.gateway = nil; participant.ready = nil
+        return participant.recorder.startRefusal
+    }
+
+    /// Starts a member's gateway, unless one for several connections still
+    /// stands, and its agent, which then signs in.
+    private func begin(_ participant: RootRouteSliceParticipant) throws
+        -> (gateway: (child: LaneChild, channel: Int32), agent: (child: LaneChild, channel: Int32), relay: RootAgentRelay,
+            standing: (child: LaneChild, channel: Int32)?) {
+        let member = participant.member
+        let files = participant.files
+        // A member that connects again has its probe already.
+        if !participant.hasProbe { try files.copyProbe(from: source, invokingUID: invoking.uid) }
+        participant.hasProbe = true
+        let gateway: (child: LaneChild, channel: Int32), ready: RootGatewayReady
+        participant.recorder = RouteSliceStatusRecorder()
+        // Only a gateway for several connections is still there.
+        let standing = participant.gateway, known = participant.ready
+        if let standing, let known { (gateway, ready) = (standing, known) } else {
+            gateway = try spawnLaneDesktopChild(agent: false, files: files, resources: resources, invoking: invoking, source: source, fixture: fixture)
+            participant.gateway = gateway
+            var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": false,
+                                               "splitIncludes": member.includes, "tunnelAddress": member.tunnelAddress]
+            if member.freezes { gatewaySetup["freezes"] = true }
+            if member.staysLong { gatewaySetup["longHold"] = true }
+            if member.silencesDNS { gatewaySetup["fixtureDNS"] = true; gatewaySetup["silencesDNS"] = true }
+            if member.answersCheck { gatewaySetup["answersCheck"] = true }
+            participant.website = member.websites.indices.contains(participant.connectionCount) ? member.websites[participant.connectionCount] : nil
+            if let website = participant.website { gatewaySetup["website"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(website)) }
+            if let connections = member.connections { gatewaySetup["fixtureDNS"] = true; gatewaySetup["connections"] = connections }
+            try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gateway.channel)
+            let readyMessage = try LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(15)))
+            guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
+            ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: false)
+            participant.ready = ready
+        }
+        participant.connectionCount += 1
+        let agent = try spawnLaneDesktopChild(agent: true, files: files, resources: resources, invoking: invoking, source: source,
+                                              fixture: fixture)
+        participant.agent = agent
+        do { try waitForAgentReady(descriptor: agent.channel, lifetime: .seconds(15)) }
+        catch { _ = try agent.child.killAndReap(); throw error }
+        guard let arm = identity.codeDirectoryHashes[.arm64], let x86 = identity.codeDirectoryHashes[.x86_64] else {
+            throw RootJourneyFailure.runnerIdentity
+        }
+        var setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path, arm64Hash: arm.hex, x86Hash: x86.hex,
+                                   host: ready.host, port: ready.port, pin: ready.pin, identityFile: nil)
+        setup.profileSlot = member.slot
+        if !member.leftOut.isEmpty { setup.leftOut = member.leftOut }
+        if member.freezes { setup.longHold = true; setup.reconnectOnSignal = true }
+        if member.pushesNames || member.staysLong { setup.longHold = true }
+        participant.adjustAgent(&setup)
+        let recorder = participant.recorder
+        // An approval belongs to a user, so the helper must know who asks.
+        let router = !member.pushesNames ? HelperServiceFactory.makeRouter(sharing: helper)
+            : HelperServiceFactory.makeRouter(sharing: helper, clientUID: invoking.uid)
+        let relay = RootAgentRelay(descriptor: agent.channel, router: router,
+                                   observeReply: { try recorder.observe($0) })
+        participant.relay = relay
+        relay.start(lifetime: .seconds(setup.longHold == true ? 660 : 180))
+        try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agent.channel)
+        return (gateway, agent, relay, standing)
     }
 
     /// Disconnects member `index` cooperatively and waits until its runner is
@@ -239,16 +281,17 @@ final class RootRouteSliceMulti {
 func rootRouteSliceMultiJourney(
     invoking: InvokingIdentity, source: String, owner: RootResources, fixture: String, runner: URL, identity: RunnerCodeIdentity,
     cancellation: LaneCancellation, members: [RootRouteSliceMember], extraResolvers: [IPAddressLiteral] = [],
-    body: (RootRouteSliceMulti) throws -> Void
+    seams: (inout EngineEnvironment) -> Void = { _ in }, body: (RootRouteSliceMulti) throws -> Void
 ) throws {
-    guard (1...2).contains(members.count), Set(members.map(\.slot)).count == members.count,
+    guard (1...3).contains(members.count), Set(members.map(\.slot)).count == members.count,
           Set(members.map(\.tunnelAddress)).count == members.count else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()
     let participants = try members.map { RootRouteSliceParticipant(member: $0, files: try owner.history.withholdingOnError { try RootLaneFiles(identity: invoking) }) }
     let helperFiles = participants[0].files
     let environment = RootRuntimeEnvironment(runner: runner, root: helperFiles.path, resources: resources,
-                                             extraResolvers: extraResolvers, fixtureDNS: members.contains(where: \.pushesNames))
+                                             extraResolvers: extraResolvers, fixtureDNS: members.contains(where: \.pushesNames),
+                                             seams: seams)
     var coordinator: LeaseCoordinator?
     func cleanUpOnce() throws {
         try resources.cleanUp(files: helperFiles, stopEngines: {}, enginesGone: {
@@ -299,13 +342,17 @@ enum RootRouteSliceMultiEvidence {
     /// machine's own: inside both of its members' includes.
     static let resolver = IPAddressLiteral(rawValue: "203.0.113.53")!
     static var resolverHost: IPPrefix { IPPrefix(rawValue: "203.0.113.53/32")! }
+    /// The second one, of the case whose old protection is not removed.
+    static let secondResolver = IPAddressLiteral(rawValue: "203.0.113.54")!
+    static var secondResolverHost: IPPrefix { IPPrefix(rawValue: "203.0.113.54/32")! }
+    static var hosts: [IPPrefix] { [resolverHost, secondResolverHost] }
 
     static func fixtureRows(_ routes: [KernelRoute]) -> [KernelRoute] {
-        routes.filter { prefixes.contains($0.prefix) || $0.prefix == resolverHost }
+        routes.filter { prefixes.contains($0.prefix) || hosts.contains($0.prefix) }
     }
     /// Defaults and marked rows outside every M2 fixture key.
     static func protected(_ routes: [KernelRoute]) -> [String] {
-        routes.filter { $0.prefix.length == 0 || ($0.hasProtocolMarker && !prefixes.contains($0.prefix) && $0.prefix != resolverHost) }
+        routes.filter { $0.prefix.length == 0 || ($0.hasProtocolMarker && !prefixes.contains($0.prefix) && !hosts.contains($0.prefix)) }
             .map { "\($0.prefix.rawValue) \($0.gateway) \($0.interfaceIndex) \($0.flags)" }.sorted()
     }
     /// No fixture row, and no real system resolver inside a fixture prefix
@@ -475,12 +522,13 @@ enum RootRouteSliceMultiCases {
 
 /// Creates two owned feth units, pairs them and brings both up, recording
 /// each identity with `resources` first so its cleanup destroys exactly
-/// those. Addresses are the caller's.
-func rootRouteSliceFethPair(_ resources: RootResources, caseName: String) throws -> [(unit: UInt32, index: UInt32)] {
+/// those. Addresses are the caller's. A case that has destroyed a pair names
+/// its units in `avoiding`: one unit is recorded once in a run.
+func rootRouteSliceFethPair(_ resources: RootResources, caseName: String, avoiding used: [UInt32] = []) throws -> [(unit: UInt32, index: UInt32)] {
     var owned: [(unit: UInt32, index: UInt32)] = []
     for _ in 0..<2 {
         guard let unit = (UInt32(4096)...UInt32(4223)).first(where: { u in
-            if_nametoindex("feth\(u)") == 0 && !owned.contains(where: { $0.unit == u })
+            if_nametoindex("feth\(u)") == 0 && !used.contains(u) && !owned.contains(where: { $0.unit == u })
         }) else { throw RouteSliceCaseFailure.baseline }
         guard zeovpn_lane_feth_clone(unit, 1, 0) == 0 else { throw RouteSliceCaseFailure.unavailable }
         let index = if_nametoindex("feth\(unit)")

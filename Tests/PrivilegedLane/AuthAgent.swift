@@ -92,7 +92,7 @@ struct AuthAgentSetup: Codable {
     let identityFile: String?
     var certificateMode: SyntheticCertificateMode? = nil
     /// Which fixed lane profile the agent connects: absent or 1 is "Profile
-    /// A", 2 is "Profile B" (the M2 two-profile cases run one agent each).
+    /// A", 2 is "Profile B" and 3 "Profile C" (cases with several run one agent each).
     var profileSlot: Int? = nil
     /// Measurement 18's production-readiness batch only: once connected,
     /// sample `engine.status` every 10 ms through the session's lease handle.
@@ -132,6 +132,7 @@ struct AuthAgentSetup: Codable {
     static let profiles: [Int: (id: ProfileID, name: String)] = [
         1: (ProfileID(rawValue: "00000000-0000-4000-8000-000000000009")!, "Profile A"),
         2: (ProfileID(rawValue: "00000000-0000-4000-8000-00000000000a")!, "Profile B"),
+        3: (ProfileID(rawValue: "00000000-0000-4000-8000-00000000000b")!, "Profile C"),
     ]
     var profile: (id: ProfileID, name: String) { Self.profiles[profileSlot ?? 1]! }
 
@@ -243,7 +244,7 @@ struct AuthAgentSetup: Codable {
             catch LaneMessageError.malformedHeader {}
         }
         for (key, value) in [("host", "vpn.example.com" as Any), ("port", 0), ("runner", "relative"),
-                             ("host", valid.host + "\0vpn.example.com"), ("profileSlot", 3), ("profileSlot", 0),
+                             ("host", valid.host + "\0vpn.example.com"), ("profileSlot", 4), ("profileSlot", 0),
                              ("arm64Hash", "invalid"), ("pin", "invalid"), ("identityFile", "/fixture/elsewhere.p12"),
                              ("unexpected", true)] {
             var invalid = fields
