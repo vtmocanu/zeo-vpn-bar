@@ -1,8 +1,6 @@
-import VPNCore
-
 /// The page that shows whether the internet answers through a VPN (PRD #5),
 /// and what counts as its answer.
-enum InternetTestPage: Equatable, Sendable {
+public enum InternetTestPage: Equatable, Sendable {
     /// Apple's page for this. Nothing in the request names the app or the user.
     case apple
     /// An address the user entered. Its text is not known to the app.
@@ -10,17 +8,17 @@ enum InternetTestPage: Equatable, Sendable {
     /// Switched off by the user: the traffic moves untested.
     case off
 
-    static let appleAddress = "http://captive.apple.com/hotspot-detect.html"
+    public static let appleAddress = "http://captive.apple.com/hotspot-detect.html"
     /// What the page says. PRD #5's M1 confirms it on a real Mac before the
     /// test is switched on.
-    static let appleText = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>"
-    static let bodyLimit = 4 * 1024
+    public static let appleText = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>"
+    public static let bodyLimit = 4 * 1024
 
     /// Whether an address of the page's name can show anything: IPv4, and not
     /// one that stays out of the VPN whatever it does. Loopback, link-local,
     /// multicast and reserved addresses, the networks this Mac is on, and the
     /// VPN's own server do.
-    static func canTest(_ address: IPAddressLiteral, attached: [IPPrefix], servers: Set<IPAddressLiteral>) -> Bool {
+    public static func canTest(_ address: IPAddressLiteral, attached: [IPPrefix], servers: Set<IPAddressLiteral>) -> Bool {
         guard address.family == .ipv4, !servers.contains(address),
               let host = IPPrefix(rawValue: "\(address.rawValue)/32") else { return false }
         let bytes = Array(address.bytes)
@@ -28,7 +26,7 @@ enum InternetTestPage: Equatable, Sendable {
         return !attached.contains { $0.contains(host) }
     }
 
-    var address: WebsiteAddress? {
+    public var address: WebsiteAddress? {
         switch self {
         case .apple: try? WebsiteAddress(Self.appleAddress)
         case .own(let address): address
@@ -38,7 +36,7 @@ enum InternetTestPage: Equatable, Sendable {
 
     /// A redirect or any other status is no answer, and neither is a page of
     /// Apple's that a network in between has replaced.
-    func isRightAnswer(status: Int, body: [UInt8]) -> Bool {
+    public func isRightAnswer(status: Int, body: [UInt8]) -> Bool {
         guard status == 200, body.count <= Self.bodyLimit else { return false }
         switch self {
         case .apple: return Self.trimmed(body) == Array(Self.appleText.utf8)
