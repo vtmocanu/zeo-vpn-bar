@@ -269,7 +269,7 @@ final class AppModel {
 
     /// See ``LaunchMark``.
     @ObservationIgnored var openedAtLogin: Bool?
-    @ObservationIgnored var loginMarkIsMeasured = LaunchMark.isMeasured(ProcessInfo.processInfo.operatingSystemVersion)
+    @ObservationIgnored var loginMarkIsMeasured = LaunchMark.isMeasured(LaunchMark.runningBuild)
     /// The clock and the wait of the starts at login; tests replace them
     /// before the model starts.
     @ObservationIgnored var loginNow: @Sendable () -> ContinuousClock.Instant = { .now }

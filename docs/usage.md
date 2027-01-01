@@ -289,7 +289,7 @@ Automated tests cover these rules, and how macOS chooses between such routes was
 
 ## Connect at login
 
-"Connect when I log in to this Mac" is on the General tab of the profile editor and off by default. It needs "Open Zeo VPN Bar when I log in" on the Settings page. The app shows it only on versions of macOS where it was tested that the app can tell a login from any other start; so far there is none.
+"Connect when I log in to this Mac" is on the General tab of the profile editor and off by default. It needs "Open Zeo VPN Bar when I log in" on the Settings page. The app shows it only on the exact builds of macOS where it was tested that the app can tell a login from any other start; so far there is none. After a macOS update the option is hidden and nothing connects at login until the new build was tested.
 
 - Only a login connects. Opening the app by hand, also after it quit, connects nothing.
 - A VPN starts once the helper is ready, this Mac has a network connection, and no cleanup of an earlier connection is owed, also by another profile. While it waits, the app asks the helper for that cleanup again every 10 seconds.

@@ -14,7 +14,7 @@ struct LoginCleanup {
 /// what starts and when; ``ReconnectSupervisor`` holds the plan, because
 /// everything that ends an attempt also ends a start that waits here.
 extension AppModel {
-    /// Off for every profile unless this version of macOS was measured.
+    /// Off for every profile unless this build of macOS was measured.
     var connectAtLoginIsOffered: Bool { loginMarkIsMeasured }
 
     /// Turns the option on or off for one profile. Returns why it was refused,

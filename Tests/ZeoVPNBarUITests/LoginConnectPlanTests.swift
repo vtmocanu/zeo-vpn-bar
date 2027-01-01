@@ -32,12 +32,14 @@ struct LoginConnectPlanTests {
         #expect(Plan(launch: .confirmedLogin, launchedAt: launched, profiles: [a]) != nil)
     }
 
-    @Test("the versions of macOS are compared by major and minor, and none is measured yet")
+    @Test("only the exact build of macOS counts, and none is measured yet")
     func measured() {
-        let version = OperatingSystemVersion(majorVersion: 27, minorVersion: 2, patchVersion: 1)
-        #expect(LaunchMark.isMeasured(version, in: [.init(major: 27, minor: 2)]))
-        #expect(!LaunchMark.isMeasured(version, in: [.init(major: 27, minor: 1), .init(major: 26, minor: 2)]))
-        #expect(LaunchMark.measuredVersions.isEmpty)
+        #expect(LaunchMark.isMeasured("27A100", in: ["27A100"]))
+        #expect(!LaunchMark.isMeasured("27A101", in: ["27A100"]))
+        #expect(!LaunchMark.isMeasured("27A100a", in: ["27A100"]))
+        #expect(!LaunchMark.isMeasured(nil, in: ["27A100"]))
+        #expect(LaunchMark.runningBuild?.isEmpty == false)
+        #expect(LaunchMark.measuredBuilds.isEmpty)
     }
 
     @Test("profiles start in list order, each once, and the next only when the one before has settled")
