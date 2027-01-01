@@ -51,6 +51,21 @@ struct InternetSwitchTests {
         #expect(change.phase == .through && change.chosen == a)
     }
 
+    @Test("health rounds rest while the test's route can make a server answer")
+    func healthRests() {
+        var change = InternetSwitch()
+        _ = change.choose(a, connected: first)
+        #expect(change.withoutHealthReadings == nil)
+        _ = change.lookedUp(step: 1, address: address)
+        #expect(change.withoutHealthReadings == a)
+        _ = change.answered(step: 2, worked: true)
+        _ = change.answered(step: 3, worked: true)
+        _ = change.answered(step: 4, worked: true)
+        #expect(change.withoutHealthReadings == nil, "ordinary traffic goes the same way now")
+        _ = change.answered(step: 5, worked: false)
+        #expect(change.withoutHealthReadings == a)
+    }
+
     @Test("a VPN that is off is waited for")
     func waiting() {
         var change = InternetSwitch()

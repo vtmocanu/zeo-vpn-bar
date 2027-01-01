@@ -58,6 +58,11 @@ struct InternetSwitch: Equatable, Sendable {
         /// The route that lets the test use the tunnel before anything moves.
         case prepare(Connection, step: Int)
         case testThroughTunnel(Connection, InternetTestPage, IPAddressLiteral, step: Int)
+        /// Before a tested move the caller asks the system's ordinary way to
+        /// the test address once more: a way of its own, past the default
+        /// route, stays after the move, and then the move is not asked for and
+        /// is answered as not worked.
+        ///
         /// `preparation` is the step of the ``prepare`` that the tested move
         /// uses up: the caller names the helper's request of that step, and the
         /// helper refuses if it is gone. Nil without a test.
@@ -100,6 +105,16 @@ struct InternetSwitch: Equatable, Sendable {
         switch phase {
         case .lookingUp, .preparing, .testingFirst, .taking, .testingSecond, .through: true
         case .normal, .waiting, .givingBack, .cleanupPending, .stopped: false
+        }
+    }
+
+    /// The profile whose health rounds are not asked now: the route that only
+    /// bound sockets use may be there while ordinary traffic still goes the
+    /// other way, so a server could answer a probe and nothing else.
+    var withoutHealthReadings: ProfileID? {
+        switch phase {
+        case .preparing, .testingFirst, .taking, .givingBack, .cleanupPending: held?.profileID
+        case .normal, .waiting, .lookingUp, .testingSecond, .through, .stopped: nil
         }
     }
 
