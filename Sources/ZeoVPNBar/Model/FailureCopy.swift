@@ -125,6 +125,10 @@ struct FailureCopy: Equatable, Sendable {
                 "The client certificate of this profile was not accepted. It may have expired.",
                 "Ask your VPN administrator for a new file."
             )
+        case .nameNotAnswered:
+            self.init(
+                "The name of the server could not be looked up in time.", "Check this Mac's network connection, then try again."
+            )
         case .serverNotAnswering:
             self.init(
                 "The server did not answer. That also happens when the TLS key of the file is not the server's.",
@@ -155,7 +159,9 @@ struct FailureCopy: Equatable, Sendable {
                 (name.allSatisfy { $0 == "\u{FFFD}" } ? "The server wants a range outside the VPN, but the app cannot read it."
                     : "The server wants “\(name)” outside the VPN, but the app cannot read this range.")
                     + " The connection was ended, because this traffic could have gone into the VPN.",
-                "Ask your VPN administrator to give this range as an address, not as a name."
+                "Ask your VPN administrator to give this range as an address, not as a name. Until then you can turn off "
+                    + "“\(LeftOutRoutesDisplay.useGatewayRoutes)” in this profile and add the routes you need. "
+                    + "A route you add may also cover this range."
             )
         case .networkApplyFailed:
             // Also when a route went missing or could not be checked later.

@@ -25,7 +25,7 @@ public enum OpenVPNChannelError: Error, Equatable, Sendable {
 /// The descriptor stays the caller's, who closes it after any error.
 public enum OpenVPNChannel {
     /// Of the greeting and of the start.
-    static let version: UInt32 = 2
+    static let version: UInt32 = 3
 
     // MARK: The app's half
 
@@ -45,7 +45,7 @@ public enum OpenVPNChannel {
         let header = OpenVPNStartHeader(
             record: record.count, clientKey: message.clientKey.byteCount(), controlKey: message.controlKey.byteCount(),
             password: message.password.byteCount(), code: message.code.byteCount(), keyPassphrase: message.keyPassphrase.byteCount(),
-            question: message.question.byteCount())
+            question: message.question.byteCount(), usesServerRoutes: message.usesServerRoutes)
         try send(header.bytes, to: descriptor, within: limit)
         try send(Array(record), to: descriptor, within: limit)
         try send(message.clientKey, to: descriptor, within: limit)
@@ -156,7 +156,7 @@ public enum OpenVPNChannel {
         do {
             message = try OpenVPNStartMessage(
                 record, clientKey: clientKey, controlKey: controlKey, password: password, code: code, keyPassphrase: keyPassphrase,
-                question: question)
+                question: question, usesServerRoutes: header.usesServerRoutes)
         } catch { throw .malformed }
         // A start that is complete too late is none.
         _ = try limit.milliseconds()

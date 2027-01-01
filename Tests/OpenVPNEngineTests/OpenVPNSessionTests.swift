@@ -157,6 +157,29 @@ private final class Heard: @unchecked Sendable {
 
 private let certificate = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
 
+/// Lets nobody through until it is opened, also not a task that was cancelled.
+private final class Gate: Sendable {
+    private let state = OSAllocatedUnfairLock<(isOpen: Bool, waiters: [CheckedContinuation<Void, Never>])>(initialState: (false, []))
+
+    func open() {
+        let waiters = state.withLock { state in
+            defer { state = (true, []) }
+            return state.waiters
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
+    func pass() async {
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            let isOpen = state.withLock { state in
+                if !state.isOpen { state.waiters.append(waiter) }
+                return state.isOpen
+            }
+            if isOpen { waiter.resume() }
+        }
+    }
+}
+
 private func eventually(_ condition: @Sendable () -> Bool) async -> Bool {
     let end = ContinuousClock.now + .seconds(20)
     while !condition() {
@@ -186,9 +209,11 @@ private struct World {
 
     init(
         _ change: (inout OpenVPNSettings) -> Void = { _ in }, needsPassphrase: Bool = false, policy: NetworkPolicy? = nil,
-        lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral] = { _ in
+        lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral]? = { _ in
             ["2001:db8::1", "192.0.2.1", "192.0.2.2"].compactMap(IPAddressLiteral.init(rawValue:))
         },
+        lookupLimits: OpenVPNSession.LookupLimits = .init(),
+        questionReading: OpenVPNSession.QuestionReading = .init(),
         shuffle: @escaping @Sendable ([OpenVPNSettings.Server]) -> [OpenVPNSettings.Server] = { $0 }
     ) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -212,7 +237,8 @@ private struct World {
             profileID: profile.id, leaseID: lease, attemptID: attempt,
             capability: try LeaseCapability(copying: [UInt8](repeating: 0x5A, count: LeaseCapability.byteCount)), service: helper)
         session = OpenVPNSession(
-            profile: profile, attemptID: attempt, lease: handle, profiles: store, credentials: credentials, lookUp: lookUp, shuffle: shuffle)
+            profile: profile, attemptID: attempt, lease: handle, profiles: store, credentials: credentials, lookUp: lookUp,
+            lookupLimits: lookupLimits, questionReading: questionReading, shuffle: shuffle)
         listener = Task { [session, heard] in for await event in session.events { heard.add(event.kind) } }
     }
 
@@ -230,7 +256,7 @@ private struct World {
 
     /// What the user would be asked now.
     func signIn() async -> EngineSignIn? {
-        await OpenVPNAdapter(profiles: store, credentials: CredentialStore(backend: keychain)).signIn(for: profile)
+        await OpenVPNAdapter(profiles: store, credentials: CredentialStore(backend: keychain), lookUp: { _ in nil }).signIn(for: profile)
     }
 
     /// The user imports a file again: the same settings, apart from `change`.
@@ -392,14 +418,15 @@ struct OpenVPNSessionTests {
         }
     }
 
-    /// A first runner that the server has asked something.
-    private func askedWorld(
-        _ cookie: String? = cookie, cleanupComplete: Bool = true, lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral]
-    ) async throws -> World {
+    /// A first runner that has its start and has said nothing yet.
+    private func runningWorld(
+        questionReading: OpenVPNSession.QuestionReading = .init(),
+        lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral] = { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+    ) async throws -> (World, runner: Int32) {
         let world = try await World({
             $0.asksForPassword = true
             $0.username = VPNUsername(rawValue: "user.a")
-        }, needsPassphrase: true, lookUp: lookUp)
+        }, needsPassphrase: true, lookUp: lookUp, questionReading: questionReading)
         async let started: Void = world.start(entered: [
             OpenVPNAdapter.password: "marker password", OpenVPNAdapter.keyPassphrase: "marker phrase",
         ])
@@ -407,9 +434,19 @@ struct OpenVPNSessionTests {
         let runner = try world.greet()
         _ = try OpenVPNChannel.receiveStart(from: runner, until: .now + .seconds(20))
         await started
-        if let cookie {
-            try OpenVPNChannel.leave(question: SecretBytes(copying: Array(cookie.utf8)), on: runner, until: .now + .seconds(20))
-        }
+        return (world, runner)
+    }
+
+    private static func leave(_ cookie: String, on runner: Int32) throws {
+        try OpenVPNChannel.leave(question: SecretBytes(copying: Array(cookie.utf8)), on: runner, until: .now + .seconds(20))
+    }
+
+    /// A first runner that the server has asked something.
+    private func askedWorld(
+        _ cookie: String? = cookie, cleanupComplete: Bool = true, lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral]
+    ) async throws -> World {
+        let (world, runner) = try await runningWorld(lookUp: lookUp)
+        if let cookie { try Self.leave(cookie, on: runner) }
         shutdown(runner, SHUT_WR)
         world.helper.say(TestHelper.status(.exited, reason: .sessionRejected, note: .challenge, cleanupComplete: cleanupComplete))
         #expect(await eventually { world.heard.kinds.contains { if case .diagnosticsUpdated = $0 { false } else { true } } })
@@ -595,6 +632,25 @@ struct OpenVPNSessionTests {
         await world.finish()
     }
 
+    /// The runner and the helper hear the same about the server's routes.
+    @Test(arguments: [nil, true, false] as [Bool?])
+    func theRunnerKnowsWhetherTheServersRoutesAreUsed(isOn: Bool?) async throws {
+        let policy = try isOn.map {
+            try NetworkPolicy(excludedRoutes: [], includedRoutes: [#require(IPPrefix(rawValue: "198.51.100.0/24"))], usesGatewayRoutes: $0)
+        }
+        let world = try await World(policy: policy)
+        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .noAnswer, cleanupComplete: true))
+        async let started: Void = world.start()
+        for number in 1...2 {
+            #expect(await eventually { world.helper.starts.count == number })
+            let uses = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20)).usesServerRoutes
+            #expect(uses == (isOn ?? true))
+            #expect(world.helper.starts.last?.policy?.usesGatewayRoutes ?? true == uses)
+        }
+        await world.finish()
+        await started
+    }
+
     /// What the user set for the profile goes to the helper, with every start.
     @Test func theUsersRoutesNamesAndServersGoAlong() async throws {
         let policy = try NetworkPolicy(
@@ -711,9 +767,138 @@ struct OpenVPNSessionTests {
 
     @Test func aStopClosesTheQuestion() async throws {
         let world = try await askedWorld { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+        #expect(await world.session.mayHoldQuestion)
+        await world.session.stop()
+        #expect(await !world.session.mayHoldQuestion)
         await world.finish()
         let delivery = try await world.session.submitChallengeResponse(answer("blue"))
         #expect(delivery == .stalePrompt && world.helper.starts.count == 1)
+    }
+
+    private static let asked = TestHelper.status(.exited, reason: .sessionRejected, note: .challenge, cleanupComplete: true)
+
+    /// The helper has said that there is a question, but the app has not heard
+    /// it yet.
+    @Test func aStopBeforeTheReadingReadsNothing() async throws {
+        let hasBegun = OSAllocatedUnfairLock(initialState: false)
+        let (world, runner) = try await runningWorld(questionReading: .init { channel, limit in
+            hasBegun.withLock { $0 = true }
+            return await channel.question(within: limit)
+        })
+        try Self.leave(Self.cookie, on: runner)
+        world.helper.holdNextStatus()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        world.helper.say(Self.asked)
+        world.helper.holdTheOneAfter()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        await world.session.stop()
+        world.helper.releaseStatus()
+        await world.session.untilPollingEnded()
+        #expect(!hasBegun.withLock { $0 })
+        #expect(await !world.session.mayHoldQuestion)
+        #expect(Self.questions(world) == 0)
+        await world.finish()
+    }
+
+    /// The runner left nothing and keeps its end open, so only the stop can end
+    /// the reading.
+    @Test func aStopEndsTheReadingOfAQuestion() async throws {
+        let hasBegun = OSAllocatedUnfairLock(initialState: false)
+        let (world, _) = try await runningWorld(questionReading: .init(limit: .seconds(600)) { channel, limit in
+            hasBegun.withLock { $0 = true }
+            return await channel.question(within: limit)
+        })
+        world.helper.say(Self.asked)
+        #expect(await eventually { hasBegun.withLock { $0 } })
+        let clock = ContinuousClock.now
+        await world.session.stop()
+        #expect(ContinuousClock.now - clock < .seconds(20))
+        #expect(await !world.session.mayHoldQuestion)
+        #expect(Self.questions(world) == 0)
+        await world.finish()
+    }
+
+    /// The question is out of the channel, and the session has not gone on yet.
+    @Test func aStopWaitsUntilAQuestionThatWasReadIsDropped() async throws {
+        let wasRead = OSAllocatedUnfairLock(initialState: false), hasStopped = OSAllocatedUnfairLock(initialState: false)
+        let gate = Gate()
+        let (world, runner) = try await runningWorld(questionReading: .init(limit: .seconds(600)) { channel, limit in
+            let question = await channel.question(within: limit)
+            let isThere = question != nil
+            wasRead.withLock { $0 = isThere }
+            await gate.pass()
+            return question
+        })
+        try Self.leave(Self.cookie, on: runner)
+        world.helper.say(Self.asked)
+        #expect(await eventually { wasRead.withLock { $0 } })
+        let stop = Task {
+            await world.session.stop()
+            hasStopped.withLock { $0 = true }
+        }
+        let clock = ContinuousClock.now
+        while await !world.session.isStopWaitingForReading, ContinuousClock.now - clock < .seconds(20) {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await world.session.isStopWaitingForReading)
+        #expect(!hasStopped.withLock { $0 })
+        gate.open()
+        await stop.value
+        #expect(await !world.session.mayHoldQuestion)
+        #expect(Self.questions(world) == 0)
+        await world.finish()
+    }
+
+    /// The second runner never greets, so the thread that sends has the answer
+    /// and the cookie when the stop comes, and the stop waits for it.
+    @Test func aStopEndsTheSendingOfAnAnswer() async throws {
+        let world = try await askedWorld { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+        let delivery = try await world.session.submitChallengeResponse(answer("blue"))
+        #expect(delivery == .accepted)
+        #expect(await eventually { world.helper.starts.count == 2 })
+        // The holder of the first start is no longer looked at by now.
+        var clock = ContinuousClock.now
+        while await !world.session.isSendingStart, ContinuousClock.now - clock < .seconds(20) {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await world.session.isSendingStart)
+        clock = .now
+        await world.session.stop()
+        #expect(ContinuousClock.now - clock < .seconds(20))
+        #expect(await !world.session.mayHoldQuestion)
+        await world.finish()
+    }
+
+    /// A reading that does not end holds up a stop only for its limit, and
+    /// nobody sees what it still brings.
+    @Test func aStopDoesNotHangWithTheReading() async throws {
+        let wasRead = OSAllocatedUnfairLock(initialState: false)
+        let gate = Gate()
+        let (world, runner) = try await runningWorld(questionReading: .init(limit: .milliseconds(100)) { channel, _ in
+            let question = await channel.question(within: .seconds(20))
+            let isThere = question != nil
+            wasRead.withLock { $0 = isThere }
+            await gate.pass()
+            return question
+        })
+        try Self.leave(Self.cookie, on: runner)
+        world.helper.say(Self.asked)
+        #expect(await eventually { wasRead.withLock { $0 } })
+        // Ends a test that fails.
+        let deadline = Task {
+            try? await Task.sleep(for: .seconds(20))
+            gate.open()
+        }
+        let clock = ContinuousClock.now
+        await world.session.stop()
+        #expect(ContinuousClock.now - clock < .seconds(20))
+        #expect(await world.session.mayHoldQuestion)
+        gate.open()
+        deadline.cancel()
+        await world.session.untilPollingEnded()
+        #expect(await !world.session.mayHoldQuestion)
+        #expect(Self.questions(world) == 0)
+        await world.finish()
     }
 
     /// The helper ends a late start by itself: first "stopping", then why.
@@ -844,7 +1029,7 @@ struct OpenVPNSessionTests {
     /// Without the settings of the import there is no Connect, and no lease.
     @Test func aProfileWithoutItsImportIsIncomplete() async throws {
         let world = try await World()
-        let adapter = OpenVPNAdapter(profiles: world.store, credentials: CredentialStore(backend: world.keychain))
+        let adapter = OpenVPNAdapter(profiles: world.store, credentials: CredentialStore(backend: world.keychain), lookUp: { _ in nil })
         #expect(await adapter.readiness(for: world.profile) == .ready)
         let other = try VPNProfile(displayName: "Other VPN", backend: .openVPN, endpoints: world.profile.endpoints)
         #expect(await adapter.readiness(for: other) == .incomplete)
@@ -869,7 +1054,7 @@ struct OpenVPNSessionTests {
 
         // The server asks for a name that Zeo does not know yet.
         let nameless = try await World({ $0.asksForPassword = true })
-        let second = OpenVPNAdapter(profiles: nameless.store, credentials: CredentialStore(backend: nameless.keychain))
+        let second = OpenVPNAdapter(profiles: nameless.store, credentials: CredentialStore(backend: nameless.keychain), lookUp: { _ in nil })
         #expect(await second.readiness(for: nameless.profile) == .incomplete)
         #expect(await second.signIn(for: nameless.profile) == nil)
         await nameless.finish()
@@ -997,24 +1182,69 @@ struct OpenVPNSessionTests {
 
     // MARK: Stop
 
-    @Test func aStopDoesNotWaitForTheNameLookup() async throws {
-        let isHeld = DispatchSemaphore(value: 0)
-        let places = NameLookup.Places(1), hasBegun = OSAllocatedUnfairLock(initialState: false)
+    /// Ends only when it is cancelled, as a lookup without an answer does.
+    private static func silence() async -> [IPAddressLiteral]? {
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(40)) }
+        return nil
+    }
+
+    /// The lookup's own limit is far away, so only the stop can end it.
+    @Test func aStopEndsTheNameLookupAtOnce() async throws {
+        let state = OSAllocatedUnfairLock(initialState: (begun: 0, ended: 0))
         let world = try await World(lookUp: { _ in
-            await NameLookup.firstAnswer(in: places) {
-                hasBegun.withLock { $0 = true }
-                _ = isHeld.wait(timeout: .now() + 40)
-                return []
-            }
-        })
+            state.withLock { $0.begun += 1 }
+            defer { state.withLock { $0.ended += 1 } }
+            return await Self.silence()
+        }, lookupLimits: .init(oneServer: .seconds(600), severalServers: .seconds(600)))
         async let started: Void = world.start()
-        #expect(await eventually { hasBegun.withLock { $0 } })
+        #expect(await eventually { state.withLock { $0.begun } == 1 })
         let clock = ContinuousClock.now
         await world.finish()
         await started
         #expect(ContinuousClock.now - clock < .seconds(20))
+        // No second name is asked for, and nothing of the first goes on.
+        #expect(state.withLock { $0.begun == 1 && $0.ended == 1 })
         #expect(world.helper.starts.isEmpty && world.heard.kinds.isEmpty)
-        isHeld.signal()
+    }
+
+    @Test(arguments: [true, false])
+    func aNameWithoutAnAnswerIsSaidSo(hasSeveralServers: Bool) async throws {
+        // The limit that does not apply would end the test by its own.
+        let limits = hasSeveralServers
+            ? OpenVPNSession.LookupLimits(oneServer: .seconds(600), severalServers: .milliseconds(50))
+            : OpenVPNSession.LookupLimits(oneServer: .milliseconds(50), severalServers: .seconds(600))
+        let world = try await World(
+            { if !hasSeveralServers { $0.servers.removeLast() } }, lookUp: { _ in await Self.silence() }, lookupLimits: limits)
+        await world.start()
+        #expect(await eventually { world.heard.kinds == [.failed(.nameNotAnswered)] })
+        #expect(world.helper.starts.isEmpty)
+        await world.finish()
+    }
+
+    /// Silence of any name is what the user hears, if no server was tried.
+    @Test(arguments: [true, false])
+    func aSilentNameCountsMoreThanOneThatDoesNotExist(isFirst: Bool) async throws {
+        let world = try await World(lookUp: { host in
+            (host == "a.example.com") == isFirst ? await Self.silence() : []
+        }, lookupLimits: .init(severalServers: .milliseconds(50)))
+        await world.start()
+        #expect(await eventually { world.heard.kinds == [.failed(.nameNotAnswered)] })
+        await world.finish()
+    }
+
+    /// The first server was tried, so its end stays the reason.
+    @Test func aSilentNameAfterATriedServerChangesNoReason() async throws {
+        let world = try await World(lookUp: { host in
+            host == "b.example.com" ? await Self.silence() : [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self)
+        }, lookupLimits: .init(severalServers: .milliseconds(50)))
+        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .noAnswer, cleanupComplete: true))
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        await started
+        #expect(await eventually { world.heard.kinds.last == .failed(.serverNotAnswering) })
+        #expect(world.helper.starts.count == 1)
+        await world.finish()
     }
 
     @Test func aStopEndsTheWaitForASilentRunner() async throws {
@@ -1027,52 +1257,5 @@ struct OpenVPNSessionTests {
         #expect(ContinuousClock.now - clock < .seconds(20))
         #expect(world.helper.stops == 1 && world.heard.kinds.isEmpty)
         try OpenVPNChannel.waitForEnd(of: #require(world.helper.starts.first).channel)
-    }
-
-    // MARK: Names
-
-    @Test func anAddressIsItsOwnAnswerAndIPv6IsLeftOut() async {
-        #expect(await NameLookup.addresses(of: "192.0.2.7").map(\.rawValue) == ["192.0.2.7"])
-        #expect(await NameLookup.addresses(of: "2001:db8::7").isEmpty)
-    }
-
-    @Test func aCancelledLookupAnswersAtOnce() async {
-        let isHeld = DispatchSemaphore(value: 0)
-        let places = NameLookup.Places(2), found = [IPAddressLiteral(rawValue: "192.0.2.7")!]
-        func lookUp() -> Task<[IPAddressLiteral], Never> {
-            Task {
-                await NameLookup.firstAnswer(in: places) {
-                    _ = isHeld.wait(timeout: .now() + 40)
-                    return found
-                }
-            }
-        }
-        let first = lookUp(), second = lookUp()
-        #expect(await eventually { places.taken == 2 })
-        first.cancel()
-        second.cancel()
-        #expect(await first.value.isEmpty)
-        #expect(await second.value.isEmpty)
-
-        // The two threads are still there, so there is no third one.
-        #expect(places.taken == 2)
-        #expect(await NameLookup.firstAnswer(in: places) { found }.isEmpty)
-        for _ in 0..<2 { isHeld.signal() }
-        #expect(await eventually { places.taken == 0 })
-        #expect(await NameLookup.firstAnswer(in: places) { found } == found)
-    }
-
-    @Test func aLookupThatIsCancelledBeforeItBeginsHasNoThread() async {
-        let places = NameLookup.Places(1), isHeld = DispatchSemaphore(value: 0)
-        let taken = await Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            let found = await NameLookup.firstAnswer(in: places) {
-                _ = isHeld.wait(timeout: .now() + 40)
-                return []
-            }
-            return found.isEmpty ? places.taken : -1
-        }.value
-        #expect(taken == 0)
-        isHeld.signal()
     }
 }

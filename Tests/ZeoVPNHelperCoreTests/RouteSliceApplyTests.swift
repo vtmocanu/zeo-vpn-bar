@@ -2747,6 +2747,105 @@ struct RouteSliceDNSApprovalTests {
         #expect(value(rig.fixture.supervisor.dnsApproval(profileID: profileB, connection: fixtureConnection)) == DNSApprovalResult(approvals: [], proposal: nil))
         #expect(value(rig.fixture.supervisor.withdrawDNS(profileID: profileA, connection: EngineConnectionToken())) == nil)
     }
+
+    /// The app's side of one connection: real frames through the router, read
+    /// with the app's decoders. The same in a build with and without OpenVPN.
+    private struct WireApp {
+        let router: HelperRequestRouter, version: UInt16
+
+        init(_ rig: DNSFixture, version: UInt16) throws {
+            let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion, openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
+            router = HelperRequestRouter(healthProvider: FoundationHealthProvider(), coordinator: rig.fixture.coordinator,
+                                         engineSupervisor: rig.fixture.supervisor, clientUID: fixtureConnection.uid, protocolVersions: [1, 2, slice, openVPN])
+            self.version = version
+            let offered = [1, 2, slice, openVPN].filter { $0 <= version }.map(String.init).joined(separator: ",")
+            let answer = try ResultPayloadDecoders.decodeNegotiate(send("negotiate", "{\"supportedProtocolVersions\":[\(offered)]}", 0))
+            try #require(answer.selectedProtocolVersion == version)
+        }
+
+        private func send(_ operation: String, _ payload: String, _ version: UInt16) throws -> JSONValue {
+            try read(Data("{\"operation\":\"\(operation)\",\"payload\":\(payload),\"protocolVersion\":\(version),\"requestID\":\"\(RequestID().rawValue)\",\"wireEnvelopeVersion\":1}".utf8), version)
+        }
+
+        private func read(_ request: Data, _ version: UInt16) throws -> JSONValue {
+            let frame = try WireEnvelopeCodec.decodeResponseFrame(#require(router.handle(request).0))
+            guard case .success(let value) = frame.body, frame.protocolVersion == version || version == 0 else { throw LeaseTestError.unexpectedBody }
+            return value
+        }
+
+        func network(_ lease: CreatedLease) throws -> EngineNetworkReport {
+            let request = EngineStatusRequest(profileID: profileA, leaseID: lease.leaseID, capability: try LeaseCapability(copying: lease.capabilityBytes), attemptID: attempt(1))
+            let frame = try WireEnvelopeCodec.encodeEngineStatusRequest(requestID: RequestID(), protocolVersion: version, request: request)
+            let status = try ResultPayloadDecoders.decodeEngineStatus(read(frame.withUnsafeBytes { Data($0) }, version), routeSlice: true,
+                                                                      openVPN: PrivilegedIPCWireContract.hasOpenVPN(version))
+            return try #require(status.network)
+        }
+
+        func approve(_ lease: CreatedLease, _ digest: DNSProposalDigest) throws -> DNSApproveResult {
+            let request = DNSApproveRequest(profileID: profileA, leaseID: lease.leaseID, capability: try LeaseCapability(copying: lease.capabilityBytes), attemptID: attempt(1), digest: digest)
+            let frame = try WireEnvelopeCodec.encodeDNSApproveRequest(requestID: RequestID(), protocolVersion: version, request: request)
+            return try ResultPayloadDecoders.decodeDNSApprove(read(frame.withUnsafeBytes { Data($0) }, version))
+        }
+
+        func approval() throws -> DNSApprovalResult {
+            try ResultPayloadDecoders.decodeDNSApproval(send("dns.approval", "{\"profileID\":\"\(profileA.rawValue)\"}", version))
+        }
+
+        func withdraw() throws -> DNSWithdrawResult {
+            try ResultPayloadDecoders.decodeDNSWithdraw(send("dns.withdraw", "{\"profileID\":\"\(profileA.rawValue)\"}", version))
+        }
+    }
+
+    @Test("an OpenConnect VPN's names over the wire, with and without OpenVPN spoken: waiting, starting, in place, read and taken back",
+          arguments: [PrivilegedIPCWireContract.routeSliceProtocolVersion, PrivilegedIPCWireContract.openVPNProtocolVersion])
+    func overTheWire(version: UInt16) async throws {
+        let rig = try DNSFixture(), app = try WireApp(rig, version: version)
+        let lease = try rig.fixture.lease(profileA, 1)
+        // Only the connection that started it may approve.
+        guard case .success = rig.fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1)),
+                                                           connection: app.router.connection, routeSlice: true) else { throw LeaseTestError.unexpectedBody }
+        let runner = try #require(await rig.fixture.launchedRunner())
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(pushed))
+        #expect(await eventually { rig.status(lease)?.engineState == .up })
+
+        let waiting = try app.network(lease), digest = try #require(waiting.dnsProposal)
+        #expect(waiting.dns == .publicationHeld && waiting.dnsHold == .notApproved && waiting.dnsStarting == nil)
+        let asked = try app.approval(), proposal = try #require(asked.proposal)
+        #expect(asked.approvals.isEmpty && proposal.digest == digest && proposal.reason == .first)
+        #expect(proposal.names.gatewayDomains.map(\.rawValue) == ["corp.test"] && proposal.gateways.keys.map(\.isPin) == [true])
+
+        // The start waits for its turn, so the status after the yes shows it.
+        let network = rig.fixture.supervisor.network
+        let inside = DispatchSemaphore(value: 0), leave = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { _ = network.withSection { _ in inside.signal(); leave.wait() } }
+        do {
+            defer { leave.signal() }
+            try #require(await eventually { inside.wait(timeout: .now()) == .success })
+            #expect(try app.approve(lease, digest) == .starting)
+            let starting = try app.network(lease)
+            #expect(starting.dnsStarting == digest && starting.dnsProposal == nil && starting.dnsLastStart == nil)
+        }
+        #expect(await eventually { (try? app.network(lease))?.dnsLastStart != nil })
+        let configured = try app.network(lease)
+        #expect(configured.dns == .configured && configured.dnsLastStart == .init(digest: digest, end: .configured) && configured.dnsStarting == nil)
+        #expect(configured.dnsPlan?.firstMatchDomain?.rawValue == "corp.test" && configured.dnsPlan?.matchDomainCount == 1)
+        let entry = try ResolverEntry(servers: [address("198.51.100.53")], matchDomains: [DNSDomain(rawValue: "corp.test")!], interfaceName: nil)
+        #expect(rig.store.keys.count == 1)
+        #expect(try rig.store.value(#require(rig.store.keys.first)) == .entry(entry))
+        let kept = try app.approval()
+        #expect(kept.proposal == nil && kept.approvals.map(\.isCurrent) == [true] && kept.approvals.map(\.names) == [proposal.names])
+        #expect(kept.approvals.map(\.gateways) == [proposal.gateways])
+
+        let taken = try app.withdraw()
+        #expect(taken == .withdrawn || taken == .cleaningUp)
+        // Asked again until its names are proven gone.
+        #expect(await eventually { (try? app.withdraw()) == .withdrawn && rig.store.keys.isEmpty })
+        let after = try app.approval()
+        #expect(after.approvals.isEmpty && after.proposal?.reason == .takenBack)
+        #expect(await eventually { (try? app.network(lease)).map { $0.dns != .configured } == true })
+    }
 }
 
 @Suite("Route slice: names started while connected")

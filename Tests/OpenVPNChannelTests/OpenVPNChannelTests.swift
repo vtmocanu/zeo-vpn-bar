@@ -93,6 +93,25 @@ import VPNCore
         #expect(await end == nil)
     }
 
+    /// Nothing said means that they are used.
+    @Test(arguments: [nil, true, false] as [Bool?])
+    func theUseOfTheServersRoutesArrives(isOn: Bool?) async throws {
+        let pair = try Pair()
+        let record = try record()
+        async let sent = failure {
+            let server = record.settings.servers[0]
+            let message = if let isOn {
+                try OpenVPNStartMessage(
+                    record, server: server, clientKey: secret("key"), controlKey: secret("key"), usesServerRoutes: isOn)
+            } else { try OpenVPNStartMessage(record, server: server, clientKey: secret("key"), controlKey: secret("key")) }
+            try OpenVPNChannel.start(message, on: pair.app, expecting: greeting(), until: soon, isCurrent: { true })
+        }
+        try OpenVPNChannel.greet(greeting(), on: pair.runner, until: soon)
+        let uses = try OpenVPNChannel.receiveStart(from: pair.runner, until: soon).usesServerRoutes
+        #expect(await sent == nil)
+        #expect(uses == (isOn ?? true))
+    }
+
     /// Two servers with the same authority: a start for the one is no start for
     /// the other, and neither is one with another check of the server.
     @Test func aStartIsForItsServerAndItsTrustOnly() throws {
@@ -394,6 +413,11 @@ import VPNCore
         }
         #expect(try await received(Array(whole.dropLast()), closes: false) == .timedOut)
         #expect(try await received([0, 0, 0, 1] + whole.dropFirst(4)) == .otherVersion)
+        #expect(try await received([0, 0, 0, 2] + whole.dropFirst(4)) == .otherVersion)
+        // The last word of the header is a yes or a no, and nothing else.
+        for other: [UInt8] in [[0, 0, 0, 2], [1, 0, 0, 1], [255, 255, 255, 255]] {
+            #expect(try await received(Array(whole.prefix(header - 4)) + other + whole.dropFirst(header)) == .malformed)
+        }
         // A key that the settings do not ask for, one too few, more than one
         // server, and settings that are none.
         let keys = Array("keykey".utf8)
