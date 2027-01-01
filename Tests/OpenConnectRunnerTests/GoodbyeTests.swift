@@ -1,0 +1,156 @@
+import Darwin
+import Dispatch
+import EngineRunnerProtocol
+import Foundation
+@testable import OpenConnectRunnerCore
+import Testing
+
+/// Whether a stop forces the end at once or leaves the library time to tell
+/// the gateway. The gateway tests show that the goodbye arrives.
+private final class GoodbyeFixture {
+    let helper: Int32
+    let runner: Int32
+    let control: AuthControl
+    private let commandReader: Int32
+    private let commandWriter: Int32
+    private var others: [Int32] = []
+
+    init(limit: DispatchTimeInterval, newConnectionIsRepair: Bool = true) throws {
+        let channel = try Self.pair()
+        helper = channel.0; runner = channel.1
+        var pipes: [Int32] = [-1, -1]
+        try #require(pipe(&pipes) == 0)
+        for end in pipes { try #require(fcntl(end, F_SETFL, O_NONBLOCK) == 0) }
+        commandReader = pipes[0]; commandWriter = pipes[1]
+        control = try AuthControl(descriptor: runner, goodbyeLimit: limit, newConnectionIsRepair: newConnectionIsRepair)
+        control.attachCommandPipe(commandWriter)
+        control.start(budget: RunnerStreamBudget())
+    }
+
+    private static func pair() throws -> (Int32, Int32) {
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        return (ends[0], ends[1])
+    }
+
+    /// A new connection of the library; returns the gateway's end of it.
+    func connect() throws -> Int32 {
+        let ends = try Self.pair()
+        others += [ends.0, ends.1]
+        control.captureInterruptSocket(ends.1, setConnectTimeout: { _, _ in 0 })
+        return ends.0
+    }
+
+    /// Returns when the control has taken it.
+    func stop() throws {
+        let frame = try RunnerFrameCodec.encode(TunnelRunnerCommand.stop)
+        try RunnerFrameIO.writeFrame(frame, to: helper, stream: .helperToTunnel)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !control.isCancelled && ContinuousClock.now < deadline { usleep(1_000) }
+        try #require(control.isCancelled)
+    }
+
+    /// The commands that the library has not read yet.
+    func commands() -> Int {
+        var buffer = [UInt8](repeating: 0, count: 16)
+        return max(0, read(commandReader, &buffer, buffer.count))
+    }
+
+    /// Whether the connection was shut, asked for at most this long.
+    func isShut(_ gateway: Int32, within milliseconds: Int32) -> Bool {
+        var ready = pollfd(fd: gateway, events: Int16(POLLIN), revents: 0)
+        guard poll(&ready, 1, milliseconds) == 1 else { return false }
+        var byte: UInt8 = 0
+        return recv(gateway, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0
+    }
+
+    deinit {
+        control.finish()
+        ([helper, runner, commandReader, commandWriter] + others).forEach { close($0) }
+    }
+}
+
+@Test func aStopLeavesAStandingConnectionOpen() throws {
+    let fixture = try GoodbyeFixture(limit: .seconds(600))
+    let gateway = try fixture.connect()
+    fixture.control.setStanding(true)
+    try fixture.stop()
+    #expect(fixture.control.hasBegunGoodbye)
+    #expect(!fixture.control.protocolViolated)
+    #expect(fixture.commands() == 1)
+    #expect(!fixture.isShut(gateway, within: 200))
+}
+
+@Test func aGoodbyeThatTakesTooLongIsForced() throws {
+    let fixture = try GoodbyeFixture(limit: .milliseconds(200))
+    let gateway = try fixture.connect()
+    fixture.control.setStanding(true)
+    try fixture.stop()
+    #expect(fixture.isShut(gateway, within: 10_000))
+    #expect(fixture.control.hasBegunGoodbye)
+}
+
+@Test func aStopWithoutAStandingConnectionIsForcedAtOnce() throws {
+    let fixture = try GoodbyeFixture(limit: .seconds(600))
+    let gateway = try fixture.connect()
+    try fixture.stop()
+    #expect(!fixture.control.hasBegunGoodbye)
+    #expect(fixture.isShut(gateway, within: 10_000))
+}
+
+@Test func aStopAfterAWrittenPauseIsForcedAtOnce() throws {
+    let fixture = try GoodbyeFixture(limit: .seconds(600))
+    let gateway = try fixture.connect()
+    fixture.control.setStanding(true)
+    fixture.control.pause { true }
+    try fixture.stop()
+    #expect(!fixture.control.hasBegunGoodbye)
+    #expect(fixture.isShut(gateway, within: 10_000))
+}
+
+/// GlobalProtect signs out on a new connection; AnyConnect opens one only to
+/// repair the session.
+@Test(arguments: [false, true]) func aNewConnectionDuringTheGoodbye(isRepair: Bool) throws {
+    let fixture = try GoodbyeFixture(limit: .seconds(600), newConnectionIsRepair: isRepair)
+    _ = try fixture.connect()
+    fixture.control.setStanding(true)
+    try fixture.stop()
+    #expect(fixture.commands() == 1)
+    let next = try fixture.connect()
+    #expect(fixture.isShut(next, within: isRepair ? 10_000 : 200) == isRepair)
+    #expect(fixture.commands() == (isRepair ? 1 : 0))
+}
+
+@Test func aNewConnectionOfAnyConnectEndsTheStandingOne() throws {
+    let fixture = try GoodbyeFixture(limit: .seconds(600))
+    _ = try fixture.connect()
+    fixture.control.setStanding(true)
+    let next = try fixture.connect()
+    try fixture.stop()
+    #expect(!fixture.control.hasBegunGoodbye)
+    #expect(fixture.isShut(next, within: 10_000))
+}
+
+@Test func aRepairThatBeginsDuringTheGoodbyeForcesTheEnd() throws {
+    let fixture = try GoodbyeFixture(limit: .seconds(600), newConnectionIsRepair: false)
+    let gateway = try fixture.connect()
+    fixture.control.setStanding(true)
+    fixture.control.repairBegan()
+    #expect(!fixture.control.isCancelled)
+    try fixture.stop()
+    fixture.control.repairBegan()
+    #expect(fixture.isShut(gateway, within: 10_000))
+}
+
+/// The library may have freed its pipe by then, and the number may belong to
+/// something else.
+@Test func aLimitThatEndsAfterTheSessionTouchesNothing() throws {
+    let fixture = try GoodbyeFixture(limit: .milliseconds(300))
+    let gateway = try fixture.connect()
+    fixture.control.setStanding(true)
+    try fixture.stop()
+    fixture.control.detachCommandPipe()
+    #expect(fixture.commands() == 1)
+    #expect(!fixture.isShut(gateway, within: 1_500))
+    #expect(fixture.commands() == 0)
+}
