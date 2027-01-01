@@ -615,7 +615,8 @@ struct RouteSliceNetworkReportTests {
             unusedSearchDomains: (0..<EngineNetworkMetadata.maximumUnusedSearchDomains).map { index in
                 // 32 bytes each: every name and every byte that the list may have.
                 DNSDomain(rawValue: "s\(index + 10)\(String(repeating: "c", count: 24)).test")!
-            }, moreUnusedSearchDomains: false) // one character longer than true
+            }, moreUnusedSearchDomains: false, // one character longer than true
+            allTrafficIPv4: longest(), allTrafficIPv6: longest())
         let approved = try #require(DNSDomain(rawValue: "p10\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 56)).test"))
         #expect((domains + [longDomain, approved] + own).allSatisfy { $0.rawValue.utf8.count == DNSDomain.maximumBytes })
         #expect(metadata.unusedSearchDomains.reduce(0) { $0 + $1.rawValue.utf8.count } == EngineNetworkMetadata.maximumUnusedSearchDomainBytes)
