@@ -224,12 +224,10 @@ final class RootDNSEvidence {
     }
 
     /// Whether no rendered resolver names a fixture domain or server, the
-    /// gateway's or the profile's own; nil
-    /// when the rendering could not be read.
-    static func renderingClean() -> Bool? {
-        guard case .success(let dump) = ResolverRenderingReader.production().read(until: .now.advanced(by: .seconds(10))) else {
-            return nil
-        }
+    /// gateway's or the profile's own; nil when the rendering could not be
+    /// read. Whoever makes the reader also proves that no child of it is left.
+    static func renderingClean(_ reader: ResolverRenderingReader) -> Bool? {
+        guard case .success(let dump) = reader.read(until: .now.advanced(by: .seconds(10))) else { return nil }
         return renderingClean(dump)
     }
 
@@ -247,13 +245,17 @@ final class RootDNSEvidence {
     }
 
     /// No rendered resolver within `window`: the rendering may trail the
-    /// store briefly, so a clean read inside the window counts.
+    /// store briefly, so a clean read inside the window counts. One reader
+    /// serves the whole wait, and a child of it that stays is a residue too.
     static func requireNoRendering(within window: Duration = .seconds(10)) throws {
-        let deadline = ContinuousClock.now.advanced(by: window)
-        while renderingClean() != true {
-            guard ContinuousClock.now < deadline else { throw rootDNSFailure(.residue) }
+        let reader = ResolverRenderingReader.production(), deadline = ContinuousClock.now.advanced(by: window)
+        var isClean = renderingClean(reader) == true
+        while !isClean, ContinuousClock.now < deadline {
             Thread.sleep(forTimeInterval: 0.25)
+            isClean = renderingClean(reader) == true
         }
+        let isReaped = reap(reader)
+        guard isClean, isReaped else { throw rootDNSFailure(.residue) }
     }
 
     /// No helper key and no row for the guard, the include or the own route, read once;
@@ -333,8 +335,9 @@ final class RootDNSEvidence {
     /// The baseline every D3c case starts from, and the protected rows it
     /// must leave unchanged.
     func requireBaseline() throws -> [String] {
-        let routes = try RootRouteSliceEvidence.routes()
-        guard try helperKeys().isEmpty, Self.fixtureRows(routes).isEmpty, Self.renderingClean() == true else {
+        let routes = try RootRouteSliceEvidence.routes(), reader = ResolverRenderingReader.production()
+        let isClean = Self.renderingClean(reader) == true, isReaped = Self.reap(reader)
+        guard try helperKeys().isEmpty, Self.fixtureRows(routes).isEmpty, isClean, isReaped else {
             throw rootDNSFailure(.baseline)
         }
         return RootRouteSliceEvidence.protected(routes)
