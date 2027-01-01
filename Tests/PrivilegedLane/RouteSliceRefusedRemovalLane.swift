@@ -11,11 +11,15 @@ import VPNCore
 // the VPNs are real.
 
 /// Routes that stay because the lane refused their removal. They are ours: the
-/// lane takes them away, each only while it reads back exactly.
+/// lane takes them away, each only while it reads back exactly. Beside them,
+/// the keys of the case that must be empty at the end, whoever wrote there.
 final class LaneHeldRows: @unchecked Sendable {
     private let lock = NSLock()
     private var rows: [RouteRequest] = []
+    private var keys: Set<IPPrefix> = []
 
+    /// Only keys that were empty before the case.
+    func watch(_ prefixes: [IPPrefix]) { lock.withLock { keys.formUnion(prefixes) } }
     func add(_ row: RouteRequest) { lock.withLock { rows.append(row) } }
     var all: [RouteRequest] { lock.withLock { rows } }
 
@@ -30,14 +34,18 @@ final class LaneHeldRows: @unchecked Sendable {
         return removed
     }
 
-    /// Whatever stands at such a key, also a route that is not ours.
-    func requireGone(table: any RouteTable = POSIXRouteTable()) throws {
-        let rows = all
-        guard !rows.isEmpty else { return }
-        let standing = try table.routes(of: .ipv4)
-        guard !standing.contains(where: { route in rows.contains { $0.prefix == route.prefix } }) else {
-            report("cleanup", "fail", "route-of-a-refused-removal-remained")
-            throw RouteSliceCaseFailure.routesRemained
+    /// Whatever stands at such a key, also a route that is not ours. A route can
+    /// go a moment after its interface.
+    func requireGone(table: any RouteTable = POSIXRouteTable(), within limit: Duration = .zero) throws {
+        let watched = lock.withLock { keys.union(rows.map(\.prefix)) }
+        guard !watched.isEmpty else { return }
+        let end = ContinuousClock.now.advanced(by: limit)
+        while try table.routes(of: .ipv4).contains(where: { watched.contains($0.prefix) }) {
+            guard ContinuousClock.now < end else {
+                report("cleanup", "fail", "route-of-the-case-remained")
+                throw RouteSliceCaseFailure.routesRemained
+            }
+            Thread.sleep(forTimeInterval: 0.05)
         }
     }
 }
@@ -137,6 +145,13 @@ struct RefusedRemovalScene {
         table.arm(); table.disarm()
         try table.add(second); try table.delete(second)
         guard held.all == [second], kernel.rows.isEmpty else { throw GuardFailure.executableUnsafe }
+        // A key that is only watched is never emptied by the lane, and never clean while something is there.
+        let watching = LaneHeldRows()
+        watching.watch([Evidence.resolverHost])
+        try watching.requireGone(table: kernel)
+        try kernel.add(first)
+        guard try watching.removeStanding(table: kernel) == 0, kernel.rows.count == 1 else { throw GuardFailure.executableUnsafe }
+        do { try watching.requireGone(table: kernel); throw GuardFailure.executableUnsafe } catch RouteSliceCaseFailure.routesRemained {}
     }
 }
 
@@ -238,6 +253,8 @@ func rootRouteSliceRefusedRemoval(_ lane: RootRouteSliceMulti, scene: RefusedRem
     let trialRow = LaneHeldRows()
     lane.resources.record(trialRow)
     lane.resources.record(scene.held)
+    // All were empty at the baseline. Whatever ends the case, they are looked at last.
+    scene.held.watch(Evidence.hosts + [Evidence.underlying])
     defer { way.removeIfStanding() }
     // First: the engines can then end as always, also after a failure.
     defer { scene.table.disarm(); _ = try? scene.held.removeStanding() }
@@ -247,9 +264,13 @@ func rootRouteSliceRefusedRemoval(_ lane: RootRouteSliceMulti, scene: RefusedRem
         let kernel = POSIXRouteTable()
         let trial = try makePair()
         let like = LaneWayOut.via("198.51.100.1", trial[1].index, to: old)
-        trialRow.add(like)
+        // Only a route that the kernel took from us is ours. The one error that
+        // is tried again wrote nothing: its network is not there yet.
         guard try wait(.seconds(5), {
-            do { try kernel.add(like) } catch { return false }
+            do { try kernel.add(like) } catch RouteTableError.unavailable(errno: ENETUNREACH) { return false } catch {
+                throw test.end(.inconclusive, "route-refused-or-not-proven")
+            }
+            trialRow.add(like)
             return true
         }), try observe(like) == .matching else { throw test.end(.inconclusive, "route-not-added") }
         try destroy(trial)
@@ -323,6 +344,10 @@ func rootRouteSliceRefusedRemoval(_ lane: RootRouteSliceMulti, scene: RefusedRem
         try Evidence.requireTunnelRoute(Evidence.thirdUpper, on: b)
         try Evidence.requireTunnelRoute(Evidence.third, on: c)
         try Evidence.requireEngines(lane.root, [b: [host.rawValue], c: []])
+        // The new VPN shares it as it is: the same router, and no other record.
+        guard try observe(moved) == .matching, try records() == [b: [record(moved, .applied)], c: []] else {
+            throw test.end(.caseFailed, "protection-changed-by-the-new-vpn")
+        }
         try requireConnected([1, 2])
         try requireNoCleanupAsked()
 

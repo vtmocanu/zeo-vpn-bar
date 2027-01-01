@@ -221,7 +221,7 @@ final class RootResources: @unchecked Sendable {
             if if_nametoindex(name) != 0 { firstFailure = firstFailure ?? RootResourceFailure.interfaceRemains }
         }
         for route in ownedRoutes { attempt { try route.verifyRemoved() } }
-        for rows in held { attempt { try rows.requireGone() } }
+        for rows in held { attempt { try rows.requireGone(within: .seconds(5)) } }
         lock.withLock {
             descriptors.forEach { Darwin.close($0) }
             descriptors.removeAll()
