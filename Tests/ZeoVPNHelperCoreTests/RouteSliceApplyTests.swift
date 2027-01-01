@@ -1408,7 +1408,8 @@ struct RouteSliceScopedDNSTests {
         let next: EngineNetworkMetadata = switch change {
         case 1: try routedMetadata(dns: ["198.51.100.53", "198.51.100.54"], split: ["corp.test"])
         case 2: try routedMetadata(split: ["corp.test"], defaultDomain: "corp.test")
-        case 3: try routedMetadata(overflow: [.searchDomains], split: ["corp.test"])
+        // Names were cut off. Unused search names alone change nothing: unusedNamesAtAReconnect.
+        case 3: try routedMetadata(overflow: [.splitDNSDomains], split: ["corp.test"])
         default: try routedMetadata(split: ["corp.test"])
         }
         runner.push(.reconnecting)
@@ -2085,6 +2086,8 @@ struct RouteSliceScopedDNSTests {
         try rig.grant(domains: [first], second: (["203.0.113.153"], leftOut + others))
         twoProfiles(rig)
         let (a, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: [first]))
+        // In use before the later one connects. On a busy Mac that one can otherwise be ready first.
+        #expect(await eventually { rig.status(a)?.network?.dns == .configured })
         let kept = try #require(rig.store.keys.first), entry = rig.store.value(kept)
         let b = try await startOtherWithDNS(rig, launch: 1, domain: leftOut[0], also: Array(leftOut.dropFirst()) + others)
         func later() -> EngineNetworkReport? { sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network }
