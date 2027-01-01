@@ -37,6 +37,8 @@ private final class GoodbyeGateway: @unchecked Sendable {
         var logouts = 0, logoutsWithCookie = 0
         /// Connections that ended without a byte of TLS.
         var empty = 0
+        /// Those of them that were closed without a byte of anything.
+        var unsent = 0
         /// Those that began TLS and left before it was complete, and those that
         /// ended after it without a whole request.
         var refusedTLS = 0, unfinished = 0
@@ -174,6 +176,8 @@ private final class GoodbyeGateway: @unchecked Sendable {
             gateway.takeConnections(.answered)
         }
     }
+    /// Before the script: it also notes a connection that carried nothing.
+    func watchUnsent() { fake_gateway_watch_unsent(pointer) }
     /// Up, then closes the tunnel when told, and answers the repair's request
     /// when told again.
     func holdRepair() {
@@ -345,7 +349,11 @@ private final class GoodbyeGateway: @unchecked Sendable {
                 let hasCookie = has(secret)
                 if hasCookie { note { $0.leftWithCookie += 1 } }
                 let hasHello = fake_gateway_saw_client_hello(pointer) == 1, hasTLS = fake_gateway_stage(pointer) > 3
-                note { if hasTLS { $0.unfinished += 1 } else if hasHello { $0.refusedTLS += 1 } else { $0.empty += 1 } }
+                let isUnsent = fake_gateway_closed_without_a_byte(pointer) == 1
+                note {
+                    if hasTLS { $0.unfinished += 1 } else if hasHello { $0.refusedTLS += 1 }
+                    else { $0.empty += 1; if isUnsent { $0.unsent += 1 } }
+                }
                 continue
             }
             if has("POST /ssl-vpn/logout.esp") {
@@ -758,7 +766,7 @@ enum StalledAt: CaseIterable, Sendable { case signIn, repair }
 /// The same in a fixed order: the repair's request is at the gateway, the stop
 /// is carried out, and only then the gateway answers.
 @Test(arguments: kinds) func anAnswerAfterTheStopRepairsNothing(kind: OpenConnectProtocol) throws {
-    try withSession(kind, { $0.holdRepair() }) { gateway, runner in
+    try withSession(kind, { $0.watchUnsent(); $0.holdRepair() }) { gateway, runner in
         try runner.waitUp()
         gateway.closeTunnel()
         try gateway.waitReady()
@@ -769,14 +777,21 @@ enum StalledAt: CaseIterable, Sendable { case signIn, repair }
         #expect(ending.wasForced && !ending.saidGoodbye)
         #expect(ending.elapsed < wellBelowTheLibrary)
         #expect(ending.repairs == 0)
-        // Nothing came after that one request.
+        // No request came after that one.
         #expect(seen.repairs == 0 && seen.repaired == 0 && seen.logouts == 0)
         #expect(seen.leftWithCookie == 0)
         if seen.empty + seen.refusedTLS + seen.unfinished > 0 {
             print("Connections left after the stop, \(kind): empty \(seen.empty), TLS left \(seen.refusedTLS), no request \(seen.unfinished): "
                 + ending.trace.suffix(40).joined(separator: " "))
         }
-        #expect(seen.empty == 0)
+        // A GlobalProtect repair that fails, here by the stop, goes on to the
+        // library's sign-out, which opens a new connection. The library hands the
+        // socket over, connects and only then looks for the cancel, so the
+        // gateway may get one connection without a byte. AnyConnect opens none.
+        let taken = ending.trace.filter { $0 == "socket.capturedAfterCancel" }.count
+        let afterTheStop = ending.trace.drop { $0 != "watcher.endInput" }.contains("socket.capturedAfterCancel")
+        #expect(seen.empty <= (kind == .globalProtect && taken == 1 && afterTheStop ? 1 : 0))
+        #expect(seen.unsent == seen.empty)
         #expect(seen.refusedTLS == 0)
         #expect(seen.unfinished == 0)
         #expect(!ending.showsSecret)
