@@ -236,6 +236,25 @@ struct PageRelayTests {
         #expect(server.received == [request])
     }
 
+    @Test("the relay says whether it was told to end or the app's side was closed, and when it closed")
+    func whoEndedIt() async throws {
+        for isTold in [true, false] {
+            let server = try LocalServer(then: .follow), place = try Place()
+            let relay = try Self.relay(to: server.port, place)
+            defer { relay.stop() }
+            let app = try Self.connect(to: relay.path)
+            #expect(await Self.isAdmitted(relay))
+            #expect(relay.closed == nil)
+            let before = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+            if isTold { relay.stop() } else { close(app) }
+            #expect(await relay.whenOver() == (isTold ? .stopped : .appEnded))
+            let closed = try #require(relay.closed)
+            #expect(before <= closed && closed <= clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))
+            if isTold { close(app) }
+            withExtendedLifetime(server) {}
+        }
+    }
+
     @Test("a server that sends too much is cut off")
     func tooMuch() async throws {
         let server = try LocalServer([String(repeating: "a", count: PageRelay.maximumFromServer + 1)]), place = try Place()

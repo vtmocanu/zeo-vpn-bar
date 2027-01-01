@@ -18,8 +18,10 @@ import VPNCore
 final class PageRelay: @unchecked Sendable {
     /// Why it ended.
     enum End: Equatable, Sendable {
-        /// It was told to, or the app's side was closed.
+        /// It was told to.
         case stopped
+        /// The app's side was closed.
+        case appEnded
         /// Something was to be written after the tunnel's period.
         case periodOver
         /// The server closed the connection, or it broke.
@@ -50,6 +52,7 @@ final class PageRelay: @unchecked Sendable {
     private var admission: Bool?
     private var whenDecided: [@Sendable (Bool) -> Void] = []
     private var ended: End?
+    private var closing: UInt64?
     private var whenEnded: [CheckedContinuation<End, Never>] = []
 
     /// Takes over `server`, a connected socket that is bound to `tunnel`. Nil when
@@ -129,6 +132,10 @@ final class PageRelay: @unchecked Sendable {
         return await whenOver()
     }
 
+    /// When the way into the tunnel was closed, read by its thread right after:
+    /// nanoseconds of `CLOCK_MONOTONIC_RAW`. Known once ``whenOver()`` returned.
+    var closed: UInt64? { lock.withLock { closing } }
+
     /// How many wait in ``whenOver()``, for tests.
     var waiting: Int { lock.withLock { whenEnded.count } }
 
@@ -150,13 +157,14 @@ final class PageRelay: @unchecked Sendable {
         let end = accept(&app) ?? carry(app)
         // The way into the tunnel first.
         close(server)
+        let now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
         if app >= 0 { close(app) }
         stopListening()
         stop()
         close(wake)
         // Nobody is left in the first list once the answer was yes.
         let (undecided, waiting) = lock.withLock {
-            ended = end
+            (ended, closing) = (end, now)
             if admission == nil { admission = false }
             defer { (whenDecided, whenEnded) = ([], []) }
             return (whenDecided, whenEnded)
@@ -227,7 +235,7 @@ final class PageRelay: @unchecked Sendable {
             if entries[1].revents != 0, toServer.wantsMore {
                 switch toServer.read(from: app) {
                 case .done, .later: break
-                case .over: return hasServerEnded ? .serverEnded : .stopped
+                case .over: return hasServerEnded ? .serverEnded : .appEnded
                 case .tooMuch: return .tooMuch
                 }
             }
@@ -252,7 +260,7 @@ final class PageRelay: @unchecked Sendable {
             if !toApp.isEmpty {
                 var step = Block.Step.later
                 guard tunnel.whileCurrent({ step = toApp.write(to: app) }) else { return .periodOver }
-                if step == .over { return .stopped }
+                if step == .over { return .appEnded }
             }
         }
     }
@@ -312,8 +320,10 @@ extension TunnelSockets {
     /// the proofs of PRD #138 on a live tunnel come first.
     ///
     /// `anchors` are a test's own issuers, `folder` its own place for the socket.
+    /// `relayed` tells a test which relay it is, so that it can ask when that closed.
     func ask(
-        for site: WebsiteAddress, at address: IPAddressLiteral, anchors: [SecCertificate] = [], folder: String? = RelayFolder.parent
+        for site: WebsiteAddress, at address: IPAddressLiteral, anchors: [SecCertificate] = [], folder: String? = RelayFolder.parent,
+        relayed: (@Sendable (PageRelay) -> Void)? = nil
     ) async -> AttemptOutcome {
         let server = OpenSocket()
         let connected = await SocketOperation.run(interrupted: { ConnectOutcome.interrupted }) {
@@ -327,6 +337,7 @@ extension TunnelSockets {
         case .interrupted: return .interrupted
         }
         guard let folder, let relay = PageRelay.start(server, tunnel: binding, in: folder) else { return .failed }
+        relayed?(relay)
         let answer = await withTaskCancellationHandler {
             await WebsiteRequest.run(site, through: relay, anchors: anchors)
         } onCancel: {
