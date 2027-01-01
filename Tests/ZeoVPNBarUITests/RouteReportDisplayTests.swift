@@ -58,9 +58,9 @@ struct RouteReportDisplayTests {
         #expect(shared.skipped == ["lab.example: another VPN already had this name, or one above or below it, when this one connected; "
             + "to use it here, disconnect that VPN and reconnect this one"])
         // The window's warning goes along as it is; the helper's words stay.
-        #expect(configured.warning == nil)
+        #expect(configured.warning == nil && shared.warning == nil)
         let warned = try #require(AppModel.controlConnection(details, dnsWarning: AppModel.silentServers)?.dns)
-        #expect(warned == .init(state: configured.state, text: configured.text, skipped: configured.skipped, warning: AppModel.silentServers))
+        #expect(warned == .init(state: shared.state, text: shared.text, skipped: shared.skipped, warning: AppModel.silentServers))
         for hold in EngineNetworkReport.DNSHold.allCases {
             details.network = try EngineNetworkReport(
                 installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [],
