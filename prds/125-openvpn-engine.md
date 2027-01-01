@@ -108,7 +108,7 @@ Checked in the sources of OpenVPN 2.7 and of the library's release 3.11.9:
 | `BF-CBC`, `DES`, or no `cipher` line with a server that needs `BF-CBC` | Off by default | Refused unless `enableLegacyAlgorithms` is set | Refused, with "Ask the administrator for a modern cipher". `enableLegacyAlgorithms` is never set. When neither the file nor the server names a cipher, the connection ends with the same message before it is up. When the file names a newer cipher and an old server that names none uses another one, Zeo cannot see that: it shows the VPN as connected, and nothing comes through. If the server sets a time for silence, the library also connects again each time it is over (by reading, not tried) |
 | TLS 1.0 and 1.1, certificates signed with MD5 | Off by default | Can be allowed by the host | Refused. The error says that the server is too old |
 
-The warning is one sentence at import and one line on the profile's page: "This server uses old settings: AES-CBC without negotiation, compression. Ask its administrator to update it."
+The warning is one sentence at import and one line on the profile's page: "This server uses old settings: AES-CBC without negotiation, compression. Ask its administrator to update it." When the file allows only AES-CBC but names no AES-CBC cipher for a server that does not negotiate, it says just "AES-CBC".
 
 ## Modules and seams
 

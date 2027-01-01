@@ -254,6 +254,17 @@ struct OpenVPNImportModelTests {
         #expect(display.notApplied.contains { $0.hasPrefix("Some of the file's ciphers") } && display.notApplied.contains { $0.contains("TLS 1.2 or newer") })
     }
 
+    @Test("the warning says AES-CBC without negotiation only when the file names it for such a server", arguments: [
+        (.aes128CBC, .required, "AES-CBC without negotiation."), (nil, .required, "AES-CBC."), (.aes256GCM, .required, "AES-CBC."),
+        (.aes256CBC, .fallback, "AES-CBC if the server cannot negotiate."), (nil, .never, nil),
+    ] as [(OpenVPN.Cipher?, OpenVPNSettings.CBCUse, String?)])
+    func theWarningNamesTheUseOfCBC(cipher: OpenVPN.Cipher?, use: OpenVPNSettings.CBCUse, words: String?) {
+        var settings = OpenVPNSettings(servers: [], trust: .authority("", mark: .extendedKeyUsage, name: nil))
+        (settings.cipher, settings.cbc) = (cipher, use)
+        #expect(OpenVPNImportDisplay.oldSettings(settings)
+            == words.map { "This server uses old settings: \($0) Ask its administrator to update it." })
+    }
+
     @Test("the networks and names of the file are shown before Save")
     func throughVPN() async throws {
         let harness = try await UIHarness.make(openVPN: true)

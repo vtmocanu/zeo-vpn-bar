@@ -109,7 +109,7 @@ Before anything is saved, the window shows:
 - your certificate and when it expires;
 - the networks and names that the file sends through the VPN, and its DNS servers;
 - what is not applied, for example sending all traffic through the VPN, and what is not needed;
-- a warning if the server uses old settings, such as compression or AES-CBC without negotiation.
+- a warning if the server uses old settings, such as compression or AES-CBC.
 
 A file is refused as a whole, and nothing is saved, if it has something the app does not allow, does not know or cannot check. Each reason names the line or the option. Examples are options that start a program, broken encryption, a server with an IPv6 address, and a PKCS#12 file inside the OpenVPN file. The limits are 64 KB, 2,000 lines and 16 servers.
 
