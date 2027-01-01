@@ -90,11 +90,9 @@ connection ended, the cards show what the helper last reported about it.
 
 A gateway can send search names that Zeo does not use, for example a second
 suffix. The names card lists them under **Also sent by the gateway, not used**.
-**Add…** opens the editor on its Routes and DNS tab and adds the name there. Save
-keeps it, the next connection asks for it, and a new name needs your approval
-like any other. A name that the editor refuses stays in the field with the
-reason. Some names have a line that says why there is no button; the buttons are
-also missing while the profile cannot be edited.
+**Add Names…** opens the editor on its Routes and DNS tab, where you tick the
+names to add, as described above. Some names have a line that says why they
+cannot be added; the button is also missing while the profile cannot be edited.
 
 Under the routes, the page also says when the VPN reported a route for all IPv4
 or all IPv6 addresses, which Zeo does not use. It says so, too, when the VPN sent
