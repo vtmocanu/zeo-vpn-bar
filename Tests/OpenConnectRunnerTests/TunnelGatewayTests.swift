@@ -831,6 +831,11 @@ private func mapPushed(
     #expect(full.unusedSearchDomains.map(\.rawValue) == Array(many[1...32]) && !full.moreUnusedSearchDomains)
     let over = try mapPushed(lists, domain: many.joined(separator: " "), engineProtocol: .globalProtect)
     #expect(over.unusedSearchDomains.map(\.rawValue) == Array(many[1...32]) && over.moreUnusedSearchDomains)
+    // Sent twice, or as a split name too: nothing is left out.
+    for (domain, split) in [("example.com example.com", []), ("example.com split.example", ["split.example"])] as [(String, [String])] {
+        let whole = try mapPushed(lists, domain: domain, splitDNS: split, engineProtocol: .globalProtect)
+        #expect(whole.overflow.isEmpty && whole.unusedSearchDomains.isEmpty && whole.defaultDomain?.rawValue == "example.com")
+    }
     // An invalid one still ends the connect.
     #expect(throws: EngineNetworkMetadataError.self) { try mapPushed(lists, domain: "example.com bad_name!", engineProtocol: .globalProtect) }
     #expect(suffixes.ipv4SplitInclude.count == 1 && suffixes.ipv4SplitExclude.count == 1)

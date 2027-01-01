@@ -79,7 +79,8 @@ enum NetworkMetadataMapper {
                 if unused.count < EngineNetworkMetadata.maximumUnusedSearchDomains { unused.append(validated) } else { moreUnused = true }
             }
             defaultDomain = first
-            if suffixes.count > 1 { overflow.insert(.searchDomains) }
+            // Not for one that is sent twice or is a split name too: nothing is left out then.
+            if !unused.isEmpty { overflow.insert(.searchDomains) }
         } else { defaultDomain = try info.domain.map { try domain($0) } }
         return try EngineNetworkMetadata(
             ipv4: ipv4, ipv6: ipv6, mtu: mtu, dnsServers: dns,

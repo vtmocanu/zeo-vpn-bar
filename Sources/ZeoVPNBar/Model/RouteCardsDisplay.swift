@@ -67,8 +67,10 @@ struct RouteCardsDisplay: Equatable, Sendable {
                 received("DNS servers sent by the gateway", metadata.dnsServers.map(\.rawValue)),
             ].compactMap(\.self) + names.parts
         }
-        names.notes = overflow.subtracting(.routePrefixes).isEmpty ? [] : ["The gateway sent more DNS settings than the app keeps."]
         names.unused = metadata.flatMap { UnusedNamesDisplay($0, report: report, saved: savedNames) }
+        // The list says it for the search names.
+        let cut = overflow.subtracting(names.unused == nil ? .routePrefixes : [.routePrefixes, .searchDomains])
+        names.notes = cut.isEmpty ? [] : ["The gateway sent more DNS settings than the app keeps."]
         self.names = names
     }
 

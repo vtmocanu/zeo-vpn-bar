@@ -17,14 +17,14 @@ struct UnusedNamesTests {
     private static func names(_ texts: [String]) throws -> [DNSDomain] { try texts.map { try #require(DNSDomain(rawValue: $0)) } }
 
     /// A gateway with several search names, nine ranges and no split names.
-    private static func metadata(_ unused: [String] = ["second.example", "third.example"], more: Bool = false, split: [String] = []) throws -> EngineNetworkMetadata {
+    private static func metadata(_ unused: [String] = ["second.example", "third.example"], more: Bool = false, split: [String] = [], overflow: EngineNetworkOverflow = .searchDomains) throws -> EngineNetworkMetadata {
         try EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: #require(IPAddressLiteral(rawValue: "192.0.2.20")), netmask: #require(IPAddressLiteral(rawValue: "255.255.255.255"))),
             ipv6: nil, mtu: 1_400, dnsServers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))],
             defaultDomain: DNSDomain(rawValue: "first.example"), splitDNSDomains: names(split),
             ipv4SplitInclude: [#require(IPPrefix(rawValue: "198.51.100.0/24"))] + (0..<8).map { try #require(IPPrefix(rawValue: "203.0.113.\($0 * 8)/29")) },
             ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.200")),
-            overflow: .searchDomains, unusedSearchDomains: names(unused), moreUnusedSearchDomains: more)
+            overflow: overflow, unusedSearchDomains: names(unused), moreUnusedSearchDomains: more)
     }
 
     private static func report(added: [String] = [], isUp: Bool = false, hold: Report.DNSHold? = nil, skipped: [String] = [],
@@ -49,7 +49,13 @@ struct UnusedNamesTests {
         let (metadata, report) = (try #require(read.metadata), try #require(read.network))
         let cards = RouteCardsDisplay(report, metadata: metadata, shared: [], profileNames: [:])
         #expect(!cards.routes.notes.contains("The gateway sent more ranges than the app keeps."))
-        #expect(cards.names.notes == ["The gateway sent more DNS settings than the app keeps."])
+        // The list says what is not used; the sentence is for what was dropped.
+        #expect(cards.names.notes.isEmpty)
+        for dropped in [EngineNetworkOverflow.dnsServers, .splitDNSDomains] {
+            let more = try #require(try Self.sent(Self.metadata(overflow: [.searchDomains, dropped]), Self.report()).metadata)
+            let notes = RouteCardsDisplay(report, metadata: more, shared: [], profileNames: [:]).names.notes
+            #expect(notes == ["The gateway sent more DNS settings than the app keeps."])
+        }
         #expect(cards.names.unused?.rows.map(\.name.rawValue) == ["second.example", "third.example"])
         #expect(cards.routes.unused == nil)
         let one = RouteOverlap.VPN(id: ProfileID(), metadata: metadata, report: report), two = RouteOverlap.VPN(id: ProfileID(), metadata: metadata, report: report)
