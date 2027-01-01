@@ -10,7 +10,8 @@
  * relative timeout the caller derives from its own absolute deadline, and
  * returns -ECANCELED as soon as stop_fd is readable. Results are 0 or a byte
  * count on success, otherwise a negative errno: TLS library failures are all
- * reported as -EPROTO, so callers never see library text or codes. */
+ * reported as -EPROTO, so callers never see library text or codes. The one
+ * exception is a handshake without the required client certificate: -EACCES. */
 
 typedef struct live_gateway_tls live_gateway_tls;
 typedef struct live_gateway_conn live_gateway_conn;

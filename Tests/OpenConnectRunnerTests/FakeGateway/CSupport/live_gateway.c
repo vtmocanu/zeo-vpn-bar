@@ -370,6 +370,8 @@ static int tls_handshake(gnutls_session_t session, int descriptor, int timeout_m
     for (;;) {
         int result = gnutls_handshake(session);
         if (result == 0) return 0;
+        /* TLS 1.3 and TLS 1.2 name a missing client certificate differently. */
+        if (result == GNUTLS_E_CERTIFICATE_REQUIRED || result == GNUTLS_E_NO_CERTIFICATE_FOUND) return -EACCES;
         if (result != GNUTLS_E_AGAIN && result != GNUTLS_E_INTERRUPTED) return -EPROTO;
         short events = gnutls_record_get_direction(session) ? POLLOUT : POLLIN;
         int waited = wait_ready(descriptor, events, deadline, listener, stop_fd, refuse_limit, refused);

@@ -7,7 +7,7 @@ import VPNCore
 
 /// A new certificate and key for one test, made with the system's `openssl`
 /// and removed with the test.
-final class ClientCertificate {
+final class ClientCertificate: Sendable {
     static let passphrase = "fixture-passphrase"
     private let folder: TemporaryStateDirectory
     /// The certificate without its key, for the gateway.
@@ -73,6 +73,8 @@ struct LiveCertificateTests {
             == #"{"event":"certificate-accepted","sha256":"ab12","slot":"E"}"#)
         #expect(LiveGatewayOutput.eventLine(slot: "E", event: .certificateRefused)
             == #"{"event":"certificate-refused","slot":"E"}"#)
+        #expect(LiveGatewayOutput.eventLine(slot: "E", event: .certificateMissing)
+            == #"{"event":"certificate-missing","slot":"E"}"#)
     }
 
     @Test func withoutAUsableCertificateFileTheSlotDoesNotStart() throws {
@@ -91,6 +93,7 @@ struct LiveCertificateTests {
     @Test func theRightCertificateSignsInAndIsNamedForTheTunnelToo() throws {
         let certificate = try ClientCertificate()
         let harness = try LiveHarness(slot: .slotE, limits: patientLimits(), prepare: certificate.install)
+        defer { harness.run.requestStop() }
         let auth = try AuthRun()
         try auth.start(port: harness.port, pin: harness.server.pin, password: "fixture-password", certificate: certificate)
         guard case .cookie(let cookie) = try auth.step() else { Issue.record("expected a session"); return }
@@ -100,10 +103,7 @@ struct LiveCertificateTests {
         #expect(signIn.contains(accepted))
         #expect(signIn.filter { $0 != accepted } == [.loginAccepted])
 
-        let identity = open(certificate.bundle, O_RDONLY | O_CLOEXEC)
-        try #require(identity >= 0)
-        defer { close(identity) }
-        let tunnel = try TunnelRun(identity: identity)
+        let tunnel = try TunnelRun(certificate: certificate)
         try tunnel.start(port: harness.port, pin: harness.server.pin, cookie: cookie, passphrase: ClientCertificate.passphrase)
         #expect(try tunnel.event() == .tlsConnected)
         guard case .up(let metadata) = try tunnel.event() else { Issue.record("expected up metadata"); return }
@@ -118,10 +118,9 @@ struct LiveCertificateTests {
 
     @Test func anotherCertificateIsRefusedBeforeTheSignIn() throws {
         let expected = try ClientCertificate(), other = try ClientCertificate()
-        // The runner reads the file after the last use here.
-        defer { withExtendedLifetime(other) {} }
         #expect(expected.sha256 != other.sha256)
         let harness = try LiveHarness(slot: .slotE, limits: patientLimits(), prepare: expected.install)
+        defer { harness.run.requestStop() }
         let auth = try AuthRun()
         try auth.start(port: harness.port, pin: harness.server.pin, password: "fixture-password", certificate: other)
         guard case .failed = try auth.step(mayBeUnreachable: true) else { Issue.record("another certificate signed in"); return }
@@ -135,11 +134,12 @@ struct LiveCertificateTests {
     @Test func aClientWithoutACertificateGetsNoAnswer() throws {
         let certificate = try ClientCertificate()
         let harness = try LiveHarness(slot: .slotE, prepare: certificate.install)
+        defer { harness.run.requestStop() }
         // With TLS 1.3 the client can finish its part before the slot refuses.
         let answer = try? exchange(harness.port, post(initBody))
         #expect(answer == nil)
-        #expect(eventually(seconds: 5) { harness.server.attempts == 1 })
+        #expect(eventually(seconds: 5) { !harness.log.events.isEmpty })
         #expect(harness.stop() == .requested)
-        #expect(harness.log.events.isEmpty)
+        #expect(harness.log.events == [.certificateMissing])
     }
 }

@@ -199,6 +199,7 @@ public final class LiveSlotServer: @unchecked Sendable {
                 server.count(Int(refused))
                 if result == 0 { return true }
                 if result == -ECANCELED { cancelled = true; return false }
+                if result == -EACCES { events(.certificateMissing) }
                 if result != -ETIMEDOUT { return false }
             }
             return false

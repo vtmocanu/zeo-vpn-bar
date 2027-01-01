@@ -35,15 +35,20 @@ private final class RunnerNotes: @unchecked Sendable {
 /// Ends the runner's input, and closes the descriptors when its thread has ended:
 /// a number that is closed earlier can belong to another test when the thread
 /// uses it again. ``AuthRun/finish()`` is what checks that the thread ends.
-private func end(_ thread: DispatchGroup, near: Int32, others: [Int32]) {
+/// `certificate` is kept until then too, because its file goes with it.
+private func end(_ thread: DispatchGroup, near: Int32, others: [Int32], certificate: ClientCertificate? = nil) {
     _ = shutdown(near, SHUT_RDWR)
-    thread.notify(queue: .global()) { for descriptor in [near] + others { close(descriptor) } }
+    thread.notify(queue: .global()) {
+        for descriptor in [near] + others { close(descriptor) }
+        withExtendedLifetime(certificate) {}
+    }
 }
 
 /// The real auth runner on its own thread, over a socket pair.
 final class AuthRun: @unchecked Sendable {
     let app: Int32
     let runner: Int32
+    private var certificate: ClientCertificate?
     private let thread = DispatchGroup()
     private let notes = RunnerNotes()
 
@@ -66,6 +71,7 @@ final class AuthRun: @unchecked Sendable {
     }
 
     func start(port: UInt16, pin: String, password: String, certificate: ClientCertificate? = nil) throws {
+        self.certificate = certificate
         let request = AuthRunnerRequest.authStart(try AuthStartRequest(
             engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil,
             username: VPNUsername(rawValue: "fixture-user"),
@@ -127,7 +133,7 @@ final class AuthRun: @unchecked Sendable {
     }
 
     func finish() throws { try #require(thread.wait(timeout: .now() + 30) == .success) }
-    deinit { end(thread, near: app, others: [runner]) }
+    deinit { end(thread, near: app, others: [runner], certificate: certificate) }
 }
 
 /// The real tunnel runner on its own thread.
@@ -136,11 +142,12 @@ final class TunnelRun: @unchecked Sendable {
     let runner: Int32
     let tunnel: Int32
     let packets: Int32
+    private let identity: Int32
     private let thread = DispatchGroup()
     private let notes = RunnerNotes()
 
-    /// `identity` stays the caller's, who closes it after ``finish()``.
-    init(identity: Int32 = -1) throws {
+    /// The runner reads the certificate file from a descriptor of its own.
+    init(certificate: ClientCertificate? = nil) throws {
         var commands: [Int32] = [-1, -1]
         var traffic: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &commands) == 0)
@@ -150,10 +157,12 @@ final class TunnelRun: @unchecked Sendable {
         try #require(hasTraffic)
         helper = commands[0]; runner = commands[1]
         tunnel = traffic[0]; packets = traffic[1]
+        identity = certificate.map { open($0.bundle, O_RDONLY | O_CLOEXEC) } ?? -1
         var timeout = timeval(tv_sec: 15, tv_usec: 0)
         try #require(setsockopt(helper, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
+        try #require(certificate == nil || identity >= 0)
         thread.enter()
-        Thread { [runner, tunnel, thread, notes] in
+        Thread { [runner, tunnel, identity, thread, notes] in
             _ = OpenConnectRunnerMain.runTunnel(on: runner, tunnelDescriptor: tunnel, identityDescriptor: identity,
                                                 routeProbe: { _ in false }, trace: { notes.add($0) })
             _ = shutdown(runner, SHUT_WR)
@@ -189,7 +198,7 @@ final class TunnelRun: @unchecked Sendable {
     }
 
     func finish() throws { try #require(thread.wait(timeout: .now() + 30) == .success) }
-    deinit { end(thread, near: helper, others: [runner, tunnel, packets]) }
+    deinit { end(thread, near: helper, others: [runner, tunnel, packets] + (identity < 0 ? [] : [identity])) }
 }
 
 @Suite("Live fixture: the real runner against slot A", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))

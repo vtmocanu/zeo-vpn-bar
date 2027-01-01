@@ -628,25 +628,30 @@ the port and pin from its readiness line.
 
 `--serve-live-certificate DIR` serves one slot, E, on IPv4 loopback, port
 18447. It asks for a client certificate, then for the username and password of
-slot A, and pushes 203.0.113.49/28 with split-include 203.0.113.48/28. It takes
-the same options and prints the same kinds of lines.
+slot A, and pushes 203.0.113.49/28 with split-include 203.0.113.48/28. The only
+option is `--stop-on-eof`. The lines are of the same kinds, and the ones below.
 
-Before the start, put the certificate that it accepts into the state directory
-as `slot-e-client.pem` (mode 0600), without its private key. Without that file
-the start is refused with status 78. Make the certificate and its key for the
-run, import `client.p12` in the app, and delete all three files afterwards:
+It accepts one certificate: `slot-e-client.pem` in the state directory (mode
+0600), without its private key. Without that file the start is refused with
+status 78. Make the certificate and its key for the run in another private
+directory, and copy only the certificate:
 
 ```bash
 umask 077
+KEYS="$(mktemp -d)"
 /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=client.example.com \
-    -keyout client-key.pem -out slot-e-client.pem
-/usr/bin/openssl pkcs12 -export -inkey client-key.pem -in slot-e-client.pem -out client.p12
+    -keyout "$KEYS/client-key.pem" -out "$KEYS/client.pem"
+/usr/bin/openssl pkcs12 -export -inkey "$KEYS/client-key.pem" -in "$KEYS/client.pem" -out "$KEYS/client.p12"
+cp "$KEYS/client.pem" DIR/slot-e-client.pem
 ```
 
-Any other certificate is refused. For each connection with the right one, the
-slot prints `certificate-accepted` with the SHA-256 of the certificate that the
-client sent. It never has the private key or the passphrase of the imported
-file.
+Import `client.p12` in the app. After the run, delete that directory and
+`slot-e-client.pem`.
+
+For each connection with the right certificate, the slot prints
+`certificate-accepted` with the SHA-256 of the one that the client sent. Any
+other one ends the connection with `certificate-refused`, and none with
+`certificate-missing`. The slot never has the private key or the passphrase.
 
 ### One-time setup
 

@@ -151,9 +151,8 @@ public enum LiveGatewayEvent: Sendable, Equatable {
     /// The client presented the required certificate: the SHA-256 of the one
     /// it sent, in lowercase hex. Once per connection.
     case certificateAccepted(sha256: String)
-    /// The client presented another certificate. One without any ends the
-    /// handshake, which has no event.
-    case certificateRefused
+    /// The client presented another certificate, or none.
+    case certificateRefused, certificateMissing
 
     public var token: String {
         switch self {
@@ -165,6 +164,7 @@ public enum LiveGatewayEvent: Sendable, Equatable {
         case .dnsQuery: "dns-query"
         case .certificateAccepted: "certificate-accepted"
         case .certificateRefused: "certificate-refused"
+        case .certificateMissing: "certificate-missing"
         }
     }
 }
