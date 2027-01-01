@@ -833,8 +833,11 @@ struct NetworkReleaseExecutorTests {
         let holder = rig.pending(a), key = rig.journaled(a)[0].key, keptRecord = rig.journaled(a)[1]
         let facts = NetworkOwnership.ReleaseFacts(ledger: rig.fixture.coordinator, routes: routes, snapshot: rig.fixture.harness.snapshot)
         routes.failures[.delete(request)] = .timedOut
-        // Ours went with the unanswered delete; the same row came back.
         #expect(NetworkOwnership.removeProtections([key], holder: holder, facts: facts).map(\.phase) == [.removing])
+        // The delete took effect late, and another writer put the same row there.
+        routes.drop(row)
+        #expect(!routes.rows.contains(row))
+        routes.place(row)
         routes.failures[.delete(request)] = nil
         let mark = routes.operations.count
         #expect(NetworkOwnership.removeProtections([key], holder: holder, facts: facts).map(\.phase) == [.removing])

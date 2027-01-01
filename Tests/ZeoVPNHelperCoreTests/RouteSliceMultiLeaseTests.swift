@@ -1661,6 +1661,9 @@ struct RouterChangeTests {
         #expect(await eventually { rig.health == .quiescing })
         rig.routes.fail(.delete(old), with: nil)
         #expect(try rig.journaled(a) == [record(old).settled(.removing), record(new)])
+        let b = try rig.member(2, profileB)
+        #expect(failureCode(rig.fixture.supervisor.start(try startRequest(b.lease, profile: b.profile, attempt: b.attempt, gateway: b.gateway),
+                                                          connection: rig.fixture.connection, routeSlice: true)) == .quiescing)
         changeRouter(rig)
         let followed = record(hostProtection("198.51.100.54", via: "192.0.2.254", index: 5))
         #expect(await eventually { (try? rig.journaled(a)) == [record(old).settled(.removing), followed] })
