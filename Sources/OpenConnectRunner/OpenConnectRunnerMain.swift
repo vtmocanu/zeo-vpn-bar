@@ -65,6 +65,7 @@ public enum OpenConnectRunnerMain {
         reconnectInterval: Int32 = TunnelSession.reconnectIntervalSeconds,
         globalProtectTLSOnly: Bool = TunnelSession.globalProtectTLSOnly,
         stallLimit: DispatchTimeInterval = TunnelSession.stallLimit,
+        goodbyeLimit: DispatchTimeInterval = AuthControl.goodbyeLimit,
         trace: @escaping @Sendable (String) -> Void = { _ in }
     ) -> Int32 {
         trace("tunnel.entry")
@@ -80,7 +81,7 @@ public enum OpenConnectRunnerMain {
             let code: TunnelExitCode
             switch consume command {
             case .tunnelStart(let start):
-                code = try TunnelSession.run(start, descriptor: descriptor, tunnelDescriptor: tunnelDescriptor, identityDescriptor: identityDescriptor, budget: budget, routeProbe: routeProbe, reconnectTimeout: reconnectTimeout, reconnectInterval: reconnectInterval, globalProtectTLSOnly: globalProtectTLSOnly, stallLimit: stallLimit, trace: trace)
+                code = try TunnelSession.run(start, descriptor: descriptor, tunnelDescriptor: tunnelDescriptor, identityDescriptor: identityDescriptor, budget: budget, routeProbe: routeProbe, reconnectTimeout: reconnectTimeout, reconnectInterval: reconnectInterval, globalProtectTLSOnly: globalProtectTLSOnly, stallLimit: stallLimit, goodbyeLimit: goodbyeLimit, trace: trace)
             case .stop: code = .engineExited
             // Nothing to connect again before the start, and no OpenVPN here.
             case .reconnect: return 70

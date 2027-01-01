@@ -20,10 +20,10 @@ enum TunnelSession {
         _ start: borrowing TunnelStartCommand, descriptor: Int32,
         tunnelDescriptor: Int32, identityDescriptor: Int32, budget: RunnerStreamBudget,
         routeProbe: (VPNEndpoint) -> Bool, reconnectTimeout: Int32, reconnectInterval: Int32,
-        globalProtectTLSOnly: Bool, stallLimit: DispatchTimeInterval,
+        globalProtectTLSOnly: Bool, stallLimit: DispatchTimeInterval, goodbyeLimit: DispatchTimeInterval,
         trace: @escaping @Sendable (String) -> Void
     ) throws -> TunnelExitCode {
-        let control = try AuthControl(descriptor: descriptor, newConnectionIsRepair: start.engineProtocol == .anyConnect, trace: trace)
+        let control = try AuthControl(descriptor: descriptor, goodbyeLimit: goodbyeLimit, newConnectionIsRepair: start.engineProtocol == .anyConnect, trace: trace)
         let context = try TunnelLibraryContext(start, control: control, tunnelDescriptor: tunnelDescriptor)
         let watchdog = StallWatchdog(limit: stallLimit, rescue: { control.pause(if: $0) }, interrupt: { control.interrupt() },
                                      report: { [ending = context.ending] in
