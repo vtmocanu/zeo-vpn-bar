@@ -152,7 +152,7 @@ func rootSyntheticJourney(
         if routes?.longHold == true { gatewaySetup["longHold"] = true }
         try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gatewayFD)
         let readyMessage = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
-        guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
+        guard readyMessage.kind == .setup else { throw noted(RootJourneyFailure.gatewaySetup) }
         let ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: certificate)
         let environment = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources,
                                                  fixtureDNS: routes?.fixtureDNS == true)
@@ -173,9 +173,9 @@ func rootSyntheticJourney(
         }
         let (agent, agentFD) = try spawn(agent: true)
         do { try waitForAgentReady(descriptor: agentFD, lifetime: .seconds(15)) }
-        catch { _ = try agent.killAndReap(); throw error }
+        catch { _ = try agent.killAndReap(); throw noted(error, "agent-not-ready") }
         guard let arm = identity.codeDirectoryHashes[.arm64], let x86 = identity.codeDirectoryHashes[.x86_64] else {
-            throw RootJourneyFailure.runnerIdentity
+            throw noted(RootJourneyFailure.runnerIdentity)
         }
         let setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path,
             arm64Hash: arm.hex, x86Hash: x86.hex, host: ready.host, port: ready.port,
@@ -194,7 +194,7 @@ func rootSyntheticJourney(
         if certificateMode == .wrongPassphrase {
             while reader.terminalProgress == nil && !reader.hasFailed && ContinuousClock.now < deadline {
                 guard cancellation?.isRequested != true else { throw RootRunFailure.interrupted }
-                if let exit = try agent.poll(), exit.exitStatus != 0 { throw RootJourneyFailure.childExit }
+                if let exit = try agent.poll(), exit.exitStatus != 0 { throw noted(RootJourneyFailure.childExit) }
                 Thread.sleep(forTimeInterval: 0.025)
             }
             guard reader.terminalProgress == .certificateRejected, let reason = reader.certificateExitReason else {
@@ -250,7 +250,7 @@ func rootSyntheticJourney(
         guard launches.count == 1, let launch = launches.first,
               let process = environment.processes.inspect(launch.pid),
               process.realUID == launch.uid, process.effectiveUID == launch.uid,
-              process.executablePath == launch.path else { throw RootJourneyFailure.runnerIdentity }
+              process.executablePath == launch.path else { throw noted(RootJourneyFailure.runnerIdentity) }
         try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
         try verifyRootStagedGeneration(launch.path, root: files.path)
         let interfaceNames = resources.interfaceNames
@@ -265,7 +265,7 @@ func rootSyntheticJourney(
         if certificate {
             guard let file = launch.identityFile, file.uid == launch.uid, file.gid == launch.uid,
                   file.mode == 0o400, (1...30_720).contains(file.size), environment.channels.startCount == 1 else {
-                throw RootJourneyFailure.runnerIdentity
+                throw noted(RootJourneyFailure.runnerIdentity)
             }
         }
         if certificateMode == .reconnect {
@@ -289,7 +289,7 @@ func rootSyntheticJourney(
                   let reconnected = environment.processes.inspect(launch.pid),
                   reconnected.identity == process.identity, reconnected.realUID == launch.uid,
                   reconnected.effectiveUID == launch.uid, reconnected.executablePath == launch.path else {
-                throw RootJourneyFailure.runnerIdentity
+                throw noted(RootJourneyFailure.runnerIdentity)
             }
             try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
             try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses([IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
@@ -300,30 +300,31 @@ func rootSyntheticJourney(
             if killTunnel { environment.processes.killChild(launch.pid) }
             let exitDeadline = ContinuousClock.now.advanced(by: .seconds(20))
             while try agent.poll() == nil && ContinuousClock.now < exitDeadline { Thread.sleep(forTimeInterval: 0.01) }
-            guard try agent.poll() == LaneChildOutcome(forced: false, exitStatus: 70, signal: nil) else { throw RootJourneyFailure.childExit }
+            guard try agent.poll() == LaneChildOutcome(forced: false, exitStatus: 70, signal: nil) else { throw noted(RootJourneyFailure.childExit) }
             try reader.finish(expectedAgentFailure: true)
-            guard reader.terminalProgress == .failed else { throw RootJourneyFailure.engineTeardown }
+            guard reader.terminalProgress == .failed else { throw noted(RootJourneyFailure.engineTeardown) }
         } else {
             let outcome = try agent.stop()
-            guard outcome == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else { throw RootJourneyFailure.childExit }
+            guard outcome == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else { throw noted(RootJourneyFailure.childExit, "agent-" + outcome.text) }
             try reader.finish()
-            guard reader.terminalProgress == .disconnected else { throw RootJourneyFailure.engineTeardown }
+            guard reader.terminalProgress == .disconnected else { throw noted(RootJourneyFailure.engineTeardown, reader.stateLabel) }
         }
         let teardownDeadline = ContinuousClock.now.advanced(by: .seconds(15))
         while (helper.engineSupervisor.hasActiveEngines || !environment.processes.isClean) && ContinuousClock.now < teardownDeadline {
             Thread.sleep(forTimeInterval: 0.01)
         }
-        guard !helper.engineSupervisor.hasActiveEngines, environment.processes.isClean,
-              try POSIXEngineProcesses().processes(ownedBy: launch.uid).isEmpty,
-              interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }) else { throw RootJourneyFailure.engineTeardown }
+        guard !helper.engineSupervisor.hasActiveEngines else { throw noted(RootJourneyFailure.engineTeardown, "engine-remains") }
+        guard environment.processes.isClean else { throw noted(RootJourneyFailure.engineTeardown, "processes-not-clean") }
+        guard try POSIXEngineProcesses().processes(ownedBy: launch.uid).isEmpty else { throw noted(RootJourneyFailure.engineTeardown, "processes-remain") }
+        guard interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }) else { throw noted(RootJourneyFailure.engineTeardown, "interface-remains") }
         if engineEnds {
-            guard environment.processes.recordedExit(launch.pid) == .signaled(SIGKILL) else { throw RootJourneyFailure.engineTeardown }
+            guard environment.processes.recordedExit(launch.pid) == .signaled(SIGKILL) else { throw noted(RootJourneyFailure.engineTeardown) }
         }
         try requireRoutesAsBefore()
         try routes?.afterTeardown(files.path)
         try stopFixture()
         if let receipts = routes?.receipts {
-            guard receipts.join(), routes?.gradeReceiptFaults == true || !receipts.snapshot.malformed else { throw RootJourneyFailure.gatewaySetup }
+            guard receipts.join(), routes?.gradeReceiptFaults == true || !receipts.snapshot.malformed else { throw noted(RootJourneyFailure.gatewaySetup) }
         }
         try cleanup()
         reader.invalidate()
@@ -381,9 +382,24 @@ func stopLaneFixture(_ child: LaneChild, channel: Int32) throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
     }
-    guard try child.poll() == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else {
-        throw RootJourneyFailure.childExit
+    let outcome = try child.poll()
+    guard outcome == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else {
+        throw noted(RootJourneyFailure.childExit, "gateway-" + (outcome?.text ?? "still-runs"))
     }
+}
+
+/// Writes down where a case ended, because many places share one failure, and
+/// what was found there: fixed words and numbers only. It hands the failure on
+/// and changes no result.
+func noted<Failure: Error>(_ failure: Failure, _ found: String = "", file: StaticString = #fileID, line: UInt = #line) -> Failure {
+    let place = "\(file)".split(separator: "/").last?.split(separator: ".").first ?? "unknown"
+    report("stopped-at", "observed", "\(place)-line-\(line)" + (found.isEmpty ? "" : "-" + found))
+    return failure
+}
+
+extension LaneChildOutcome {
+    /// Numbers only: how the child ended.
+    var text: String { "exit-\(exitStatus.map(String.init) ?? "none")-signal-\(signal.map(String.init) ?? "none")\(forced ? "-forced" : "")" }
 }
 
 /// Names the failing journey step and the relay's fixed state before throwing.

@@ -321,6 +321,37 @@ func serveFreeze(_ gateway: OpaquePointer, headers: String) throws {
     }
 }
 
+/// The lane starts the program that signs in only after this gateway is ready,
+/// and that start can take longer on a busy Mac than one wait for a client, ten
+/// seconds. Only "nobody came" is waited for again, and only until `patience`
+/// is over; then it is the result.
+func firstRequest(patience: Duration = .seconds(30), now: () -> ContinuousClock.Instant = { .now },
+                  read: () -> Int32, stage: () -> Int32) -> Int32 {
+    let deadline = now().advanced(by: patience)
+    while true {
+        let result = read()
+        guard result == -ETIMEDOUT, stage() == 1, now() < deadline else { return result }
+    }
+}
+
+func firstRequestSelfTest() throws {
+    /// How often the gateway waited, and with what it ended.
+    func waits(_ results: [(result: Int32, stage: Int32)]) -> (Int, Int32) {
+        var count = 0, time = ContinuousClock.now
+        let end = firstRequest(now: { time }, read: {
+            count += 1
+            time = time.advanced(by: .seconds(10))
+            return results[min(count, results.count) - 1].result
+        }, stage: { results[min(count, results.count) - 1].stage })
+        return (count, end)
+    }
+    guard waits([(-ETIMEDOUT, 1)]) == (3, -ETIMEDOUT), waits([(-ETIMEDOUT, 1), (0, 4)]) == (2, 0), waits([(0, 4)]) == (1, 0),
+          // A client that came and said nothing, or went away, is no second chance.
+          waits([(-ETIMEDOUT, 3)]) == (1, -ETIMEDOUT), waits([(-ETIMEDOUT, 1), (-110, 3)]) == (2, -110) else {
+        throw FixtureFailure.protocolViolation
+    }
+}
+
 /// Takes one connection's sign-in and its tunnel request, and nothing else: a
 /// connection that does not bring the next request ends the gateway. It throws
 /// what it saw, so that the lane's record has it.
@@ -337,7 +368,8 @@ func signIn(_ gateway: OpaquePointer, connection: Int) throws {
     <session-token>fixture-cookie</session-token><auth id="success"/></config-auth>
     """
     func next(_ request: Int) throws {
-        let result = fake_gateway_read_request(gateway)
+        let result = request == 1 ? firstRequest(read: { fake_gateway_read_request(gateway) }, stage: { fake_gateway_stage(gateway) })
+            : fake_gateway_read_request(gateway)
         guard result != 0 else { return }
         let step: GatewayEnding.Step = switch fake_gateway_stage(gateway) {
         case 1: .nobodyCame
@@ -658,6 +690,7 @@ func selfTest() async throws {
     try await store.load()
     _ = try await store.importClientIdentity(from: encrypted,
         passphrase: SecretBytes(copying: Array("fixture-passphrase".utf8)))
+    try firstRequestSelfTest()
     try signInSelfTest()
     try DesktopRouteProbe.selfTest()
     try LiveGatewayMain.selfTest()
