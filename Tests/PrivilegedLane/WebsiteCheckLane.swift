@@ -16,7 +16,8 @@ enum WebsiteCheckClaim: String, CaseIterable {
     /// The server was an address behind no VPN, answered out of this tunnel.
     case outsideAddress = "proof-1-address-outside-is-answered-in-the-tunnel"
     case typedName = "proof-2-checked-address-and-typed-name"
-    case noLookup = "proof-3-no-lookup"
+    /// Only as far as the capture can see: what it cannot is in `alwaysOpen`.
+    case noLookup = "proof-3-no-lookup-seen-on-port-53"
     case noIssuerFetch = "proof-3-no-fetch-of-an-issuer"
     case noStateFetch = "proof-3-no-question-for-a-certificate-state"
     case noListFetch = "proof-3-no-fetch-of-a-revocation-list"
@@ -31,8 +32,12 @@ enum WebsiteCheckClaim: String, CaseIterable {
     /// tunnel is not left. Without it the case can pass, and its record says so.
     var isOptional: Bool { self == .outsideAddress }
 
-    /// No run of this case proves it, so every run says so.
-    static let alwaysOpen = "proof-4-open-cancellation-during-the-certificate-check-through-ask"
+    /// No run of this case proves these, so every run says so.
+    static let alwaysOpen = [
+        "proof-3-open-lookup-by-encrypted-dns",
+        "proof-3-open-lookup-behind-an-ipv6-extension-header",
+        "proof-4-open-cancellation-during-the-certificate-check-through-ask",
+    ]
 }
 
 /// The addresses and names of one run.
@@ -597,7 +602,7 @@ private final class WebsiteCheckRun {
     /// One line for each claim, and one for what no run proves.
     func conclude() throws {
         for claim in WebsiteCheckClaim.allCases { measured(claim.rawValue + (unproven.contains(claim) ? "-not-proven" : "-proven")) }
-        measured(WebsiteCheckClaim.alwaysOpen)
+        for claim in WebsiteCheckClaim.alwaysOpen { measured(claim) }
         guard unproven.allSatisfy(\.isOptional) else { throw inconclusive("claims-not-proven") }
         report(Self.name, "pass", "nothing-went-wrong-see-the-line-of-each-proof")
     }

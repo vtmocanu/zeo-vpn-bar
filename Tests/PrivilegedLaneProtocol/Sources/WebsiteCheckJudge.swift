@@ -90,6 +90,8 @@ public struct WebsiteCheckJudge: Sendable {
         /// That tells a resolver the address. A firewall or a monitor of the user may
         /// ask the same, and nobody can tell them apart.
         case askedBackwards = "asked-for-the-name-of-an-address"
+        /// Anybody's. It can hold a name of the case.
+        case askedInParts = "question-in-parts"
         case controlElsewhere = "control-in-another-place"
         /// It repeats something that the capture has not seen before.
         case repeatNotSeen = "repeat-of-something-not-seen"
@@ -166,7 +168,8 @@ public struct WebsiteCheckJudge: Sendable {
         }
         // Each interface is read for itself, so the list is not in order.
         for (_, seen) in seen.enumerated().sorted(by: { ($0.element.time, $0.offset) < ($1.element.time, $1.offset) }) {
-            judgeName(seen, &verdict)
+            if seen.packet.isInParts { verdict.gaps.insert(.askedInParts) }
+            for name in seen.packet.names { judge(name, seen, &verdict) }
             let destination = seen.packet.destination
             // A question to somebody else's resolver: only its name counts.
             guard WebsiteCheckReader.isOfTheCase(destination) else { continue }
@@ -198,9 +201,8 @@ public struct WebsiteCheckJudge: Sendable {
 
     private struct Key: Hashable { let source: [UInt8], destination: [UInt8], port: UInt16, sourcePort: UInt16 }
 
-    private func judgeName(_ seen: WebsiteCheckSeen, _ verdict: inout Verdict) {
-        switch seen.packet.name {
-        case nil: break
+    private func judge(_ name: WebsiteCheckPacket.Name, _ seen: WebsiteCheckSeen, _ verdict: inout Verdict) {
+        switch name {
         case .mentioned: verdict.gaps.insert(.mentioned)
         case .backwards: verdict.gaps.insert(.askedBackwards)
         case .asked(let name):

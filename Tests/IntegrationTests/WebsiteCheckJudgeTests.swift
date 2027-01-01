@@ -25,10 +25,10 @@ private let (syn, ack, rst, fin) = (TCP.syn, TCP.ack, TCP.rst, TCP.fin)
         .packet(WebsiteCheckPacket(destination: destination, content: content))
     }
     private func packet(_ destination: [UInt8], _ content: WebsiteCheckPacket.Content = .other, asked name: String) -> WebsiteCheckReader.Reading {
-        .packet(WebsiteCheckPacket(destination: destination, content: content, name: .asked(name)))
+        .packet(WebsiteCheckPacket(destination: destination, content: content, names: [.asked(name)]))
     }
     private func packet(_ destination: [UInt8], _ content: WebsiteCheckPacket.Content = .other, mentioned name: String) -> WebsiteCheckReader.Reading {
-        .packet(WebsiteCheckPacket(destination: destination, content: content, name: .mentioned(name)))
+        .packet(WebsiteCheckPacket(destination: destination, content: content, names: [.mentioned(name)]))
     }
     private func segment(_ flags: UInt8 = ack, _ length: Int = 0) -> WebsiteCheckPacket.Content {
         .tcp(TCP(source: [192, 0, 2, 10], sourcePort: 50_000, destinationPort: 443, flags: flags, sequence: 0x0102_0304, length: length))
@@ -70,10 +70,12 @@ private let (syn, ack, rst, fin) = (TCP.syn, TCP.ack, TCP.rst, TCP.fin)
         // Also when the address is the case's, in TCP and in IPv6.
         let known = "page-1.example.test", name = label(known)
         #expect(reader.read(question(known, to: page), link: .raw) == packet(page, asked: known))
-        let overTCP = TCP(source: [192, 0, 2, 10], sourcePort: 50_000, destinationPort: 53, flags: ack, sequence: 0x0102_0304, length: name.count)
-        #expect(reader.read(ip(6, other, [0xc3, 0x50, 0, 53, 1, 2, 3, 4, 0, 0, 0, 0, 0x50, ack, 0, 0, 0, 0, 0, 0] + name), link: .raw)
+        let overTCP = TCP(source: [192, 0, 2, 10], sourcePort: 50_000, destinationPort: 53, flags: ack, sequence: 0x0102_0304, length: 2 + name.count)
+        #expect(reader.read(ip(6, other, [0xc3, 0x50, 0, 53, 1, 2, 3, 4, 0, 0, 0, 0, 0x50, ack, 0, 0, 0, 0, 0, 0] + [0, UInt8(name.count)] + name), link: .raw)
             == packet(other, .tcp(overTCP), asked: known))
-        func six(_ next: UInt8, port: UInt8) -> [UInt8] { [0x60, 0, 0, 0, 0, 0, next, 64] + [UInt8](repeating: 0, count: 32) + [0xc3, 0x50, 0, port] + name }
+        func six(_ next: UInt8, port: UInt8) -> [UInt8] {
+            [0x60, 0, 0, 0, 0, UInt8(8 + name.count), next, 64] + [UInt8](repeating: 0, count: 32) + [0xc3, 0x50, 0, port, 0, 0, 0, 0] + name
+        }
         #expect(reader.read(six(17, port: 53), link: .raw) == packet([], asked: known))
         // The same bytes in what is no question, or cannot be read.
         var later = question(known)
@@ -87,8 +89,64 @@ private let (syn, ack, rst, fin) = (TCP.syn, TCP.ack, TCP.rst, TCP.fin)
         #expect(reader.read([0x60] + [UInt8](repeating: 0, count: 47), link: .raw) == .unrelated)
     }
 
+    /// Over TCP a name can be in two packets. Then nobody can say that it was not asked.
+    @Test func aQuestionInPartsIsNotOverlooked() {
+        func six(_ data: [UInt8]) -> [UInt8] {
+            [0x60, 0, 0, 0, 0, UInt8(20 + data.count), 6, 64] + [UInt8](repeating: 0, count: 32) + header + data
+        }
+        let header: [UInt8] = [0xc3, 0x50, 0, 53, 1, 2, 3, 4, 0, 0, 0, 0, 0x50, ack, 0, 0, 0, 0, 0, 0]
+        func message(_ name: String) -> [UInt8] {
+            let start: [UInt8] = [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0], end: [UInt8] = [0, 0, 1, 0, 1]
+            let body = start + label(name) + end
+            return [0, UInt8(body.count)] + body
+        }
+        func content(_ length: Int) -> WebsiteCheckPacket.Content {
+            .tcp(TCP(source: [192, 0, 2, 10], sourcePort: 50_000, destinationPort: 53, flags: ack, sequence: 0x0102_0304, length: length))
+        }
+        let whole = message("page-1.example.test"), foreign = message("other.example")
+        for cut in [1, 2, 5, 20, whole.count - 6] {
+            for part in [Array(whole.prefix(cut)), Array(whole.dropFirst(cut))] where part.count < whole.count - 5 {
+                #expect(reader.read(ip(6, other, header + part), link: .raw)
+                    == .packet(WebsiteCheckPacket(destination: other, content: content(part.count), isInParts: true)))
+                #expect(reader.read(six(part), link: .raw) == .packet(WebsiteCheckPacket(destination: [], content: .other, isInParts: true)))
+            }
+        }
+        // Whole messages of others, one or more, and no data at all.
+        for data in [foreign, foreign + foreign, []] {
+            #expect(reader.read(ip(6, other, header + data), link: .raw) == .unrelated && reader.read(six(data), link: .raw) == .unrelated)
+        }
+        // A whole one and the start of the next, and one that was not captured to its end.
+        let start = Array(whole.prefix(9)), more = foreign + start
+        #expect(reader.read(ip(6, other, header + more), link: .raw)
+            == .packet(WebsiteCheckPacket(destination: other, content: content(more.count), isInParts: true)))
+        #expect(reader.read(Array(ip(6, other, header + foreign).dropLast()), link: .raw)
+            == .packet(WebsiteCheckPacket(destination: other, content: content(foreign.count), isInParts: true)))
+        // A name that is there hides neither the rest nor another name.
+        let second = message("page-11.example.test"), both = whole + second
+        for (data, isCut) in [(both, false), (Array(both.dropLast(5)), true)] {
+            #expect(reader.read(ip(6, other, header + data), link: .raw) == .packet(WebsiteCheckPacket(
+                destination: other, content: content(data.count), names: [.asked("page-1.example.test"), .asked("page-11.example.test")], isInParts: isCut)))
+        }
+        // The first part of a datagram, and one that was not captured to its end.
+        var first = ip(17, other, [0xc3, 0x50, 0, 53, 0, 40, 0, 0])
+        first[6] = 0x20
+        for bytes in [first, Array(question("other.example").dropLast())] {
+            #expect(reader.read(bytes, link: .raw) == .packet(WebsiteCheckPacket(destination: other, content: .other, isInParts: true)))
+        }
+        // Without a length in the IP header nobody knows where the data ends.
+        for (bytes, place, destination) in [(ip(6, other, header + foreign), 3, other), (question("other.example"), 3, other), (six(foreign), 5, [])] {
+            var unknown = bytes
+            unknown[place] = 0
+            #expect(reader.read(unknown, link: .raw) == .packet(WebsiteCheckPacket(destination: destination, content: .other, isInParts: true)))
+        }
+        // The same data to another port is nobody's question.
+        var elsewhere = header
+        elsewhere[3] = 54
+        #expect(reader.read(ip(6, other, elsewhere + start), link: .raw) == .unrelated)
+    }
+
     @Test func aQuestionForTheNameOfAnAddressIsSeen() {
-        let backwards = WebsiteCheckReader.Reading.packet(WebsiteCheckPacket(destination: other, content: .other, name: .backwards))
+        let backwards = WebsiteCheckReader.Reading.packet(WebsiteCheckPacket(destination: other, content: .other, names: [.backwards]))
         for name in ["31.100.51.198.in-addr.arpa", "100.51.198.in-addr.arpa", "41.113.0.203.in-addr.arpa", "200.2.0.192.in-addr.arpa", "201.2.0.192.IN-ADDR.arpa"] {
             #expect(reader.read(question(name), link: .raw) == backwards)
         }
@@ -114,8 +172,8 @@ private let (syn, ack, rst, fin) = (TCP.syn, TCP.ack, TCP.rst, TCP.fin)
         return WebsiteCheckSeen(place: place, time: time, packet: WebsiteCheckPacket(destination: destination, content: .tcp(tcp)))
     }
     private func at(_ time: Int64, _ place: WebsiteCheckPlace, _ content: WebsiteCheckPacket.Content, to destination: [UInt8] = page,
-                    name: WebsiteCheckPacket.Name? = nil) -> WebsiteCheckSeen {
-        WebsiteCheckSeen(place: place, time: time, packet: WebsiteCheckPacket(destination: destination, content: content, name: name))
+                    name: WebsiteCheckPacket.Name? = nil, isInParts: Bool = false) -> WebsiteCheckSeen {
+        WebsiteCheckSeen(place: place, time: time, packet: WebsiteCheckPacket(destination: destination, content: content, names: [name].compactMap(\.self), isInParts: isInParts))
     }
     /// One check through the first tunnel, from 100 on.
     private func judge(told: Int64? = nil, closed: Int64? = nil, first: UInt32 = 1_000) -> (WebsiteCheckJudge, [WebsiteCheckSeen]) {
@@ -295,6 +353,7 @@ private let (syn, ack, rst, fin) = (TCP.syn, TCP.ack, TCP.rst, TCP.fin)
             #expect(judge.judge(normal + [at(140, place, .other, to: inside, name: .asked("control.example.test"))]).failures == [.fetched])
             #expect(judge.judge(normal + [at(140, place, .other, to: other, name: .mentioned("page-1.example.test"))]).gaps == [.mentioned])
             #expect(judge.judge(normal + [at(140, place, .other, to: other, name: .backwards)]).gaps == [.askedBackwards])
+            #expect(judge.judge(normal + [at(140, place, .other, to: other, isInParts: true)]).gaps == [.askedInParts])
         }
         func control(_ time: Int64, _ place: WebsiteCheckPlace) -> WebsiteCheckJudge.Verdict {
             judge.judge(normal + [at(time, place, .other, to: other, name: .asked("control.example.test"))])
