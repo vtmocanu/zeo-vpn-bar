@@ -305,6 +305,15 @@ int fake_gateway_respond_status(fake_gateway *g, int status, const char *xml)
     return r;
 }
 
+int fake_gateway_respond_until_close(fake_gateway *g, const char *body)
+{
+    static const char header[] = "HTTP/1.1 200 Fixture\r\nContent-Type: text/xml\r\nConnection: close\r\n\r\n";
+    int r = send_bytes(g, header, sizeof(header) - 1);
+    if (!r) r = send_bytes(g, body, strlen(body));
+    close_client(g);
+    return r;
+}
+
 int fake_gateway_ca_trusted(const fake_gateway *g)
 {
     unsigned status = 0;
@@ -447,14 +456,15 @@ int fake_gateway_accept_without_tls(fake_gateway *g)
     return g->client < 0 ? -errno : 0;
 }
 
-int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers)
+static int send_cstp_response(fake_gateway *g, int status, const char *headers, const char *end)
 {
     char first[128];
     int size = snprintf(first, sizeof(first), "HTTP/1.1 %d Fixture\r\n", status);
     if (size < 0 || (size_t)size >= sizeof(first)) return -EINVAL;
     size_t header_size = strlen(headers);
-    if (header_size > SIZE_MAX - (size_t)size - 2) return -EMSGSIZE;
-    size_t total = (size_t)size + header_size + 2;
+    size_t end_size = strlen(end);
+    if (header_size > SIZE_MAX - (size_t)size - end_size) return -EMSGSIZE;
+    size_t total = (size_t)size + header_size + end_size;
     /* OpenConnect 9.21 cstp.c:361-382 returns immediately on HTTP 401;
      * gnutls.c:2561 closes without close_notify. Keep the complete response
      * in one TLS record so there is no later send racing that valid close.
@@ -464,9 +474,21 @@ int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers)
     if (!response) return -ENOMEM;
     memcpy(response, first, (size_t)size);
     memcpy(response + size, headers, header_size);
-    memcpy(response + size + header_size, "\r\n", 2);
+    memcpy(response + size + header_size, end, end_size);
     int result = send_bytes(g, response, total);
     free(response);
+    return result;
+}
+
+int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers)
+{
+    return send_cstp_response(g, status, headers, "\r\n");
+}
+
+int fake_gateway_cstp_cut_response(fake_gateway *g, const char *headers)
+{
+    int result = send_cstp_response(g, 200, headers, "");
+    close_client(g);
     return result;
 }
 
