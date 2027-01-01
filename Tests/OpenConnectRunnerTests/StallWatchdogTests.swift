@@ -70,20 +70,27 @@ private final class Signals: @unchecked Sendable {
 /// The rescue acted, then the reconnect was confirmed, then the loop ended
 /// because of the rescue: the reconnect it starts with has a limit and no
 /// rescue. Without the confirmation the running limit is not extended.
-@Test(arguments: [true, false]) func theLoopAfterARescueHasALimitAndNoSecondRescue(confirmed: Bool) {
-    let signals = Signals(), rescued = DispatchSemaphore(value: 0)
-    let watchdog = StallWatchdog(limit: .milliseconds(500), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+@Test(arguments: [true, false]) func theLoopAfterARescueHasALimitAndNoSecondRescue(confirmed: Bool) throws {
+    let signals = Signals(), rescued = DispatchSemaphore(value: 0), timers = HeldTimers()
+    let watchdog = StallWatchdog(limit: .seconds(120), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+                                 timer: { timers.hold($1) },
                                  interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
-    let started = DispatchTime.now()
     watchdog.arm()
+    try #require(timers.count == 1)
+    timers.fire(0)
     #expect(rescued.wait(timeout: .now() + 10) == .success)
+    try #require(timers.count == 2)
     if confirmed { watchdog.disarm() }
-    #expect(signals.interrupted.wait(timeout: started + 0.8) == .timedOut)
     watchdog.armAfterRescue()
+    // Confirmed: a new limit, and the one from before counts no more. Not
+    // confirmed: the running one stays the only one.
+    try #require(timers.count == (confirmed ? 3 : 2))
+    if confirmed { timers.fire(1) }
+    #expect(!watchdog.expired)
+    timers.fire(confirmed ? 2 : 1)
+    #expect(watchdog.expired && timers.count == (confirmed ? 3 : 2))
     #expect(signals.interrupted.wait(timeout: .now() + 10) == .success)
-    let took = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
-    #expect(confirmed ? took >= 1.25 : took < 1.25, "took \(took)")
-    #expect(watchdog.expired && rescued.wait(timeout: .now()) == .timedOut)
+    #expect(rescued.wait(timeout: .now() + 0.5) == .timedOut)
 }
 
 /// Timers that the test fires itself.
