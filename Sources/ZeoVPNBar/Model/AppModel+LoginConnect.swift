@@ -46,10 +46,11 @@ extension AppModel {
         while reconnect.loginPlan != nil {
             await refreshHelperStatus()
             if !profilesWithLeaseRecords.isEmpty || !pendingDeletions.isEmpty { await reloadCleanupLists() }
-            let hasNetwork = dependencies.isOnline()
             // The last read: it ends the plan unless the login item is on.
             await refreshLoginItem()
             askForOwedCleanup()
+            // Read here: the network can have gone during the reads above.
+            let hasNetwork = dependencies.isOnline()
             let now = loginNow()
             // Nothing suspends between this look and the request of the start.
             let step = reconnect.loginPlan?.step(
@@ -91,17 +92,22 @@ extension AppModel {
         loginCleanup.isAsking = true
         loginCleanup.askedAt = now
         Task {
-            defer { loginCleanup.isAsking = false }
-            for id in owing {
-                // Looked at again for each: the one before can have taken long.
-                guard loginPlanWaits(at: loginNow()) else { return }
-                guard profilesOwingCleanup.contains(id) else { continue }
-                // Not through retryCleanup(_:), which writes the profile's message.
-                // A refusal by the store changes nothing, so it is asked again.
-                try? await coordinator.recoverOwedLeases(profileID: id)
-                if case .cleanupPending(let summary) = await coordinator.state(of: id), !summary.retryable {
-                    loginCleanup.hopeless.insert(id)
-                }
+            // Counted as an action, so stop() returns after it.
+            _ = await unlessStopped { await recoverForLogin(owing) }
+            loginCleanup.isAsking = false
+        }
+    }
+
+    private func recoverForLogin(_ owing: [ProfileID]) async {
+        for id in owing {
+            // Looked at again for each: the one before can have taken long.
+            guard loginPlanWaits(at: loginNow()) else { return }
+            guard profilesOwingCleanup.contains(id) else { continue }
+            // Not through retryCleanup(_:), which writes the profile's message.
+            // A refusal by the store changes nothing, so it is asked again.
+            try? await coordinator.recoverOwedLeases(profileID: id)
+            if case .cleanupPending(let summary) = await coordinator.state(of: id), !summary.retryable {
+                loginCleanup.hopeless.insert(id)
             }
         }
     }

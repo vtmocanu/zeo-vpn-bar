@@ -107,6 +107,7 @@ extension AppModel {
     func replaceServerPin(of expected: VPNProfile, with pin: ServerPin) async -> Result<VPNProfile, ServerPinRefusal> {
         if let block = profileEditingBlock { return .failure(.init(message: .profileEditingBlocked(block))) }
         reconnect.endSequence(expected.id)
+        reconnect.withdrawLoginStart(expected.id)
         readinessGeneration &+= 1
         profileReadiness[expected.id] = nil
         do {

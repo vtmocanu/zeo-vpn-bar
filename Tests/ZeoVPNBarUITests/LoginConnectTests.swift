@@ -150,6 +150,42 @@ struct LoginConnectTests {
         #expect(w.attempts(w.a) == 1)
     }
 
+    @Test("a network that goes away while the login item is read starts nothing")
+    func networkGoesDuringTheReads() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        w.item.holdNextRead()
+        w.login()
+        #expect(await eventually { w.item.heldReads == 1 })
+        w.network.set(false)
+        w.item.releaseReads()
+        await w.pass(2)
+        await Self.settle()
+        #expect(w.attempts(w.a) == 0 && w.attempts(w.b) == 0)
+    }
+
+    @Test("stop() returns only after a recover that was asked for a login")
+    func stopWaitsForTheRecover() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        try await Self.owing(w)
+        let before = Self.recovers(w), hold = HeldDelays()
+        defer { hold.release() }
+        w.h.rig.helper.holdNextRecover { await hold.sleep(.zero) }
+        w.login()
+        #expect(await eventually { Self.recovers(w) == before + 1 })
+        var stopped = false
+        let stop = Task {
+            await w.model.stop()
+            stopped = true
+        }
+        await Self.settle()
+        #expect(!stopped)
+        hold.release()
+        await stop.value
+        #expect(!w.model.loginCleanup.isAsking)
+    }
+
     @Test("after two minutes nothing starts any more, and each profile says why")
     func tooLate() async throws {
         let w = try await Self.world(network: false)
@@ -353,6 +389,8 @@ struct LoginConnectTests {
 
     enum Stop: CaseIterable {
         case disconnect, toolDisconnect, optionOff, editor, save, toolRename, delete
+        case approvalTakenBack, importedServers, userName, serverKey
+        case approvalTakenBack, importedServers, userName, serverKey
         case loginItemOff, loginItemOffInSystemSettings, helperRemoval, quit, terminate
 
         var stopsAll: Bool {
@@ -379,6 +417,13 @@ struct LoginConnectTests {
         case .save: _ = await w.model.save(ProfileDraft(profile), mode: .edit(w.a))
         case .toolRename: _ = await w.model.controlRenameProfile(w.a.rawValue, to: "Profile C")
         case .delete: await w.model.deleteProfile(w.a)
+        case .approvalTakenBack: await w.model.takeBackNamesApproval(w.a)
+        // No OpenVPN in this app: the start is dropped before that is looked at.
+        case .importedServers: await w.model.useImportedServers(w.a)
+        case .userName: await w.model.setOpenVPNUsername("someone", for: w.a)
+        case .serverKey:
+            let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
+            _ = await w.model.replaceServerPin(of: profile, with: pin)
         case .loginItemOff: await w.model.setOpensAtLogin(false)
         case .loginItemOffInSystemSettings: w.item.set(.approvalNeeded)
         case .helperRemoval: _ = await w.model.removeHelper(ledgerPolicy: .requireEmpty)

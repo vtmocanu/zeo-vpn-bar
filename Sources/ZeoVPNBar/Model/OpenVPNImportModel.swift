@@ -187,6 +187,7 @@ final class OpenVPNImportModel: Identifiable {
         isSaving = true
         defer { isSaving = false }
         if let replacing {
+            app.reconnect.withdrawLoginStart(replacing)
             app.importReplacements.insert(replacing)
             app.applyNotificationCertificates()
         }

@@ -48,6 +48,9 @@ extension AppModel {
         // can open in between.
         guard renaming.insert(id).inserted else { return .refusal(ControlError(.busy)) }
         defer { renaming.remove(id) }
+        // Before the write: a start must not get in while it runs, and a write
+        // that fails can still have changed the name.
+        reconnect.withdrawLoginStart(id)
 
         let renamed: VPNProfile
         do {
@@ -83,7 +86,6 @@ extension AppModel {
         }
         // As a Save does: a retry that waits is stopped, a connection is not.
         reconnect.endSequence(id)
-        reconnect.withdrawLoginStart(id)
         await reloadCatalog()
         let shared = profiles.contains { $0.id != id && $0.displayName == renamed.displayName }
         return ControlAnswer(frames: [.profileRenamed(ControlProfileRenamed(
