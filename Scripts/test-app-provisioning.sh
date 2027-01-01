@@ -170,7 +170,7 @@ for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
     done
 done
 verify_frozen() {
-    "$temporary/verifier/verify-signed-artifacts.sh" --live "$app" "$temporary/build.log" "$profile" "$temporary/local.xcconfig"
+    "$temporary/verifier/verify-signed-artifacts.sh" --live "$app" "$temporary/build.log" "$profile" "$temporary/local.xcconfig" normal
 }
 if ! verify_frozen >"$temporary/result.log" 2>&1; then
     cat "$temporary/result.log" >&2; fail 'valid frozen-dispatch fixture rejected'
