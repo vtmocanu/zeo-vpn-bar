@@ -167,7 +167,7 @@ struct RunnerFrameIOTests {
     @Test
     func aFrameRoundTripsWithABigEndianPrefix() throws {
         let pair = try SocketPair()
-        let body: [UInt8] = Array("{\"body\":{},\"frameVersion\":2,\"type\":\"stop\"}".utf8)
+        let body: [UInt8] = Array("{\"body\":{},\"frameVersion\":3,\"type\":\"stop\"}".utf8)
         try RunnerFrameIO.writeFrame(SecretBytes(copying: body), to: pair.left, stream: .helperToTunnel)
         var raw = [UInt8](repeating: 0, count: 4 + body.count)
         #expect(Darwin.read(pair.right, &raw, raw.count) == raw.count)
@@ -201,6 +201,29 @@ struct RunnerFrameIOTests {
             }
         }
         #expect(try read(pair.right, stream: stream) == body)
+    }
+
+    /// The budget counts frames, not bytes, so frames as large as the stream
+    /// takes pass as long as the burst lasts.
+    @Test
+    func aBurstOfTheLargestFramesPasses() throws {
+        let pair = try SocketPair()
+        let body = [UInt8](repeating: 0x61, count: RunnerStream.tunnelToHelper.maximumFrameBytes)
+        let writer = pair.left, burst = EngineRunnerProtocolContract.streamFrameBurst
+        defer { shutdown(pair.right, SHUT_RDWR) }
+        Thread.detachNewThread {
+            defer { shutdown(writer, SHUT_WR) }
+            for _ in 0...burst { pair.send(prefix(UInt32(body.count)) + body, on: writer) }
+        }
+        // A clock that stands still: nothing comes back into the budget.
+        let start = ContinuousClock.now
+        var budget = RunnerStreamBudget(now: { start })
+        for _ in 0..<burst {
+            #expect(try RunnerFrameIO.readFrame(from: pair.right, stream: .tunnelToHelper, budget: &budget).count == body.count)
+        }
+        #expect(throws: RunnerProtocolError.limitExceeded) {
+            _ = try RunnerFrameIO.readFrame(from: pair.right, stream: .tunnelToHelper, budget: &budget)
+        }
     }
 
     @Test

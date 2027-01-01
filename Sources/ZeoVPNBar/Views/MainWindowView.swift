@@ -76,7 +76,7 @@ struct ProfilesView: View {
             }
         }
         .sheet(item: $editor) { editor in
-            ProfileEditorView(editor: editor) { selection = .profile($0) }
+            ProfileEditorView(editor: editor, tab: editor.opensAt) { selection = .profile($0) }
                 .modifier(QuitQuestionSheet(model: model))
         }
         // Here and not on the page, so that an open form outlives the page.
@@ -190,7 +190,11 @@ struct ProfilesView: View {
                 // it and never carry over to the next one selected.
                 ProfileDetailView(
                     model: model, profile: profile, onEdit: { if let opened = model.editor(for: id) { editor = opened } },
-                    onImport: { importOpenVPN(.init(replacing: id)) })
+                    onImport: { importOpenVPN(.init(replacing: id)) },
+                    onAddName: LeftOutRoutesDisplay.isAvailable ? { name in
+                        // Never in place of an editor that is open.
+                        if editor == nil, let opened = model.editor(for: id, adding: name) { editor = opened }
+                    } : nil)
                     .id(id)
             } else {
                 Text("Select a profile.")

@@ -399,7 +399,7 @@ public enum RunnerStream: Sendable {
         case .appToAuth: 32_768
         case .authToApp: 32_768
         case .helperToTunnel: 16_384
-        case .tunnelToHelper: 20_480
+        case .tunnelToHelper: 32_768
         }
     }
 }

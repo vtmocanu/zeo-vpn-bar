@@ -25,14 +25,18 @@ public enum PrivilegedIPCWireContract {
     /// `engine.start` and the report gained `usesGatewayNames` and
     /// `usesGatewayRoutes` (M4), and from 0x7F0D when names could start
     /// right after the user's yes (`starting` in the answer of `dns.approve`,
-    /// `starting` and `lastStart` in the report's `dns`). 0x7F09 was M5 alone and
+    /// `starting` and `lastStart` in the report's `dns`), and from 0x7F0E when
+    /// the metadata in `engine.status` named the kinds of what the gateway
+    /// sent and the engine did not keep, and the search names it does not use
+    /// (`overflow` as a list, `unusedSearchDomains`,
+    /// `moreUnusedSearchDomains`). 0x7F09 was M5 alone and
     /// is in no installed build. Mismatched versions so
     /// refuse at negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and a helper with different ones negotiate v2.
     /// The helper then serves an ordinary v2 session (no `network`, the
     /// status of an engine with routes is a conflict, v2 stop still cleans
     /// up), and the app does not fall back: it starts no engine on it.
-    public static let routeSliceProtocolVersion: UInt16 = 0x7F0E
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F0F
     /// The route-slice version of a build that has OpenVPN (PRD #125). It adds
     /// `engine.startOpenVPN`, the method that carries its descriptor and
     /// `cleanupComplete` in the status, and changes nothing else. Such a build

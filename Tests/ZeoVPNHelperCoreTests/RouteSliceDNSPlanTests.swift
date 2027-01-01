@@ -20,13 +20,14 @@ private func tunnelRoute(_ text: String) -> RouteRequest {
 }
 
 private func metadata(servers: [String], domains: [String] = ["a.test"], defaultDomain: String? = nil,
-                      excludes: [String] = [], ipv6: Bool = false, overflow: EngineNetworkOverflow = []) throws -> EngineNetworkMetadata {
+                      excludes: [String] = [], ipv6: Bool = false, overflow: EngineNetworkOverflow = [],
+                      unused: [String] = [], more: Bool = false) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")),
         ipv6: ipv6 ? IPv6Assignment(address: address("2001:db8:9::2"), prefixLength: 64) : nil, mtu: 1_400,
         dnsServers: servers.map(address), defaultDomain: defaultDomain.map(domain), splitDNSDomains: domains.map(domain),
         ipv4SplitInclude: [prefix("198.51.100.0/24")], ipv4SplitExclude: excludes.map(prefix), ipv6SplitInclude: [], ipv6SplitExclude: [],
-        gatewayAddress: gateway, overflow: overflow)
+        gatewayAddress: gateway, overflow: overflow, unusedSearchDomains: unused.map(domain), moreUnusedSearchDomains: more)
 }
 
 private let defaultV6 = KernelRoute(prefix: prefix("::/0"), gateway: .address(address("fe80::1"), scope: 4), interfaceIndex: 4,
@@ -197,6 +198,12 @@ struct RouteSliceDNSPlanTests {
         let searchOnly = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53"], overflow: .searchDomains)))
         #expect(searchOnly == (try RouteSliceDNSPlan.make(input(m))))
         #expect(searchOnly.publishes)
+        // The names that are only shown, and their mark, refuse no plan and change none.
+        let shown = try metadata(servers: ["198.51.100.53"], overflow: .searchDomains, unused: (0..<32).map { "n\($0).test" }, more: true)
+        #expect(try RouteSliceDNSPlan.make(input(shown)) == searchOnly)
+        #expect(EngineSupervisor.sameDNSPolicy(shown, try metadata(servers: ["198.51.100.53"], overflow: .searchDomains, unused: ["other.test"])))
+        #expect(EngineSupervisor.sameRoutePolicy(shown, try metadata(servers: ["198.51.100.53"], overflow: .searchDomains)))
+        #expect(!EngineSupervisor.sameDNSPolicy(shown, try metadata(servers: ["198.51.100.53"])))
         #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(m, helperTunnels: [8])) }
         #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(m, tunnelIndex: 0, helperTunnels: [0])) }
         #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(m, hosts: ["198.51.100.201"])) }

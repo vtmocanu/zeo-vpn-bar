@@ -330,7 +330,7 @@ struct EngineMetadataCodecTests {
     func roundTripsWithEveryKeyPresent() throws {
         let metadata = try sampleMetadata()
         let payload = EngineMetadataCodec.payload(metadata, overflow: .aggregate)
-        #expect(payload.objectKeys == Set(EngineNetworkMetadata.wireKeys))
+        #expect(payload.objectKeys == Set(EngineNetworkMetadata.plainWireKeys))
         #expect(EngineMetadataCodec.decode(payload, overflow: .aggregate) == metadata)
         #expect(text(CanonicalJSONWriter.data(from: payload)) == sampleMetadataJSON)
 
@@ -409,8 +409,8 @@ struct EngineMetadataCodecTests {
             overflow: overflow)
     }
 
-    /// Runner frames name the kinds; engine.status keeps the Boolean every
-    /// app version reads, and a Boolean true never decodes as harmless.
+    /// Runner frames and a status with routes name the kinds; a plain v2
+    /// status keeps the Boolean every app version reads, and a Boolean true never decodes as harmless.
     @Test
     func overflowFormPerBoundary() throws {
         let kinds: [EngineNetworkOverflow] = [[], .dnsServers, .splitDNSDomains, .routePrefixes, .searchDomains,
@@ -438,9 +438,51 @@ struct EngineMetadataCodecTests {
         #expect(EngineMetadataCodec.decode(.object(members), overflow: .kinds) == nil)
     }
 
+    /// From the helper's encoder to the app's decoder, in a session with
+    /// routes, without and with OpenVPN.
+    @Test
+    func statusWithRoutesNamesEveryKindAndTheUnusedNames() throws {
+        let names = [domain("z.example.com"), domain("a.example.com")]
+        let all = EngineNetworkOverflow.wireTokens.map(\.kind) + [[], .known]
+        for openVPN in [false, true] {
+            for overflow in all {
+                let base = try sample(overflow: overflow)
+                let metadata = try EngineNetworkMetadata(
+                    ipv4: base.ipv4, ipv6: base.ipv6, mtu: base.mtu, dnsServers: base.dnsServers, defaultDomain: base.defaultDomain,
+                    splitDNSDomains: base.splitDNSDomains, ipv4SplitInclude: base.ipv4SplitInclude, ipv4SplitExclude: base.ipv4SplitExclude,
+                    ipv6SplitInclude: base.ipv6SplitInclude, ipv6SplitExclude: base.ipv6SplitExclude, gatewayAddress: base.gatewayAddress,
+                    overflow: overflow, unusedSearchDomains: names)
+                let status = try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: metadata, exitReason: nil, diagnostics: [])
+                let payload = PayloadEncoders.engineStatusResultPayload(status, routeSlice: true, openVPN: openVPN)
+                let read = try ResultPayloadDecoders.decodeEngineStatus(payload, routeSlice: true, openVPN: openVPN)
+                #expect(read.metadata == metadata && read.metadata?.overflow == overflow && read.metadata?.unusedSearchDomains == names)
+                // A plain session keeps its old keys and never has the names.
+                let plain = PayloadEncoders.engineStatusResultPayload(status)
+                #expect(plain.member("metadata")?.objectKeys == Set(EngineNetworkMetadata.plainWireKeys))
+            }
+        }
+        guard case .object(var members) = EngineMetadataCodec.payload(try sampleMetadata(), overflow: .kinds) else { return }
+        #expect(Set(members.keys) == Set(EngineNetworkMetadata.wireKeys))
+        func refuses(_ key: String, _ value: JSONValue?) {
+            let before = members[key]
+            members[key] = value
+            #expect(EngineMetadataCodec.decode(.object(members), overflow: .kinds) == nil, "\(key)")
+            members[key] = before
+        }
+        refuses("unusedSearchDomains", nil)
+        refuses("moreUnusedSearchDomains", nil)
+        refuses("moreUnusedSearchDomains", .bool(true))
+        refuses("moreUnusedSearchDomains", .null)
+        refuses("unusedSearchDomains", .null)
+        refuses("unusedSearchDomains", .array([.string("a.example"), .string("a.example")]))
+        refuses("unusedSearchDomains", .array([.string("bad name")]))
+        refuses("unusedSearchDomains", .array((0..<33).map { .string("n\($0).example") }))
+        #expect(EngineMetadataCodec.decode(.object(members), overflow: .kinds) != nil)
+    }
+
     /// A new helper's engine.status reply, carrying metadata whose overflow
     /// names a kind, is byte-identical to the Boolean form the app already
-    /// decodes on the current IPC version.
+    /// decodes on plain v2.
     @Test
     func engineStatusKeepsTheBooleanOverflowOnTheCurrentVersion() throws {
         let metadata = try sample(overflow: .searchDomains)

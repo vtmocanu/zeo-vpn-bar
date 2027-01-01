@@ -10,6 +10,8 @@ struct ProfileDetailView: View {
     let profile: VPNProfile
     let onEdit: () -> Void
     var onImport: () -> Void = {}
+    /// Opens the editor with this name added and nothing saved.
+    var onAddName: ((DNSDomain) -> Void)?
     @State private var confirmingDelete = false
     @State private var keyReview: ServerKeyReview?
     @State private var namesReview: NamesApprovalReview?
@@ -23,7 +25,8 @@ struct ProfileDetailView: View {
         var display = ConnectionDetailsDisplay(details)
         display.cards = details.network.map {
             RouteCardsDisplay($0, metadata: details.metadata, shared: model.sharedAddresses(of: profile.id),
-                              largeShare: model.largeShare(of: profile.id)?.text, profileNames: profileNames)
+                              largeShare: model.largeShare(of: profile.id)?.text,
+                              savedNames: profile.networkPolicyExtension?.extraDomains ?? [], profileNames: profileNames)
         }
         return display
     }
@@ -66,7 +69,7 @@ struct ProfileDetailView: View {
                 // Without the VPN's names in place there is no question, and
                 // with them this view shows their card, so the task has a view.
                 let question = OtherDNSQuestion(details)
-                ConnectionDetailsView(details: display).task(id: question) {
+                ConnectionDetailsView(details: display, addName: canEdit ? onAddName : nil).task(id: question) {
                     guard let question else { return }
                     let answer = await question.answer()
                     guard !Task.isCancelled else { return }
@@ -117,6 +120,8 @@ struct ProfileDetailView: View {
         }
     }
 
+    private var canEdit: Bool { model.profileEditingBlock == nil && !model.renaming.contains(profile.id) }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -126,7 +131,7 @@ struct ProfileDetailView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 Button("Edit…", action: onEdit)
-                    .disabled(model.profileEditingBlock != nil || model.renaming.contains(profile.id))
+                    .disabled(!canEdit)
             }
             Text(verbatim: ProfileSummary.text(profile))
                 .foregroundStyle(StatusColor.quiet)

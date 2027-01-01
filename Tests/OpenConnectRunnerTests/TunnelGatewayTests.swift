@@ -474,13 +474,15 @@ nonisolated(unsafe) private var dataPhaseHookMode = 0
         defaultDomain: domain, splitDNSDomains: Array(repeating: domain, count: 32),
         ipv4SplitInclude: Array(repeating: v4, count: 64), ipv4SplitExclude: Array(repeating: v4, count: 64),
         ipv6SplitInclude: Array(repeating: v6, count: 64), ipv6SplitExclude: Array(repeating: v6, count: 64),
-        gatewayAddress: IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe")!, overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains]
+        gatewayAddress: IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe")!, overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains],
+        unusedSearchDomains: (0..<32).map { DNSDomain(rawValue: [label, label, label, String(repeating: "c", count: 59) + String($0 + 10)].joined(separator: "."))! },
+        moreUnusedSearchDomains: true
     )
     for event in [TunnelRunnerEvent.up(metadata), .metadata(metadata)] {
         let frame = try RunnerFrameCodec.encode(event)
         print("Maximal tunnel metadata sender frame: \(frame.count) bytes")
         #expect(frame.count <= RunnerStream.tunnelToHelper.maximumFrameBytes)
-        #expect(frame.count <= 20_480)
+        #expect(frame.count <= 32_768)
         // Documentation-range addresses are one byte shorter than the global
         // canonical maxima (15 for IPv4, 39 for IPv6). Account for every host,
         // DNS server, gateway and prefix; false also needs one more byte than
@@ -819,6 +821,23 @@ private func mapPushed(
     let suffixes = try mapPushed(lists, domain: "example.com vpn.example.com", includes: routes.includes,
                                  excludes: routes.excludes, engineProtocol: .globalProtect)
     #expect(suffixes.overflow == .searchDomains)
+    #expect(suffixes.unusedSearchDomains.map(\.rawValue) == ["vpn.example.com"] && !suffixes.moreUnusedSearchDomains)
+    // In the gateway's order, each once, without the first and the split names.
+    let repeated = try mapPushed(lists, domain: "example.com z.example a.example example.com z.example split.example", splitDNS: ["split.example"],
+                                 engineProtocol: .globalProtect)
+    #expect(repeated.unusedSearchDomains.map(\.rawValue) == ["z.example", "a.example"])
+    let many = (0..<34).map { "n\($0).example" }
+    let full = try mapPushed(lists, domain: many.prefix(33).joined(separator: " "), engineProtocol: .globalProtect)
+    #expect(full.unusedSearchDomains.map(\.rawValue) == Array(many[1...32]) && !full.moreUnusedSearchDomains)
+    let over = try mapPushed(lists, domain: many.joined(separator: " "), engineProtocol: .globalProtect)
+    #expect(over.unusedSearchDomains.map(\.rawValue) == Array(many[1...32]) && over.moreUnusedSearchDomains)
+    // Sent twice, or as a split name too: nothing is left out.
+    for (domain, split) in [("example.com example.com", []), ("example.com split.example", ["split.example"])] as [(String, [String])] {
+        let whole = try mapPushed(lists, domain: domain, splitDNS: split, engineProtocol: .globalProtect)
+        #expect(whole.overflow.isEmpty && whole.unusedSearchDomains.isEmpty && whole.defaultDomain?.rawValue == "example.com")
+    }
+    // An invalid one still ends the connect.
+    #expect(throws: EngineNetworkMetadataError.self) { try mapPushed(lists, domain: "example.com bad_name!", engineProtocol: .globalProtect) }
     #expect(suffixes.ipv4SplitInclude.count == 1 && suffixes.ipv4SplitExclude.count == 1)
     // The option scan counts only DNS headers: its bound is a DNS kind.
     let scan = try mapPushed(lists, includes: routes.includes, excludes: routes.excludes,
@@ -1333,6 +1352,7 @@ func aSilentReconnectAskedForByTheHelperHasItsOwnRescue(engineProtocol: OpenConn
     #expect(metadata.defaultDomain?.rawValue == "example.com")
     #expect(metadata.splitDNSDomains.isEmpty)
     #expect(metadata.overflow == .searchDomains)
+    #expect(metadata.unusedSearchDomains.map(\.rawValue) == ["vpn.example.com", "extra.example.com"])
     try stopTunnel(runner)
     #expect(try tunnelEvent(runner) == .exited(.engineExited))
     try runner.finish(); try gateway.finish()
