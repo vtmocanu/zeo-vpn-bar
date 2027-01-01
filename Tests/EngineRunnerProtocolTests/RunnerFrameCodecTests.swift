@@ -543,13 +543,15 @@ struct RunnerFrameCodecRejectionTests {
         #expect(tunnelEventError(envelope("up", "{\"metadata\":\(metadataJSON)}")) == nil)
         // Overflow is a strictly sorted array of known kinds; the version 1
         // Boolean is refused rather than read as either value.
+        // The sample without its offer, which no lost route may stand beside.
+        let noOffer = metadataJSON.replacingOccurrences(of: "\"byProtocol\"", with: "\"unclear\"")
         for bad in ["false", "true", "[\"routePrefixes\",\"dnsServers\"]", "[\"dnsServers\",\"dnsServers\"]", "[\"other\"]", "[1]", "\"dnsServers\""] {
-            let mutated = metadataJSON.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":\(bad)")
+            let mutated = noOffer.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":\(bad)")
             #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(mutated)}")) == .invalidBody, "\(bad)")
         }
         // Every kind round-trips by name, in token order.
         for (kind, token) in EngineNetworkOverflow.wireTokens {
-            let mutated = metadataJSON.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"\(token)\"]")
+            let mutated = noOffer.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"\(token)\"]")
             let frame = envelope("metadata", "{\"metadata\":\(mutated)}")
             var decoded: TunnelRunnerEvent?
             try over(frame) { decoded = try RunnerFrameCodec.decodeTunnelEvent($0) }
@@ -558,7 +560,9 @@ struct RunnerFrameCodecRejectionTests {
             let encoded = try RunnerFrameCodec.encode(TunnelRunnerEvent.metadata(metadata))
             #expect(encoded.withUnsafeBytes { String(decoding: $0, as: UTF8.self) } == frame)
         }
-        let all = metadataJSON.replacingOccurrences(
+        let offerBesideLoss = metadataJSON.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"routePrefixes\"]")
+        #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(offerBesideLoss)}")) == .invalidBody)
+        let all = noOffer.replacingOccurrences(
             of: "\"overflow\":[]", with: "\"overflow\":[\"dnsServers\",\"routePrefixes\",\"searchDomains\",\"splitDNSDomains\"]")
         var decodedAll: TunnelRunnerEvent?
         try over(envelope("up", "{\"metadata\":\(all)}")) { decodedAll = try RunnerFrameCodec.decodeTunnelEvent($0) }
