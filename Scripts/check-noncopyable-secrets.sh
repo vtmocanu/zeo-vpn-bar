@@ -184,6 +184,8 @@ permitted_types=(
     OpenVPNImportID
     # Names one proposal of the helper: 64 hex digits, handed back with a yes.
     DNSProposalDigest
+    # Internet through a VPN: on or off, and a request's number.
+    InternetAction InternetRequestNumber
     # The servers a profile lists and the pins of their keys, both public.
     ProfileGateways
     # The key of CredentialStore.candidates; containers may store it.

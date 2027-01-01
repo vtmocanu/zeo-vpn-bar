@@ -3,22 +3,27 @@ import VPNCore
 // Internet through one VPN, by hand (PRD #5, M2b). IPv4 only: what happens to
 // IPv6 is not decided, and gets a protocol number of its own.
 
+public enum InternetAction: String, CaseIterable, Sendable { case on, off }
+
 /// `engine.internet`: this VPN takes this Mac's internet traffic, or gives it
 /// back. Sessions with routes only.
 public struct EngineInternetRequest: ~Copyable, Sendable {
     public static let operation = PrivilegedIPCOperation.engineInternet
 
-    public enum Action: String, CaseIterable, Sendable { case on, off }
+    public struct NumberReservedForOff: Error {}
 
     public let profileID: ProfileID
     public let leaseID: LeaseID
     public let attemptID: AttemptID
-    public let action: Action
+    public let action: InternetAction
     public let number: InternetRequestNumber
     private let capability: LeaseCapability
 
+    /// The last number there is can only be an `off`, so that the traffic can
+    /// always be given back.
     public init(profileID: ProfileID, leaseID: LeaseID, capability: consuming LeaseCapability, attemptID: AttemptID,
-                action: Action, number: InternetRequestNumber) {
+                action: InternetAction, number: InternetRequestNumber) throws {
+        guard number.allows(action) else { throw NumberReservedForOff() }
         self.profileID = profileID; self.leaseID = leaseID; self.attemptID = attemptID
         self.action = action; self.number = number
         self.capability = capability
@@ -46,6 +51,8 @@ public struct InternetRequestNumber: RawRepresentable, Comparable, Hashable, Sen
         guard rawValue > 0 else { return nil }
         self.rawValue = rawValue
     }
+
+    func allows(_ action: InternetAction) -> Bool { action == .off || rawValue < .max }
 
     public static func < (left: Self, right: Self) -> Bool { left.rawValue < right.rawValue }
 }
@@ -129,9 +136,14 @@ public struct EngineInternetReport: Equatable, Sendable {
         /// No way to a VPN server or a DNS server of this Mac is proven that
         /// goes around every tunnel of Zeo.
         case noWayAround
-        /// More ways around would be needed than one VPN, or all together, may
-        /// hold.
+        /// It is not proven that the router itself stays reachable outside the
+        /// VPN.
+        case routerNotProven
+        /// More ways around would be needed than one VPN may hold.
         case tooManyWaysAround
+        /// All VPNs together have as many routes and ways around as the helper
+        /// keeps.
+        case tooManyRoutes
         /// A local range, such as the attached network, has no route of its
         /// own, so its traffic would go into the VPN.
         case localRangeMissing
@@ -187,10 +199,12 @@ public struct EngineInternetReport: Equatable, Sendable {
 
     /// For the next request. An app that was started again goes on from here;
     /// with a number of its own it would be refused for ever. Nil when there
-    /// is none left in this attempt.
-    public var nextNumber: InternetRequestNumber? {
+    /// is none left for this action in this attempt; after an `on` there is
+    /// always one for an `off`.
+    public func nextNumber(for action: InternetAction) -> InternetRequestNumber? {
         guard let highest = running ?? last?.number else { return .first }
         let (next, over) = highest.rawValue.addingReportingOverflow(1)
-        return over ? nil : InternetRequestNumber(rawValue: next)
+        guard !over, let number = InternetRequestNumber(rawValue: next), number.allows(action) else { return nil }
+        return number
     }
 }

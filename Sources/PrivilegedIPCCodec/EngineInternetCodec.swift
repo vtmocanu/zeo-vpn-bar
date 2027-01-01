@@ -20,11 +20,15 @@ extension RequestPayloadDecoders {
         let profileID = try requireProfileID(payload)
         let leaseID = try requireLeaseID(payload)
         let attemptID = try requireAttemptID(payload)
-        guard let action = EngineInternetRequest.Action(rawValue: word),
+        guard let action = InternetAction(rawValue: word),
               let number = CodecScalars.internetRequestNumber(from: rawNumber) else { throw CodecSemanticError(.invalidArgument) }
         let capability = try requireCapability(payload)
-        return EngineInternetRequest(profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID,
-                                     action: action, number: number)
+        do {
+            return try EngineInternetRequest(profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID,
+                                             action: action, number: number)
+        } catch {
+            throw CodecSemanticError(.invalidArgument)
+        }
     }
 }
 

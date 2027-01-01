@@ -59,24 +59,35 @@ func longestInternet() throws -> EngineInternetReport {
 
 @Suite("Codec: internet through one VPN")
 struct EngineInternetCodecTests {
-    @Test(arguments: EngineInternetRequest.Action.allCases)
-    func requestGoldenBytesAndRoundTrip(_ action: EngineInternetRequest.Action) throws {
+    @Test(arguments: InternetAction.allCases)
+    func requestGoldenBytesAndRoundTrip(_ action: InternetAction) throws {
         let version = PrivilegedIPCWireContract.routeSliceProtocolVersion
-        let request = EngineInternetRequest(
+        let highest = number(action == .off ? .max : .max - 1)
+        let request = try EngineInternetRequest(
             profileID: try #require(ProfileID(rawValue: profileString)), leaseID: try #require(LeaseID(rawValue: leaseString)),
             capability: try LeaseCapability(copying: capabilityBytes), attemptID: try #require(AttemptID(rawValue: attemptString)),
-            action: action, number: number(.max))
+            action: action, number: highest)
         let frame = try WireEnvelopeCodec.encodeEngineInternetRequest(
             requestID: #require(RequestID(rawValue: requestIDString)), protocolVersion: version, request: request)
         let data = frame.withUnsafeBytes { Data($0) }
         #expect(String(decoding: data, as: UTF8.self) == """
-        {"operation":"engine.internet","payload":{"action":"\(action.rawValue)","attemptID":"\(attemptString)","capability":"\(Base64URLCodec.encode(capabilityBytes))","leaseID":"\(leaseString)","number":4294967295,"profileID":"\(profileString)"},"protocolVersion":\(version),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+        {"operation":"engine.internet","payload":{"action":"\(action.rawValue)","attemptID":"\(attemptString)","capability":"\(Base64URLCodec.encode(capabilityBytes))","leaseID":"\(leaseString)","number":\(highest.rawValue),"profileID":"\(profileString)"},"protocolVersion":\(version),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
         """)
         guard case .decoded(let decoded) = WireEnvelopeCodec.decodeRequestFrame(data) else { Issue.record("expected a decoded frame"); return }
         let read = try RequestPayloadDecoders.decodeEngineInternet(decoded.payload)
         #expect(read.profileID.rawValue == profileString && read.leaseID.rawValue == leaseString && read.attemptID.rawValue == attemptString)
-        #expect(read.action == action && read.number == number(.max))
+        #expect(read.action == action && read.number == highest)
         #expect(read.withCapabilityBytes { Array($0) } == capabilityBytes)
+    }
+
+    @Test("the last number cannot be used for an on")
+    func lastNumberIsForOff() throws {
+        #expect(throws: EngineInternetRequest.NumberReservedForOff.self) {
+            _ = try EngineInternetRequest(
+                profileID: #require(ProfileID(rawValue: profileString)), leaseID: #require(LeaseID(rawValue: leaseString)),
+                capability: LeaseCapability(copying: capabilityBytes), attemptID: #require(AttemptID(rawValue: attemptString)),
+                action: .on, number: number(.max))
+        }
     }
 
     @Test("a wrong key or type is an invalid request, a wrong value an invalid argument")
@@ -95,7 +106,10 @@ struct EngineInternetCodecTests {
         let wrongValue: [[String: JSONValue]] = [
             ["action": .string("ON")], ["action": .string("toggle")], ["action": .string("")], ["number": .number("0")],
             ["number": .number("-1")], ["number": .number("07")], ["number": .number("1.0")], ["number": .number("1e3")],
-            ["number": .number("4294967296")], ["attemptID": .string(attemptString.uppercased())], ["leaseID": .string("x")],
+            ["number": .number("4294967296")],
+            // The last number is kept for an `off`.
+            ["number": .number("4294967295")],
+            ["attemptID": .string(attemptString.uppercased())], ["leaseID": .string("x")],
             ["profileID": .string("x")], ["capability": .string(String(repeating: "A", count: 42) + "B")],
         ]
         for bad in wrongValue {
@@ -138,8 +152,8 @@ struct EngineInternetCodecTests {
             == #"{"givenBack":"offerGone","last":{"number":3,"outcome":"done","reason":null},"running":null,"state":"none"}"#)
         #expect(Report.State.allCases.map(\.rawValue) == ["none", "on", "unknown", "cleanupPending"])
         #expect(Report.Reason.allCases.map(\.rawValue) == [
-            "notConnected", "noNetwork", "noOffer", "serverLeavesOut", "userLeavesOut", "heldByAnother", "cleanupPending", "noWayAround", "tooManyWaysAround",
-            "localRangeMissing", "routeTaken", "routesUnreadable", "routeFailed", "notRecorded", "outOfTime",
+            "notConnected", "noNetwork", "noOffer", "serverLeavesOut", "userLeavesOut", "heldByAnother", "cleanupPending", "noWayAround", "routerNotProven",
+            "tooManyWaysAround", "tooManyRoutes", "localRangeMissing", "routeTaken", "routesUnreadable", "routeFailed", "notRecorded", "outOfTime",
             "appGone", "replaced",
         ])
         #expect(Report.GivenBack.allCases.map(\.rawValue) == ["offerGone", "routeLost", "routesUnreadable", "wayAroundLost", "localRangeMissing"])
@@ -181,18 +195,20 @@ struct EngineInternetCodecTests {
 
     @Test("the next request follows the highest number in the status, also for an app that was started again")
     func nextNumber() throws {
-        func next(running: UInt32? = nil, last: UInt32? = nil) throws -> UInt32? {
+        func next(_ action: InternetAction = .on, running: UInt32? = nil, last: UInt32? = nil) throws -> UInt32? {
             try Report(state: .none, running: running.map(number), last: last.map { .init(number: number($0), outcome: .done) }, givenBack: nil)
-                .nextNumber?.rawValue
+                .nextNumber(for: action)?.rawValue
         }
-        #expect(Report.none.nextNumber == .first && InternetRequestNumber.first.rawValue == 1)
+        #expect(Report.none.nextNumber(for: .on) == .first && InternetRequestNumber.first.rawValue == 1)
         #expect(try next(last: 7) == 8)
         #expect(try next(running: 9) == 10)
         #expect(try next(running: 9, last: 7) == 10)
-        #expect(try next(last: .max - 1) == .max)
+        // The last number is kept for an `off`, so the traffic can always be given back.
+        #expect(try next(last: .max - 2) == .max - 1)
+        #expect(try next(.off, last: .max - 1) == .max && next(.off, running: .max - 1) == .max)
+        #expect(try next(last: .max - 1) == nil)
         // None is left. Counting from the start again would be refused as lower.
-        #expect(try next(last: .max) == nil)
-        #expect(try next(running: .max, last: 7) == nil)
+        #expect(try next(.off, last: .max) == nil && next(running: .max, last: 7) == nil)
         #expect(InternetRequestNumber(rawValue: 0) == nil)
     }
 }
