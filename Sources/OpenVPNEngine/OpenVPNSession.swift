@@ -19,6 +19,13 @@ actor OpenVPNSession: EngineSession {
         var severalServers = Duration.seconds(10)
     }
 
+    /// How the server's question comes out of the channel. Tests hold it up.
+    struct QuestionReading {
+        /// For the reading, and for a stop that waits until it is over.
+        var limit = Duration.seconds(5)
+        var read: @Sendable (RunnerChannel, Duration) async -> OpenVPNQuestion? = { await $0.question(within: $1) }
+    }
+
     /// How many questions of the server one attempt shows.
     private static let maximumQuestions: UInt32 = 8
     static let answerField: GatewayAuthFieldName = {
@@ -61,6 +68,7 @@ actor OpenVPNSession: EngineSession {
     /// Nil when it was cancelled before there was an answer.
     private let lookUp: @Sendable (String) async -> [IPAddressLiteral]?
     private let lookupLimits: LookupLimits
+    private let questionReading: QuestionReading
     private let shuffle: @Sendable ([OpenVPNSettings.Server]) -> [OpenVPNSettings.Server]
 
     private var isStopping = false
@@ -84,6 +92,11 @@ actor OpenVPNSession: EngineSession {
     /// while it is open.
     private var prompt: ChallengePromptID?
     private var questions: UInt32 = 0
+    /// A question is being read, or was read and is not dealt with yet.
+    private var isReadingQuestion = false
+    private var readingWaiters: [CheckedContinuation<Void, Never>] = []
+    /// For tests: something of a question may be in memory.
+    var mayHoldQuestion: Bool { isReadingQuestion || signIn.cookie != nil }
     /// The helper has an engine for this attempt, or may have one because its
     /// answer was lost.
     private var mayHaveEngine = false
@@ -105,6 +118,7 @@ actor OpenVPNSession: EngineSession {
         profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle, profiles: ProfileStore, credentials: CredentialStore,
         lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral]?,
         lookupLimits: LookupLimits = LookupLimits(),
+        questionReading: QuestionReading = QuestionReading(),
         shuffle: @escaping @Sendable ([OpenVPNSettings.Server]) -> [OpenVPNSettings.Server] = { $0.shuffled() }
     ) {
         self.profile = profile
@@ -114,6 +128,7 @@ actor OpenVPNSession: EngineSession {
         self.credentials = credentials
         self.lookUp = lookUp
         self.lookupLimits = lookupLimits
+        self.questionReading = questionReading
         self.shuffle = shuffle
         (events, output) = AsyncStream.makeStream(of: EngineEvent.self)
     }
@@ -357,8 +372,16 @@ actor OpenVPNSession: EngineSession {
         // It had its turn, and the answer goes without it.
         signIn.password = nil
         signIn.code = nil
+        isReadingQuestion = true
+        await readQuestion()
+        // What was read is kept for the answer now, or dropped.
+        isReadingQuestion = false
+        resumeReadingWaiters()
+    }
+
+    private func readQuestion() async {
         guard let channel, target?.hasPassword == true, questions < Self.maximumQuestions,
-              let id = ChallengePromptID(rawValue: questions + 1), let question = await channel.question(within: .seconds(5)),
+              let id = ChallengePromptID(rawValue: questions + 1), let question = await questionReading.read(channel, questionReading.limit),
               let form = try? Self.form(question, id: id)
         else { return fail(.unsupportedForm) }
         guard !isStopping else { return }
@@ -368,6 +391,24 @@ actor OpenVPNSession: EngineSession {
         prompt = id
         signIn.cookie = question.takeCookie()
         emit(.authenticationChallenge(form))
+    }
+
+    /// For a stop, which has hung up, so the reading ends at once. The limit is
+    /// for one that does not: what it still brings is dropped when it comes.
+    private func waitForReading() async {
+        guard isReadingQuestion else { return }
+        let limit = Task { [questionReading] in
+            do { try await Task.sleep(for: questionReading.limit) } catch { return }
+            resumeReadingWaiters()
+        }
+        await withCheckedContinuation { readingWaiters.append($0) }
+        limit.cancel()
+    }
+
+    private func resumeReadingWaiters() {
+        let waiters = readingWaiters
+        readingWaiters = []
+        for waiter in waiters { waiter.resume() }
     }
 
     static func form(_ question: borrowing OpenVPNQuestion, id: ChallengePromptID) throws -> GatewayAuthForm {
@@ -441,6 +482,8 @@ actor OpenVPNSession: EngineSession {
         polling?.cancel()
         await waitForStart()
         await stopEngine()
+        // Last, so that it holds up nothing of the clean-up.
+        await waitForReading()
         output.finish()
     }
 
