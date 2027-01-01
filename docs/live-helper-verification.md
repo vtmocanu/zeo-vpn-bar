@@ -371,7 +371,7 @@ must reach the gateway, with the same process, tunnel and routes. It does not
 show that a real gateway still accepts the first sign-in, how the app decides
 that a VPN is frozen, or that data comes back.
 
-### Another router lane case (not yet run)
+### Another router lane case (passed 1 January 2027)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-router-change`
 runs one case alone (PRD #4 M5), with stand-in gateways and documentation
@@ -385,7 +385,7 @@ tunnel, is measured. With a way out again, the protection must name it within
 15 seconds, both VPNs must stay, and none is left at the end. It does not show
 a real change of network or of the default route.
 
-### Refused removal lane case (not yet run)
+### Refused removal lane case (passed 1 January 2027)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-removal-refused`
 runs one case alone (PRD #4, issue #144), with stand-in gateways and
@@ -402,7 +402,7 @@ it must connect, without a clean-up by hand. Before the VPNs, the case proves
 that such a route goes with its interface. It does not cover two removals that
 fail at once, nor why a real removal would fail.
 
-### Names while connected lane case (not yet run)
+### Names while connected lane case (passed 1 January 2027)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases names-while-connected`
 runs one case alone (PRD #4). A VPN connects without an approval for its DNS,
@@ -415,7 +415,7 @@ with the run's files. The case measures the time from the signal that asks the
 agent for the yes. It reads the system's state and does not
 show that a program's lookup was answered.
 
-### Silent DNS server lane case (not yet run)
+### Silent DNS server lane case (run 1 January 2027, not decided)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-silent-dns`
 runs one case alone (PRD #4, acceptance example 6), with one stand-in gateway.
@@ -442,7 +442,7 @@ took. The case does not show an encrypted question, one over TCP that is cut in
 two packets, the app's window or the
 output of `zeovpn`.
 
-### Approved names lane case (not yet run)
+### Approved names lane case (passed 1 January 2027)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases names-approved`
 runs one case alone (PRD #4): four connections, one after the other, through
