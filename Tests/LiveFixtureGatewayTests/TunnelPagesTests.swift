@@ -163,7 +163,7 @@ struct TunnelPagesTests {
         defer { bridge.stop() }
         let asked = Task { try await ask(bridge, root: root) }
         try await eventually { bridge.seen.contains(.began) }
-        #expect(bridge.seen == [.opened, .began])
+        #expect(bridge.seen.filter { $0 != .more } == [.opened, .began])
         asked.cancel()
         #expect(try await asked.value == .interrupted)
     }
@@ -208,6 +208,21 @@ struct TunnelPagesTests {
         let pages = pages()
         let old = TCPTestSegment(sequence: 6, acknowledged: 7, flags: TCPTestFlag.ack, payload: [1]).packet
         #expect(pages.receive(old)?.reports.map(\.seen) == [.failed(.sequence)])
+    }
+
+    @Test func everyReportSaysHowMuchWasTaken() throws {
+        let pages = pages()
+        let opening = try #require(pages.receive(first(port: 50_000))?.packets.first.flatMap(TCPTestAnswer.init))
+        func give(_ sequence: UInt32, _ count: Int) -> [LiveTunnelPages.Report]? {
+            pages.receive(TCPTestSegment(sequence: sequence, acknowledged: opening.sequence &+ 1, flags: TCPTestFlag.ack,
+                                         payload: [UInt8](repeating: 1, count: count)).packet)?.reports
+        }
+        #expect(give(6, 0)?.map(\.taken) == [0])
+        #expect(give(6, 5)?.map(\.seen) == [.began])
+        let more = give(11, 7)
+        #expect(more?.map(\.seen) == [.more] && more?.map(\.taken) == [12])
+        // A repeat is not taken again.
+        #expect(give(11, 7)?.map(\.taken) == [12])
     }
 
     /// The loop over packets that are made one by one from what was sent before,
@@ -290,7 +305,7 @@ struct TunnelPagesTests {
                 for packet in answer.packets { sent = sent &+ UInt32(try #require(TCPTestAnswer(packet)).payload.count) }
                 sequence += UInt32(part.count)
             }
-            #expect(seen == [.opened, .began, .hello(name: name)])
+            #expect(seen.filter { $0 != .more } == [.opened, .began, .hello(name: name)])
             return (pages, sequence, sent)
         }
         let confirmed = try start()

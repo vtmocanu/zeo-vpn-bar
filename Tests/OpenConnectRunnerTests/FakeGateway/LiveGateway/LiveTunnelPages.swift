@@ -75,6 +75,8 @@ public final class LiveTunnelPages {
         case request(host: String)
         /// So many bytes came inside TLS after that one: it was not the only one.
         case afterRequest(bytes: Int)
+        /// More of its bytes came, and nothing else is to be said about them.
+        case more
         case repeated, clientFinished, reset, closed
         /// The packets did not follow on, or TLS failed. Said once.
         case failed(LiveTCPEnd.Failure)
@@ -84,6 +86,10 @@ public final class LiveTunnelPages {
     public struct Report: Equatable, Sendable {
         public let address: [UInt8]
         public let seen: Seen
+        /// The client's bytes that this connection had taken by then.
+        public let taken: Int
+
+        public init(address: [UInt8], seen: Seen, taken: Int = 0) { (self.address, self.seen, self.taken) = (address, seen, taken) }
     }
 
     public struct Answer: Equatable, Sendable {
@@ -99,6 +105,7 @@ public final class LiveTunnelPages {
         var end: LiveTCPEnd
         var talk: Talk?
         var hasBegun = false, hasFailed = false, isSilentNow = false
+        var taken = 0
     }
 
     /// One connection's TLS.
@@ -154,7 +161,7 @@ public final class LiveTunnelPages {
         if place.end.isOver, packet[33] & 0x12 == 0x02 { place = Self.place(place.server, client, address, port) }
         defer { places[address] = place }
         var answer = Answer()
-        func report(_ seen: Seen) { answer.reports.append(Report(address: address, seen: seen)) }
+        func report(_ seen: Seen) { answer.reports.append(Report(address: address, seen: seen, taken: place.taken)) }
         func note(_ outcome: LiveTCPEnd.Outcome) -> [LiveTCPEnd.Event] {
             switch outcome {
             case .ignored: break
@@ -183,6 +190,9 @@ public final class LiveTunnelPages {
                     place.isSilentNow = true
                 }
             case .bytes(let bytes):
+                place.taken += bytes.count
+                let before = answer.reports.count
+                defer { if answer.reports.count == before { report(.more) } }
                 if !place.hasBegun { report(.began) }
                 place.hasBegun = true
                 guard let talk = place.talk, !place.isSilentNow else { break }

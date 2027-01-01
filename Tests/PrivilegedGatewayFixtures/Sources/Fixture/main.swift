@@ -90,6 +90,9 @@ struct GatewaySetup: Decodable {
     /// `FixtureCheckQuestion` from inside the tunnel and nothing else. No DNS
     /// is pushed.
     var answersCheck: Bool? = nil
+    /// PRD #138's root case: these servers are inside the tunnel, beside the
+    /// question of `answersCheck`. What they see goes to the lane.
+    var website: WebsiteCheckServers? = nil
     /// The lane's word for the next connection, and how long it may take: it
     /// watches for up to two minutes what a connection leaves behind.
     static let nextConnection = "next-connection", untilNext = Duration.seconds(240)
@@ -100,7 +103,7 @@ struct GatewaySetup: Decodable {
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress",
-                                             "fixtureDNS", "answerDNS", "longHold", "freezes", "connections", "answersCheck"])
+                                             "fixtureDNS", "answerDNS", "longHold", "freezes", "connections", "answersCheck", "website"])
         else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
@@ -113,6 +116,8 @@ struct GatewaySetup: Decodable {
               setup.connections == nil || (2...4).contains(setup.connections ?? 0) && setup.fixtureDNS == true && setup.answerDNS == nil,
               setup.answersCheck == nil || setup.answersCheck == true && setup.splitIncludes?.contains(.secondDocumentation) == true
                 && setup.fixtureDNS == nil && setup.freezes == nil,
+              setup.website == nil || setup.website?.isValid == true && setup.splitIncludes != nil && setup.fixtureDNS == nil
+                && setup.freezes == nil && setup.answersCheck == nil,
               setup.answerDNS == nil || setup.answerDNS == true && setup.fixtureDNS == true else {
             throw FixtureFailure.configuration
         }
@@ -141,7 +146,8 @@ struct GatewayReady: Encodable {
 /// frame), the client disconnects, or the connection ends. A receipt goes
 /// to the lane only after its whole reply frame was sent. Any failure ends
 /// the fixture with an error, so no evidence is silently lost.
-func answerTunnelDNS(_ gateway: OpaquePointer, address: String, dns: LiveSlotDNS?, limits: FixtureTunnelDNS.Limits = .fixture) throws {
+func answerTunnelDNS(_ gateway: OpaquePointer, address: String, dns: LiveSlotDNS?, limits: FixtureTunnelDNS.Limits = .fixture,
+                     pages: LiveTunnelPages? = nil) throws {
     guard fake_gateway_data_phase(gateway) == 0, let dns else { throw FixtureFailure.gateway }
     let base = LiveSlotConfiguration.slotA
     let slot = LiveSlotConfiguration(name: base.name, port: base.port, username: base.username, password: base.password,
@@ -174,11 +180,57 @@ func answerTunnelDNS(_ gateway: OpaquePointer, address: String, dns: LiveSlotDNS
             case .exhausted: receipt = .exhausted
             }
             return (try? LaneMessage(kind: .progress, body: receipt.body).write(to: 3)) != nil
+        },
+        pages: pages,
+        seen: { seen in
+            guard let body = try? JSONEncoder().encode(WebsiteCheckReport(seen)) else { return false }
+            return (try? LaneMessage(kind: .progress, body: body).write(to: 3)) != nil
         })
     switch end {
     case .stopped, .disconnected, .closed: return
     case .idle, .frameTimedOut, .invalidFrame, .receiveFailed, .sendFailed, .receiptFailed: throw FixtureFailure.gateway
     }
+}
+
+extension WebsiteCheckReport {
+    init(_ report: LiveTunnelPages.Report) {
+        let (event, detail): (Event, String) = switch report.seen {
+        case .opened: (.opened, "")
+        case .began: (.began, "")
+        case .hello(let name): (.hello, name)
+        case .certificateArrived: (.certificateArrived, "")
+        case .afterCertificate(let bytes): (.afterCertificate, String(bytes))
+        case .certificateAccepted: (.certificateAccepted, "")
+        case .request(let host): (.request, host)
+        case .afterRequest(let bytes): (.afterRequest, String(bytes))
+        case .more: (.more, "")
+        case .repeated: (.repeated, "")
+        case .clientFinished: (.clientFinished, "")
+        case .reset: (.reset, "")
+        case .closed: (.closed, "")
+        case .failed(let failure): (.failed, "\(failure)")
+        case .refused(let code): (.refused, String(code))
+        }
+        self.init(address: report.address.map(String.init).joined(separator: "."), event: event, detail: detail, taken: report.taken)
+    }
+}
+
+/// The servers of PRD #138's root case, made for this process only. Keys and
+/// certificates stay in memory; the lane gets the certificates.
+func makePages(_ wanted: WebsiteCheckServers, client: String, tell: (WebsiteCheckCertificates) throws -> Void) throws -> LiveTunnelPages {
+    guard let client = WebsiteCheckServers.bytes(client) else { throw FixtureFailure.configuration }
+    let issuer = try LivePageIssuer()
+    var servers: [[UInt8]: LiveTunnelPages.Server] = [:]
+    for server in wanted.servers {
+        guard let address = WebsiteCheckServers.bytes(server.address) else { throw FixtureFailure.configuration }
+        if server.behaviour == .silent { servers[address] = .silent; continue }
+        let page = try LivePage(server.name, from: issuer, addresses: .init(issuer: server.issuer, state: server.state, list: server.list),
+                                leavesIssuerOut: server.behaviour == .pageWithoutIssuer)
+        try tell(WebsiteCheckCertificates(address: server.address, root: Data(page.copy(.root)), issuer: Data(page.copy(.issuer)),
+                                          server: Data(page.copy(.server))))
+        if server.behaviour != .certificateOnly { servers[address] = .page(page) }
+    }
+    return LiveTunnelPages(client: client, servers: servers)
 }
 
 /// How reading the tunnel ended.
@@ -352,6 +404,17 @@ func serve(_ setup: GatewaySetup) throws {
         try stop()
         return
     }
+    if let website = setup.website {
+        let pages = try makePages(website, client: setup.assignedAddress.rawValue) {
+            try LaneMessage(kind: .setup, body: JSONEncoder().encode($0)).write(to: 3)
+        }
+        // Whole packets, up to the tunnel's MTU. The question still works beside them.
+        try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue,
+            dns: LiveSlotDNS(server: FixtureCheckQuestion.server, domain: FixtureCheckQuestion.domain, answer: FixtureCheckQuestion.answer),
+            limits: .init(idleMilliseconds: 180_000, frameMilliseconds: 2_000, maximumFrameBytes: 1_400), pages: pages)
+        try stop()
+        return
+    }
     if setup.answersCheck == true {
         // Other packets of the case are read too, up to the tunnel's MTU.
         try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue,
@@ -455,6 +518,33 @@ func selfTest() async throws {
             throw FixtureFailure.protocolViolation
         }
     }
+    // A website's servers: only valid ones, beside an include, alone.
+    let servers = WebsiteCheckServers([.init(.page, at: "198.51.100.31", name: "page.example.test", issuer: "http://203.0.113.41/issuer"),
+                                       .init(.pageWithoutIssuer, at: "198.51.100.33", name: "left.example.test"),
+                                       .init(.silent, at: "198.51.100.32", name: "silent.example.test"),
+                                       .init(.certificateOnly, at: "198.51.100.36", name: "control.example.test")])
+    let website = try JSONSerialization.jsonObject(with: JSONEncoder().encode(servers))
+    let unknownPlace = try JSONSerialization.jsonObject(with: JSONEncoder().encode(WebsiteCheckServers([
+        .init(.page, at: "192.0.2.53", name: "page.example.test")])))
+    for (extra, isValid) in [(["website": website, "splitIncludes": ["198.51.100.0/24"]], true), (["website": website], false),
+                             (["website": unknownPlace, "splitIncludes": ["198.51.100.0/24"]], false),
+                             (["website": website, "answersCheck": true, "splitIncludes": ["198.51.100.0/24"]], false),
+                             (["website": website, "freezes": true, "splitIncludes": ["198.51.100.0/24"]], false),
+                             (["website": website, "fixtureDNS": true, "splitIncludes": ["192.0.2.0/24"]], false)] as [([String: Any], Bool)] {
+        guard ((try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: base.merging(extra) { $1 }))) != nil) == isValid else {
+            throw FixtureFailure.protocolViolation
+        }
+    }
+    var told: [WebsiteCheckCertificates] = []
+    _ = try makePages(servers, client: "192.0.2.10") { told.append($0) }
+    // One issuer for all, a certificate of its own for each, and each fits into one message.
+    guard told.map(\.address) == ["198.51.100.31", "198.51.100.33", "198.51.100.36"], Set(told.map(\.root)).count == 1,
+          Set(told.map(\.server)).count == 3, told.allSatisfy({ !$0.root.isEmpty && !$0.issuer.isEmpty }),
+          try told.allSatisfy({ try LaneMessage(kind: .setup, body: JSONEncoder().encode($0)).body.count > 0 }) else {
+        throw FixtureFailure.protocolViolation
+    }
+    let seen = WebsiteCheckReport(LiveTunnelPages.Report(address: [198, 51, 100, 31], seen: .hello(name: "page.example.test"), taken: 7))
+    guard seen == WebsiteCheckReport(address: "198.51.100.31", event: .hello, detail: "page.example.test", taken: 7) else { throw FixtureFailure.protocolViolation }
     try TunnelDrain.selfTest()
     var freezing = base
     freezing["splitIncludes"] = ["198.51.100.0/24"]
