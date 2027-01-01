@@ -1,29 +1,45 @@
 import VPNCore
 
-// Internet through one VPN, by hand (PRD #5, M2b). IPv4 only: what happens to
-// IPv6 is not decided, and gets a protocol number of its own.
+// Internet through one VPN, by hand (PRD #5, M2b) and tested first (M2c). IPv4
+// only: what happens to IPv6 is not decided, and gets a protocol number of its
+// own.
 
-public enum InternetAction: String, CaseIterable, Sendable { case on, off }
+/// `prepare` adds only the route on the tunnel that sockets bound to it use, so
+/// that a test can go through the VPN before any traffic moves.
+public enum InternetAction: String, CaseIterable, Sendable { case prepare, on, off }
 
-/// `engine.internet`: this VPN takes this Mac's internet traffic, or gives it
-/// back. Sessions with routes only.
+/// `engine.internet`: this VPN takes this Mac's internet traffic, prepares to
+/// be tested for it, or gives it back. Sessions with routes only.
 public struct EngineInternetRequest: ~Copyable, Sendable {
     public static let operation = PrivilegedIPCOperation.engineInternet
 
     public struct NumberReservedForOff: Error {}
+    /// A test address that is not with `prepare` or not IPv4, or a preparation
+    /// that is not named by a later `on`.
+    public struct Inconsistent: Error {}
 
     public let profileID: ProfileID
     public let leaseID: LeaseID
     public let attemptID: AttemptID
     public let action: InternetAction
     public let number: InternetRequestNumber
+    /// With `prepare` and only then. The helper refuses one that would not go
+    /// through the tunnel once the traffic has moved. It goes into no log and
+    /// no status.
+    public let testAddress: IPAddressLiteral?
+    /// With `on`: the preparation whose test it follows. Nil moves untested.
+    public let preparation: InternetRequestNumber?
     private let capability: LeaseCapability
 
     /// The last number there is can only be an `off`, so that the traffic can
-    /// always be given back.
+    /// always be given back, and the one before it no `prepare`.
     public init(profileID: ProfileID, leaseID: LeaseID, capability: consuming LeaseCapability, attemptID: AttemptID,
-                action: InternetAction, number: InternetRequestNumber) throws {
+                action: InternetAction, number: InternetRequestNumber,
+                testAddress: IPAddressLiteral? = nil, preparation: InternetRequestNumber? = nil) throws {
         guard number.allows(action) else { throw NumberReservedForOff() }
+        guard (testAddress != nil) == (action == .prepare), testAddress.map({ $0.family == .ipv4 }) != false,
+              preparation.map({ action == .on && $0 < number }) != false else { throw Inconsistent() }
+        self.testAddress = testAddress; self.preparation = preparation
         self.profileID = profileID; self.leaseID = leaseID; self.attemptID = attemptID
         self.action = action; self.number = number
         self.capability = capability
@@ -52,7 +68,15 @@ public struct InternetRequestNumber: RawRepresentable, Comparable, Hashable, Sen
         self.rawValue = rawValue
     }
 
-    func allows(_ action: InternetAction) -> Bool { action == .off || rawValue < .max }
+    /// The last number is kept for an `off`, and the one before it for an `on`
+    /// that can follow the last `prepare`.
+    func allows(_ action: InternetAction) -> Bool {
+        switch action {
+        case .off: true
+        case .on: rawValue < .max
+        case .prepare: rawValue < .max - 1
+        }
+    }
 
     public static func < (left: Self, right: Self) -> Bool { left.rawValue < right.rawValue }
 }
@@ -83,6 +107,9 @@ public enum EngineInternetResult: Equatable, Sendable {
         case busy
         /// An earlier clean-up is not proven yet.
         case cleanupPending
+        /// The preparation an `on` names is gone, has expired, or is another:
+        /// nothing was written.
+        case preparationGone
     }
 }
 
@@ -95,6 +122,8 @@ public struct EngineInternetReport: Equatable, Sendable {
         /// This VPN does not carry the internet traffic.
         case none
         case on
+        /// Prepared: the route for a test is read back, and no traffic moved.
+        case testable
         /// It took the traffic, but whether all of it still goes that way
         /// cannot be told now.
         case unknown
@@ -159,6 +188,9 @@ public struct EngineInternetReport: Equatable, Sendable {
         case appGone
         /// An `off` stopped it.
         case replaced
+        /// Traffic to the test address would not go through the tunnel after
+        /// the move.
+        case testAddressElsewhere
     }
 
     /// Why the helper gave the traffic back by itself, with the VPN still up.
@@ -183,18 +215,28 @@ public struct EngineInternetReport: Equatable, Sendable {
     /// Stays until the next request or the end of the attempt, so that the
     /// app can say that the internet no longer goes through the VPN.
     public let givenBack: GivenBack?
+    /// The `prepare` that an `on` may name. With `testable` and only then.
+    public let prepared: InternetRequestNumber?
 
     /// A VPN that never was asked.
     public static let none = EngineInternetReport()
 
-    private init() { state = .none; running = nil; last = nil; givenBack = nil }
+    private init() { state = .none; running = nil; last = nil; givenBack = nil; prepared = nil }
 
-    public init(state: State, running: InternetRequestNumber?, last: Ended?, givenBack: GivenBack?) throws {
+    public init(state: State, running: InternetRequestNumber?, last: Ended?, givenBack: GivenBack?,
+                prepared: InternetRequestNumber? = nil) throws {
         if let running, let last, running <= last.number { throw EngineResultError.inconsistentStatus }
         if givenBack != nil {
             guard running == nil, state == .none || state == .cleanupPending else { throw EngineResultError.inconsistentStatus }
         }
-        self.state = state; self.running = running; self.last = last; self.givenBack = givenBack
+        guard (prepared != nil) == (state == .testable) else { throw EngineResultError.inconsistentStatus }
+        if let prepared {
+            // A `prepare` that ended well, older than whatever runs, and one
+            // that an `on` can still follow.
+            guard let last, prepared.allows(.prepare), prepared < last.number || prepared == last.number && last.outcome == .done,
+                  running.map({ prepared < $0 }) != false else { throw EngineResultError.inconsistentStatus }
+        }
+        self.state = state; self.running = running; self.last = last; self.givenBack = givenBack; self.prepared = prepared
     }
 
     /// For the next request. An app that was started again goes on from here;

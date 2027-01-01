@@ -16,16 +16,25 @@ extension RequestPayloadDecoders {
     public static func decodeEngineInternet(_ payload: JSONValue) throws -> EngineInternetRequest {
         try requireExactKeys(payload, .engineInternet)
         guard let word = payload.member("action").flatMap(CodecScalars.string(from:)),
-              let rawNumber = payload.member("number"), case .number = rawNumber else { throw CodecSemanticError(.invalidRequest) }
+              let rawNumber = payload.member("number"), case .number = rawNumber,
+              let rawPreparation = payload.member("preparation"), case .number = rawPreparation,
+              let rawAddress = payload.member("testAddress") else { throw CodecSemanticError(.invalidRequest) }
+        let addressWord = CodecScalars.string(from: rawAddress)
+        if addressWord == nil { guard case .null = rawAddress else { throw CodecSemanticError(.invalidRequest) } }
         let profileID = try requireProfileID(payload)
         let leaseID = try requireLeaseID(payload)
         let attemptID = try requireAttemptID(payload)
         guard let action = InternetAction(rawValue: word),
               let number = CodecScalars.internetRequestNumber(from: rawNumber) else { throw CodecSemanticError(.invalidArgument) }
+        // 0 names none.
+        let preparation = CodecScalars.internetRequestNumber(from: rawPreparation)
+        guard preparation != nil || CodecScalars.uint64(from: rawPreparation) == 0 else { throw CodecSemanticError(.invalidArgument) }
+        let testAddress = addressWord.flatMap(IPAddressLiteral.init(rawValue:))
+        guard (testAddress == nil) == (addressWord == nil) else { throw CodecSemanticError(.invalidArgument) }
         let capability = try requireCapability(payload)
         do {
             return try EngineInternetRequest(profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID,
-                                             action: action, number: number)
+                                             action: action, number: number, testAddress: testAddress, preparation: preparation)
         } catch {
             throw CodecSemanticError(.invalidArgument)
         }
@@ -63,8 +72,8 @@ extension ResultPayloadDecoders {
     }
 }
 
-/// `internet` is `{givenBack, last, running, state}`: `givenBack` is null or a
-/// reason, `running` null or a request's number, and `last` null or
+/// `internet` is `{givenBack, last, prepared, running, state}`: `givenBack` is
+/// null or a reason, `prepared` and `running` null or a request's number, and `last` null or
 /// `{number, outcome, reason}`, its `reason` null unless the outcome is
 /// `refused`.
 enum EngineInternetReportCodec {
@@ -72,19 +81,21 @@ enum EngineInternetReportCodec {
         .object([
             "givenBack": report.givenBack.map { .string($0.rawValue) } ?? .null,
             "last": report.last.map(endedPayload) ?? .null,
+            "prepared": report.prepared.map { CodecScalars.numberToken($0.rawValue) } ?? .null,
             "running": report.running.map { CodecScalars.numberToken($0.rawValue) } ?? .null,
             "state": .string(report.state.rawValue),
         ])
     }
 
     static func decode(_ value: JSONValue) -> EngineInternetReport? {
-        guard value.objectKeys == ["givenBack", "last", "running", "state"],
+        guard value.objectKeys == ["givenBack", "last", "prepared", "running", "state"],
               let state = value.member("state").flatMap(CodecScalars.string(from:)).flatMap(EngineInternetReport.State.init(rawValue:)),
               let givenBack = nullable(value, "givenBack", { CodecScalars.string(from: $0).flatMap(EngineInternetReport.GivenBack.init(rawValue:)) }),
               let running = nullable(value, "running", CodecScalars.internetRequestNumber(from:)),
-              let last = nullable(value, "last", ended)
+              let last = nullable(value, "last", ended),
+              let prepared = nullable(value, "prepared", CodecScalars.internetRequestNumber(from:))
         else { return nil }
-        return try? EngineInternetReport(state: state, running: running, last: last, givenBack: givenBack)
+        return try? EngineInternetReport(state: state, running: running, last: last, givenBack: givenBack, prepared: prepared)
     }
 
     private static func endedPayload(_ ended: EngineInternetReport.Ended) -> JSONValue {

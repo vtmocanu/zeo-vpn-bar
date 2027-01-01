@@ -156,6 +156,7 @@ extension WireEnvelopeCodec {
     ) throws -> SecretBytes {
         var frame: SecretBytes?
         let (profileID, leaseID, attemptID, action, number) = (request.profileID, request.leaseID, request.attemptID, request.action, request.number)
+        let (testAddress, preparation) = (request.testAddress, request.preparation)
         try request.withCapabilityBytes { capability in
             frame = try encodeFrame(envelope(.engineInternet, requestID: requestID, protocolVersion: protocolVersion, payload: [
                 ("action", .json(.string(action.rawValue))),
@@ -163,7 +164,9 @@ extension WireEnvelopeCodec {
                 ("capability", .base64URL(capability)),
                 ("leaseID", .json(.string(leaseID.rawValue))),
                 ("number", .json(CodecScalars.numberToken(number.rawValue))),
+                ("preparation", .json(CodecScalars.numberToken(preparation?.rawValue ?? 0))),
                 ("profileID", .json(.string(profileID.rawValue))),
+                ("testAddress", .json(testAddress.map { .string($0.rawValue) } ?? .null)),
             ]))
         }
         guard let frame = frame.take() else { throw CodecSemanticError(.internalFailure) }

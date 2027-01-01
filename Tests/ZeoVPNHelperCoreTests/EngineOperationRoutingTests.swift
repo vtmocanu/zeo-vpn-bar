@@ -13,7 +13,7 @@ private let idString = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 private let capabilityString = String(repeating: "A", count: 43)
 private let tuple = "\"attemptID\":\"\(idString)\",\"capability\":\"\(capabilityString)\",\"leaseID\":\"\(idString)\",\"profileID\":\"\(idString)\""
 private let statusPayload = "{\(tuple)}"
-private let internetPayload = "{\(tuple),\"action\":\"on\",\"number\":1}"
+private let internetPayload = "{\(tuple),\"action\":\"on\",\"number\":1,\"preparation\":0,\"testAddress\":null}"
 private let startPayload = "{\(tuple),\"certificatePassphrase\":null,\"connectURL\":\"https://vpn.example.com\",\"cookie\":\"sentinel-cookie\",\"gatewayAddress\":\"203.0.113.1\",\"pkcs12Chunks\":null,\"protocol\":\"globalProtect\",\"serverPin\":\"pin-sha256:\(String(repeating: "A", count: 43))=\"}"
 
 private func raw(_ operation: String, _ payload: String, version: UInt16) -> Data {

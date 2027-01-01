@@ -52,7 +52,7 @@ func engineOperationKeyListsAreExact() {
     #expect(PrivilegedIPCOperation.engineStop.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
     #expect(PrivilegedIPCOperation.engineReconnect.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
     #expect(PrivilegedIPCOperation.engineReconnect.successResultKeys == ["outcome"])
-    #expect(PrivilegedIPCOperation.engineInternet.requestPayloadKeys == ["action", "attemptID", "capability", "leaseID", "number", "profileID"])
+    #expect(PrivilegedIPCOperation.engineInternet.requestPayloadKeys == ["action", "attemptID", "capability", "leaseID", "number", "preparation", "profileID", "testAddress"])
     #expect(PrivilegedIPCOperation.engineInternet.successResultKeys == ["outcome", "reason"])
     #expect(PrivilegedIPCOperation.dnsApprove.requestPayloadKeys == ["attemptID", "capability", "digest", "leaseID", "profileID", "questionVersion"])
     #expect(PrivilegedIPCOperation.dnsApproval.requestPayloadKeys == ["profileID"])
@@ -211,7 +211,7 @@ func openVPNStart() throws {
 func internetNeedsItsOwnNumber() {
     let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion, openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
     #expect((0...UInt16.max).filter(PrivilegedIPCOperation.engineInternet.isAvailable) == [slice, openVPN])
-    #expect(slice == 0x7F11)
+    #expect(slice == 0x7F12)
 }
 
 @Test

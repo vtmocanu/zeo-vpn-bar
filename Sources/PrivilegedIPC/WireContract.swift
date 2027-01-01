@@ -33,14 +33,15 @@ public enum PrivilegedIPCWireContract {
     /// each family whether the server offered to carry all traffic
     /// (`allTrafficIPv4`, `allTrafficIPv6`; PRD #5), and from 0x7F10 when a
     /// VPN could take this Mac's internet traffic (`engine.internet`, the
-    /// report's `internet`; PRD #5, M2b). 0x7F09 was M5 alone and
+    /// report's `internet`; PRD #5, M2b), and from 0x7F12 when the traffic could
+    /// be tested first (`prepare`, `testable`; M2c). 0x7F09 was M5 alone and
     /// is in no installed build. Mismatched versions so
     /// refuse at negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and a helper with different ones negotiate v2.
     /// The helper then serves an ordinary v2 session (no `network`, the
     /// status of an engine with routes is a conflict, v2 stop still cleans
     /// up), and the app does not fall back: it starts no engine on it.
-    public static let routeSliceProtocolVersion: UInt16 = 0x7F11
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F12
     /// The route-slice version of a build that has OpenVPN (PRD #125). It adds
     /// `engine.startOpenVPN`, the method that carries its descriptor and
     /// `cleanupComplete` in the status, and changes nothing else. Such a build
@@ -179,7 +180,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
         case .engineStatus, .engineStop, .engineReconnect:
             ["attemptID", "capability", "leaseID", "profileID"]
         case .engineInternet:
-            ["action", "attemptID", "capability", "leaseID", "number", "profileID"]
+            ["action", "attemptID", "capability", "leaseID", "number", "preparation", "profileID", "testAddress"]
         case .dnsApproval, .dnsWithdraw:
             ["profileID"]
         case .dnsApprove:
