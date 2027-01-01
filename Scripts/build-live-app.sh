@@ -48,9 +48,10 @@ verify_run() {
 }
 
 # PRD #125: ZEOVPN_OPENVPN=1 builds the OpenVPN engine into this signed run only,
-# and ZEOVPN_OPENVPN=proof its mode for the root proof as well. Such a build is
-# for a test, not for an installation. Unset or 0 is a normal run; anything else
-# is refused.
+# for a test, not for an installation. ZEOVPN_OPENVPN=proof asks for the mode of
+# its root proof as well. The code of that mode is not in this version, so such a
+# build is refused at the end. Unset or 0 is a normal run; anything else is
+# refused at once.
 case "${ZEOVPN_OPENVPN:-0}" in
     0) requested=normal ;;
     1) requested=openvpn ;;

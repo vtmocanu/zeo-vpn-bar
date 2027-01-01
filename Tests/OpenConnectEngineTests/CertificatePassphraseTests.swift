@@ -72,7 +72,7 @@ struct CertificatePassphraseTests {
         secrets.store(SecretBytes(copying: Array(passphrase.utf8)), for: OpenConnectAdapter.certificatePassphrase)
         let recorder = EventRecorder()
         let consumer = Task { for await event in session.events { recorder.record(event) } }
-        return SessionWorld(session: session, service: service, secrets: secrets, recorder: recorder, consumer: consumer, directory: directory)
+        return SessionWorld(session: session, binding: CredentialBinding(profile: profile), service: service, secrets: secrets, recorder: recorder, consumer: consumer, directory: directory)
     }
 
     /// Any start of the runner would end the attempt with another failure.
