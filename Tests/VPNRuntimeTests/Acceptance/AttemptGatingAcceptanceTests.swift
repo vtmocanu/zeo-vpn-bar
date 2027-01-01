@@ -199,10 +199,12 @@ struct AttemptGatingAcceptanceTests {
     /// profile outliving its deletion. This holds on every run of a correct
     /// implementation, and a missing runtime deletion gate leaks an engine,
     /// lease, and intent in a few percent of iterations (measured ~1-5%).
-    @Test("T3c: connect racing deletion never leaves an engine, lease, intent, or credential behind")
-    func connectRacingDeletionLeavesNothing() async throws {
+    /// 300 races in 10 cases, one after another: the suite's time limit holds
+    /// for one case, and a slow Mac needs longer than that for all of them.
+    @Test("T3c: connect racing deletion never leaves an engine, lease, intent, or credential behind", .serialized, arguments: 0..<10)
+    func connectRacingDeletionLeavesNothing(part: Int) async throws {
         var leaks: [String] = []
-        for iteration in 0..<300 {
+        for iteration in (part * 30)..<((part + 1) * 30) {
             let world = try await Acceptance.World.make()
             try await world.seed(Acceptance.savedA, Acceptance.idA)
             async let deleted: Void = world.coordinator.deleteProfile(id: Acceptance.idA)
@@ -222,7 +224,7 @@ struct AttemptGatingAcceptanceTests {
                 leaks.append("#\(iteration) connect=\(result) intents=\(intents) leases=\(live) engines=\(running)")
             }
         }
-        #expect(leaks.isEmpty, "\(leaks.count) of 300 races leaked: \(leaks.prefix(3))")
+        #expect(leaks.isEmpty, "\(leaks.count) of 30 races leaked: \(leaks.prefix(3))")
     }
 
     @Test("an event carrying A's attempt pushed through B's session changes neither profile")
