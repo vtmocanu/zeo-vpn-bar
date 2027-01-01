@@ -56,8 +56,7 @@ final class RouteSliceDriftFault: @unchecked Sendable {
 /// D3c's teardown checks still fail the run.
 func rootRouteSliceInvalidationDrift(method: NetworkSpikeMethod, identity: InvokingIdentity, policy: RouteSliceQuiescence.Policy)
     throws -> RouteSliceReadinessBatch.Case {
-    let evidence = try RootDNSEvidence()
-    let protected = try evidence.requireBaseline()
+    let baseline = try RootPilotBaseline(), evidence = baseline.evidence
     let observation = RouteSliceReadinessObservation()
     let fault = RouteSliceDriftFault()
     let owner = try RouteSliceReadinessProber.freshNonce()
@@ -107,11 +106,7 @@ func rootRouteSliceInvalidationDrift(method: NetworkSpikeMethod, identity: Invok
         },
         afterTeardown: { root in
             egressCase.end()
-            try evidence.requireAbsent(.residue)
-            try RootRouteSliceEvidence.requireEngineFree(root)
-            guard RootRouteSliceEvidence.protected(try RootRouteSliceEvidence.routes()) == protected else {
-                throw RouteSliceCaseFailure.foreignChanged
-            }
+            try baseline.requireRestored(root, .residue)
         })
     journey.fixtureDNS = true
     journey.receipts = observation.receipts

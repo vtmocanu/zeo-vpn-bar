@@ -477,7 +477,8 @@ Both changed on 2027-01-01, and neither has run as root in its new form yet:
 
 - `dns-readback-drift` uses the user's approval in place of that record. An
   approval does not say that the address beside the DNS server is unused, so
-  the helper sets a route for each of the two. The case expects both while DNS
+  the helper sets a route for each of the two. The one for the server itself is
+  not new; the one for its neighbour is. The case expects both while DNS
   is configured and after the failure, and neither after the disconnect.
 - `dns-crash-recovery` is gone. `dns-pilot-crash-recovery` kills the helper at
   the same point and checks more, now also the exact key that the journal names.

@@ -584,8 +584,7 @@ final class RouteSliceReadinessEgressCase: @unchecked Sendable {
 /// lookup child was reaped and the sampler ended.
 func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: InvokingIdentity, policy: RouteSliceQuiescence.Policy)
     throws -> RouteSliceReadinessBatch.Case {
-    let evidence = try RootDNSEvidence()
-    _ = try evidence.requireBaseline()
+    let baseline = try RootPilotBaseline()
     let observation = RouteSliceReadinessObservation()
     let owner = try RouteSliceReadinessProber.freshNonce()
     let caseName = "production-readiness-" + method.rawValue
@@ -624,7 +623,11 @@ func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: Inv
             observation.freeze(at: until)
             observation.held(first == atWindow && atWindow == last, until: until)
         },
-        afterTeardown: { _ in egressCase.end() })
+        // A leftover fails the journey; `salvage` still reports exposure.
+        afterTeardown: { root in
+            egressCase.end()
+            try baseline.requireRestored(root, .residue)
+        })
     journey.fixtureDNS = true
     journey.receipts = observation.receipts
     journey.gradeReceiptFaults = true
