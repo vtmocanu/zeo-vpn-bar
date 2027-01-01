@@ -10,14 +10,63 @@ enum InterfaceCaseFailure: String, Error { case noUnit, busyAccepted, disappeare
 
 /// Whole-table snapshots preserve destination, gateway and interface changes.
 /// Only flags/expiry of other host-cache entries are normalized. Additions,
-/// removals and protected routes are never hidden.
+/// removals and protected routes are never hidden. Two kinds of rows may come
+/// and go: link-layer neighbours, and this Mac's own IPv6 addresses on a card.
 enum LaneRoutes {
+    /// An IPv6 address that one of this Mac's cards has, with the hardware
+    /// address of that card. macOS keeps a row for it on the loopback
+    /// interface, and changes such addresses by itself.
+    struct CardAddress: Hashable {
+        /// As the route table prints it, with the scope of a link-local one.
+        let address: String
+        let hardware: [UInt8]
+    }
+
+    /// Only of the network cards in `ownAddressCards`, and never a
+    /// documentation address: those are the lane's.
+    static func cardAddresses() throws -> Set<CardAddress> {
+        var entries: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&entries) == 0, let first = entries else { throw InterfaceCaseFailure.routeDump }
+        defer { freeifaddrs(first) }
+        var hardware: [String: [UInt8]] = [:], addresses: [(card: String, address: String)] = []
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let socketAddress = entry.pointee.ifa_addr else { continue }
+            let card = String(cString: entry.pointee.ifa_name), length = Int(socketAddress.pointee.sa_len)
+            switch Int32(socketAddress.pointee.sa_family) {
+            case AF_LINK:
+                let raw = UnsafeRawBufferPointer(start: socketAddress, count: length)
+                guard let data = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data),
+                      let name = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_nlen),
+                      let size = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_alen), length > max(name, size) else { continue }
+                let start = data + Int(raw[name])
+                if raw[size] == 6, start + 6 <= length { hardware[card] = Array(raw[start..<start + 6]) }
+            case AF_INET6:
+                var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                guard getnameinfo(socketAddress, socklen_t(length), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else {
+                    throw InterfaceCaseFailure.routeDump
+                }
+                addresses.append((card, String(decoding: text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)))
+            default: continue
+            }
+        }
+        return cardAddresses(hardware: hardware, addresses: addresses)
+    }
+
+    static func cardAddresses(hardware: [String: [UInt8]], addresses: [(card: String, address: String)]) -> Set<CardAddress> {
+        Set(addresses.compactMap { card, address in
+            let number = card.drop { !("0"..."9").contains($0) }
+            guard ownAddressCards.contains(String(card.dropLast(number.count))), Int(number) != nil,
+                  !address.hasPrefix("2001:db8:") else { return nil }
+            return hardware[card].map { CardAddress(address: address, hardware: $0) }
+        })
+    }
+
     private static let fixtureDestinations: Set<String> = ["192.0.2.10", "192.0.2.10/32", "2001:db8::10", "2001:db8::10/128"]
     private static let protectedDestinations = fixtureDestinations.union([
         "198.51.100.77", "198.51.100.77/32", "default", "0.0.0.0", "0.0.0.0/0", "::", "::/0",
     ])
 
-    static func rows(_ dump: String, interface: String?) -> Set<String> {
+    static func rows(_ dump: String, interface: String?, cardAddresses: Set<CardAddress> = []) -> Set<String> {
         Set(dump.split(separator: "\n").compactMap { line in
             let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
             guard fields.count >= 4, fields[0] != "Destination" else { return nil }
@@ -44,7 +93,11 @@ enum LaneRoutes {
                     let linkGateway = macGateway || (fields[1].hasPrefix("link#") && fields[1].dropFirst(5).allSatisfy(\.isNumber))
                     let neighbour = flags.contains("L") && linkGateway && !flags.contains(where: { "BGS".contains($0) })
                         && !keptInterfaces.contains { fields[3].hasPrefix($0) }
-                    let semantic = neighbour ? neighbourMark : String(flags.filter { "BGRS".contains($0) }.sorted())
+                    // This Mac's own address: exactly the marks that macOS gives it.
+                    // With any other, such as reject or static, or with an expiry, the row counts.
+                    let own = fields[3] == "lo0" && macGateway && !expiringNeighbour && ["UHL", "UHLI"].contains(flags.filter { $0 != "i" })
+                        && cardAddresses.contains(CardAddress(address: destination, hardware: gatewayParts.compactMap { UInt8($0, radix: 16) }))
+                    let semantic = own ? ownAddressMark : neighbour ? neighbourMark : String(flags.filter { "BGRS".contains($0) }.sorted())
                     return [destination, String(fields[1]), "HOST-CACHE" + semantic, String(fields[3])].joined(separator: " ")
                 }
             }
@@ -53,16 +106,27 @@ enum LaneRoutes {
     }
 
     /// Without the link-layer neighbours `rows` marked: ARP and NDP add, resolve
-    /// and drop them whenever a device on the local network speaks. Cloned host
-    /// routes, protected destinations and the test interface always stay.
+    /// and drop them whenever a device on the local network speaks. Also without
+    /// this Mac's own addresses on a card. Cloned host routes, protected
+    /// destinations and the test interface always stay.
     static func withoutNeighbours(_ rows: Set<String>) -> Set<String> {
-        rows.filter { row in
-            let fields = row.split(separator: " ")
-            return fields.count != 4 || fields[2] != "HOST-CACHE" + neighbourMark
-        }
+        rows.filter { !marked($0, neighbourMark) && !marked($0, ownAddressMark) }
     }
 
-    private static let neighbourMark = "-NEIGHBOUR"
+    static func ownAddresses(_ rows: Set<String>) -> Set<String> { rows.filter { marked($0, ownAddressMark) } }
+
+    /// A change of this Mac's own addresses fails nothing, but it is named.
+    static func reportOwnAddressChange(site: String, before: Set<String>, after: Set<String>) {
+        let before = ownAddresses(before), after = ownAddresses(after)
+        if before != after { reportDelta(site: site + "-own-addresses", before: before, after: after, testInterface: nil) }
+    }
+
+    private static func marked(_ row: String, _ mark: String) -> Bool {
+        let fields = row.split(separator: " ")
+        return fields.count == 4 && fields[2] == "HOST-CACHE" + mark
+    }
+
+    private static let neighbourMark = "-NEIGHBOUR", ownAddressMark = "-OWN"
     /// Loopback, tunnels and the lanes' own test interfaces: never neighbours.
     private static let keptInterfaces = ["lo", "utun", "ppp", "ipsec", "tun", "tap", "feth"]
 
@@ -167,6 +231,7 @@ enum LaneRoutes {
             reportDelta(site: site, before: before, after: after, testInterface: nil)
             throw InterfaceCaseFailure.routeChanged
         }
+        reportOwnAddressChange(site: site, before: before, after: after)
     }
 
     /// Whether a row that was not there before can be one of this lane's: on a
@@ -199,9 +264,11 @@ enum LaneRoutes {
     /// Nothing of this lane is left in the table. A change by another program
     /// is no error here: it is reported, and the case that saw it failed.
     static func requireNoneOfOurs(site: String, before: Set<String>) throws {
-        try requireNoneOfOurs(before: before, after: capture(interface: nil)) {
+        let after = try capture(interface: nil)
+        try requireNoneOfOurs(before: before, after: after) {
             reportDelta(site: site, before: before, after: $0, testInterface: nil)
         }
+        if withoutNeighbours(after) == withoutNeighbours(before) { reportOwnAddressChange(site: site, before: before, after: after) }
     }
 
     static func requireNoneOfOurs(before: Set<String>, after: Set<String>, reportChange: (Set<String>) -> Void) throws {
@@ -274,6 +341,54 @@ enum LaneRoutes {
         else { throw InterfaceCaseFailure.routeDump }
         guard withoutNeighbours(rows("198.51.100.7 link#4 UHLWI en0", interface: name)) != withoutNeighbours(baseline)
         else { throw InterfaceCaseFailure.routeDump }
+    }
+
+    /// The Ethernet and Wi-Fi cards, with the ones that macOS makes on the
+    /// Wi-Fi card for its own direct links. Not a bridge or another virtual card.
+    private static let ownAddressCards = ["en", "awdl", "llw", "nan"]
+
+    static func ownAddressControls() throws {
+        let card: [UInt8] = [2, 0, 0, 0, 0, 1], hardware = "2:0:0:0:0:1"
+        let local = ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 13) + [1])
+        let known = cardAddresses(hardware: ["en0": card, "feth0": card, "utun9": card, "bridge100": card, "en": card, "ent0": card],
+                                  addresses: [("en0", "2001:2::21"), ("en0", "2001:2::22"), ("en0", local + "%en0"), ("en0", "2001:db8::10"), ("en0", "2001:db8::27"),
+                                              ("feth0", "2001:2::23"), ("utun9", "2001:2::24"), ("en1", "2001:2::25"),
+                                              ("bridge100", "2001:2::28"), ("en", "2001:2::29"), ("ent0", "2001:2::30")])
+        let base = "default 192.0.2.1 UGScg en0\n"
+        func table(_ row: String, _ cards: Set<CardAddress> = known, interface: String? = nil) -> Set<String> {
+            rows(base + row, interface: interface, cardAddresses: cards)
+        }
+        // Gone, new and changed addresses of a card, and only these, may differ. The change can be named, without an address.
+        for interface in [nil, "utun256"] {
+            let old = table("2001:2::21 \(hardware) UHL lo0\n\(local)%en0 \(hardware) UHLI lo0", interface: interface)
+            let new = table("2001:2::22 \(hardware) UHLIi lo0", interface: interface)
+            let record = deltaRecord(site: "control", before: ownAddresses(old), after: ownAddresses(new), testInterface: nil)
+            guard withoutNeighbours(old) == withoutNeighbours(new), ownAddresses(old).count == 2, ownAddresses(new).count == 1,
+                  record.removed.map(\.count).reduce(0, +) == 2, record.added.map(\.count) == [1], record.addedRows == "none-of-this-lane",
+                  !String(decoding: try JSONEncoder().encode(record), as: UTF8.self).contains("2001:2:"),
+                  withoutNeighbours(new.union(rows("198.51.100.8 192.0.2.1 UGHS en0", interface: interface))) != withoutNeighbours(old)
+            else { throw InterfaceCaseFailure.routeDump }
+        }
+        // Every other row still counts: another card's or nobody's address, another scope, other marks, an expiry, another gateway
+        // or interface, IPv4, a network, a documentation address, and what a tunnel, a test
+        // interface or any other interface than the named cards has.
+        let empty = withoutNeighbours(rows(base, interface: nil))
+        for row in ["2001:2::26 \(hardware) UHLI lo0", "2001:2::21 2:0:0:0:0:2 UHLI lo0", "2001:2::25 \(hardware) UHLI lo0", "\(local)%en1 \(hardware) UHLI lo0",
+                    "2001:2::21 \(hardware) UHLIR lo0", "2001:2::21 \(hardware) UHLS lo0", "2001:2::21 \(hardware) UHLIB lo0",
+                    "2001:2::21 \(hardware) UGHL lo0", "2001:2::21 \(hardware) UHLWI lo0", "2001:2::21 \(hardware) UH lo0", "2001:2::21 \(hardware) UHL1 lo0",
+                    "2001:2::21 \(hardware) UHLI lo0 20", "2001:2::21 \(hardware) UHLI feth0", "198.51.100.21 \(hardware) UHLI lo0",
+                    "2001:2::21 link#4 UHLI lo0", "2001:2::21 \(hardware) UHLI utun9", "2001:2::21/128 \(hardware) UHLI lo0",
+                    "2001:db8::10 \(hardware) UHLI lo0", "2001:db8::27 \(hardware) UHLI lo0", "2001:2::23 \(hardware) UHLI lo0", "2001:2::24 \(hardware) UHLI lo0",
+                    "2001:2::28 \(hardware) UHLI lo0", "2001:2::29 \(hardware) UHLI lo0", "2001:2::30 \(hardware) UHLI lo0"] {
+            guard withoutNeighbours(table(row)) != empty, ownAddresses(table(row)).isEmpty else { throw InterfaceCaseFailure.routeDump }
+        }
+        // The direct links of the Wi-Fi card can share one address and one hardware address: both rows are left out.
+        let shared = cardAddresses(hardware: ["awdl0": card, "llw0": card, "nan0": card], addresses: ["awdl0", "llw0", "nan0"].map { ($0, local + "%" + $0) })
+        let links = ["awdl0", "llw0", "nan0"].map { "\(local)%\($0) \(hardware) UHLI lo0" }.joined(separator: "\n")
+        guard withoutNeighbours(table(links, shared)) == empty, ownAddresses(table(links, shared)).count == 3 else { throw InterfaceCaseFailure.routeDump }
+        // Without knowing the cards nothing is left out. This Mac's cards can be read.
+        guard withoutNeighbours(table("2001:2::21 \(hardware) UHLI lo0", [])) != empty else { throw InterfaceCaseFailure.routeDump }
+        _ = try cardAddresses()
     }
 
     static func rejectFlagControls() throws {
@@ -450,6 +565,8 @@ enum LaneRoutes {
 
     static func capture(interface: String?) throws -> Set<String> {
         let dump: String
+        // Before and after the table: an address that comes or goes meanwhile is known.
+        let cards = try cardAddresses()
         do { dump = try RootNetworkSpikeRead.output("/usr/sbin/netstat", ["-rn"], maximumBytes: 4 * 1_024 * 1_024) }
         catch { throw InterfaceCaseFailure.routeDump }
         let headers = dump.split(separator: "\n").map { $0.split(whereSeparator: { $0 == " " || $0 == "\t" }) }
@@ -457,7 +574,7 @@ enum LaneRoutes {
         guard !headers.isEmpty, headers.allSatisfy({ Array($0.prefix(4)) == ["Destination", "Gateway", "Flags", "Netif"] }) else {
             throw InterfaceCaseFailure.routeDump
         }
-        return rows(dump, interface: interface)
+        return rows(dump, interface: interface, cardAddresses: cards.union(try cardAddresses()))
     }
 
     static func selfTest() throws {

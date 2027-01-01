@@ -88,6 +88,7 @@ final class RootScopedRoute {
             LaneRoutes.reportDelta(site: "scoped-route-restore", before: before, after: after, testInterface: interface)
             throw ScopedRouteFailure.changed
         }
+        LaneRoutes.reportOwnAddressChange(site: "scoped-route-restore", before: before, after: after)
     }
 
     static func selfTest() throws {
