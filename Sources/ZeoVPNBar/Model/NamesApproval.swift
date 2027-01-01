@@ -14,6 +14,8 @@ struct ApprovedNames: Equatable, Sendable {
     /// counts for each of them.
     var gateways: [VPNEndpoint] = []
     var keys: [ServerPin] = []
+    /// In place of keys, the certificate rules of an OpenVPN profile.
+    var rules: [OpenVPNTrustDigest] = []
 
     /// The names here that work under none of `other`'s, in this order. A
     /// name also covers everything below it.
@@ -66,13 +68,14 @@ struct KeptNamesApproval: Equatable, Sendable {
 struct NewInProposal: Equatable, Sendable {
     /// In words for the user, in the order of the window.
     enum Kind: String, Sendable {
-        case dnsServers = "DNS servers", names, servers = "VPN servers", keys
+        case dnsServers = "DNS servers", names, servers = "VPN servers", keys, rules = "certificate rules"
     }
 
     private(set) var servers: Set<IPAddressLiteral> = []
     private(set) var names: Set<DNSDomain> = []
     private(set) var gateways: Set<VPNEndpoint> = []
     private(set) var keys: Set<ServerPin> = []
+    private(set) var rules: Set<OpenVPNTrustDigest> = []
     /// What of it stands in the profile at this moment.
     private(set) var inProfile: [Kind] = []
     /// The rest. The gateway sent it, or the profile had it when the VPN was
@@ -88,6 +91,7 @@ struct NewInProposal: Equatable, Sendable {
         var names: [DNSDomain] = []
         var gateways: [VPNEndpoint] = []
         var keys: [ServerPin] = []
+        var rules: [OpenVPNTrustDigest] = []
     }
 
     init(_ proposal: ApprovedNames, since kept: [ApprovedNames], profile: Listed) {
@@ -96,6 +100,7 @@ struct NewInProposal: Equatable, Sendable {
         names = Set(proposal.gatewayNames + proposal.addedNames).subtracting(kept.flatMap { $0.gatewayNames + $0.addedNames })
         gateways = Set(proposal.gateways).subtracting(kept.flatMap(\.gateways))
         keys = Set(proposal.keys).subtracting(kept.flatMap(\.keys))
+        rules = Set(proposal.rules).subtracting(kept.flatMap(\.rules))
         func sort<Entry: Hashable>(_ kind: Kind, _ new: Set<Entry>, _ listed: [Entry]) {
             if !new.isDisjoint(with: listed) { inProfile.append(kind) }
             if !new.isSubset(of: listed) { elsewhere.append(kind) }
@@ -104,9 +109,10 @@ struct NewInProposal: Equatable, Sendable {
         sort(.names, names, profile.names)
         sort(.servers, gateways, profile.gateways)
         sort(.keys, keys, profile.keys)
+        sort(.rules, rules, profile.rules)
     }
 
-    var isEmpty: Bool { servers.isEmpty && names.isEmpty && gateways.isEmpty && keys.isEmpty }
+    var isEmpty: Bool { servers.isEmpty && names.isEmpty && gateways.isEmpty && keys.isEmpty && rules.isEmpty }
 }
 
 /// One answer of the helper about a profile.

@@ -141,7 +141,8 @@ extension ResultPayloadDecoders {
     }
 }
 
-/// `{endpoints: [{host, port}], keys}`, in `engine.start` and `dns.approval`.
+/// `{endpoints: [{host, port}], keys}`, in the starts and `dns.approval`. A key
+/// is a pin, or the digest of an OpenVPN profile's certificate rules.
 enum ProfileGatewaysCodec {
     static func payload(_ gateways: ProfileGateways) -> JSONValue {
         .object([
@@ -161,11 +162,11 @@ enum ProfileGatewaysCodec {
                   let endpoint = try? VPNEndpoint(host: host, port: Int(port)), endpoint.host == host else { return nil }
             return endpoint
         }
-        let keys = rawKeys.compactMap { raw -> ServerPin? in
-            guard let text = CodecScalars.string(from: raw), let key = ServerPin(rawValue: text), key.rawValue == text else { return nil }
+        let keys = rawKeys.compactMap { raw -> ServerCheck? in
+            guard let text = CodecScalars.string(from: raw), let key = ServerCheck(rawValue: text), key.rawValue == text else { return nil }
             return key
         }
         guard endpoints.count == rawEndpoints.count, keys.count == rawKeys.count else { return nil }
-        return ProfileGateways(endpoints: endpoints, keys: keys)
+        return ProfileGateways(endpoints: endpoints, checks: keys)
     }
 }

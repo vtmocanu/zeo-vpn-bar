@@ -37,6 +37,12 @@ struct DNSApprovals: Equatable, Sendable {
         }
     }
 
+    /// What counts for a connection of this kind. The administrator's grant
+    /// knows only pins, so whatever it is, it says nothing about another kind.
+    func applying(to check: ServerCheck) -> DNSApprovals {
+        check.isPin ? self : DNSApprovals(user: user, grant: .notArmed)
+    }
+
     /// Why an approvable read does not cover an attempt.
     func hold(wanted: DNSPilotSubject?, uid: UInt32?) -> EngineNetworkReport.DNSHold {
         switch user {
@@ -67,7 +73,7 @@ struct DNSApprovals: Equatable, Sendable {
             }
         case .none:
             guard case .active(let grant) = grant, grant.uid == uid, let entry = grant.entries.first(where: { $0.profileID == profileID }),
-                  let names = entry.wireNames, let gateways = ProfileGateways(endpoints: [entry.endpoint], keys: [entry.serverPin]),
+                  let names = entry.wireNames, let gateways = ProfileGateways(endpoints: [entry.endpoint], checks: [entry.serverCheck]),
                   let approval = try? DNSApprovalResult.Approval(names: names, gateways: gateways, isCurrent: wanted.map { grant.extraDomains(for: $0, uid: uid) != nil } == true,
                                                                  approvedAt: nil, expiresAt: UInt64(exactly: grant.expiresAt))
             else { return [] }

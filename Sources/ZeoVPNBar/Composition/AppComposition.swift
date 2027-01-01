@@ -4,6 +4,7 @@ import Foundation
 import HelperClient
 import LocalChecks
 import OpenConnectEngine
+import OpenVPNEngine
 import PrivilegedIPC
 import ProfileStore
 import VPNCore
@@ -82,8 +83,9 @@ enum AppComposition {
         return dependencies
     }
 
-    /// The production graph over the given profile-store location.
-    static func make(profileStorePaths: ProfileStorePaths) -> AppDependencies {
+    /// The production graph over the given profile-store location. A test gives
+    /// `credentials`, so that the engines use its Keychain, too.
+    static func make(profileStorePaths: ProfileStorePaths, credentials: CredentialStore = CredentialStore()) -> AppDependencies {
         let client = try? PrivilegedHelperClient(transport: transport())
         let leaseService: any HelperLeaseService = client ?? UnavailableHelperLeaseService()
         #if ZEOVPN_OPENVPN
@@ -96,14 +98,20 @@ enum AppComposition {
             identityCheck: .separateProcess(executable: Bundle.main.executableURL),
             presence: presence
         )
+        let openConnect = OpenConnectAdapter(profileStore: store, paths: profileStorePaths)
+        #if ZEOVPN_OPENVPN
+        let adapters: [any EngineAdapter] = [openConnect, OpenVPNAdapter(profiles: store, credentials: credentials)]
+        #else
+        let adapters: [any EngineAdapter] = [openConnect]
+        #endif
         // One for the whole app, so only one look runs at a time.
         let looker = ServerKeyLooker()
         return AppDependencies(
             profileStore: store,
-            credentialStore: CredentialStore(),
+            credentialStore: credentials,
             helperLeaseService: leaseService,
             helperStatusSource: statusSource(client: client),
-            adapters: EngineAdapterRegistry(adapters: [OpenConnectAdapter(profileStore: store, paths: profileStorePaths)]),
+            adapters: EngineAdapterRegistry(adapters: adapters),
             clock: ContinuousClock(),
             timeouts: .default,
             helperRemoval: removalSource(client: client),

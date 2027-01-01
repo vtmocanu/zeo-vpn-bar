@@ -35,7 +35,7 @@ private func yes(_ subject: DNSPilotSubject, _ gateways: ProfileGateways? = nil,
 
 /// The subject's own server and key alone.
 private func ownGateway(_ subject: DNSPilotSubject) throws -> ProfileGateways {
-    try #require(ProfileGateways(endpoints: [subject.endpoint], keys: [subject.serverPin]))
+    try #require(ProfileGateways(endpoints: [subject.endpoint], checks: [subject.serverCheck]))
 }
 
 private func approval(uid: UInt32 = 501, _ subject: DNSPilotSubject, _ gateways: ProfileGateways? = nil) throws -> DNSApproval {
@@ -53,6 +53,31 @@ struct DNSApprovalTests {
             #expect(DNSApproval.parse(data, uid: 502, profileID: profile) == nil)
             #expect(DNSApproval.parse(data, uid: 501, profileID: otherProfile) == nil)
         }
+    }
+
+    @Test("a yes for a key never covers an OpenVPN profile's rules, nor the other way round; other rules ask again")
+    func kindsOfCheck() throws {
+        func rules(_ pair: String) throws -> ServerCheck { .openVPNTrust(try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: pair, count: 32)))) }
+        func with(_ check: ServerCheck) throws -> DNSPilotSubject {
+            let one = try subject()
+            return try #require(DNSPilotSubject(profileID: profile, endpoint: one.endpoint, serverCheck: check, servers: one.servers, domains: one.domains))
+        }
+        func listed(_ check: ServerCheck) throws -> ProfileGateways { try #require(ProfileGateways(endpoints: gateways().endpoints, checks: [check])) }
+        let byKey = try subject(), byRules = try with(rules("0a")), others = try with(rules("0b"))
+        let forKey = try approval(byKey, listed(.pin(pin))), forRules = try approval(byRules, listed(rules("0a")))
+        #expect(forKey.extraDomains(for: byKey) == [] && forKey.extraDomains(for: byRules) == nil)
+        #expect(forRules.extraDomains(for: byRules) == [] && forRules.extraDomains(for: byKey) == nil && forRules.extraDomains(for: others) == nil)
+        #expect(DNSApproval.parse(try forRules.encoded(), uid: 501, profileID: profile) == forRules)
+        #expect(try DNSApproval.Yes(byRules, gateways: listed(.pin(pin)), approvedAt: now) == nil && DNSApproval.Yes(byKey, gateways: listed(rules("0a")), approvedAt: now) == nil)
+        // A new file with other rules: the earlier yes ends at the next start.
+        #expect(try forRules.narrowed(to: listed(rules("0b"))).yeses.isEmpty && forRules.narrowed(to: listed(rules("0a"))) == forRules)
+        #expect(byKey.canonicalBytes != byRules.canonicalBytes && byRules.canonicalBytes != others.canonicalBytes)
+        // A list with both kinds is no record.
+        var root = try #require(try JSONSerialization.jsonObject(with: forRules.encoded()) as? [String: Any])
+        var first = try #require((root["yeses"] as? [[String: Any]])?.first)
+        first["keys"] = [try rules("0a").rawValue, pin.rawValue]
+        root["yeses"] = [first]
+        #expect(DNSApproval.parse(try JSONSerialization.data(withJSONObject: root), uid: 501, profileID: profile) == nil)
     }
 
     @Test("a record names no root, no other profile and no name that nobody asked for")

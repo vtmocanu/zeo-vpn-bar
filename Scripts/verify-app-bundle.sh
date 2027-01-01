@@ -37,6 +37,15 @@ if [[ "${1:-}" == '--release-package' ]]; then
     exit 0
 fi
 
+# `--openvpn` or `--openvpn-proof` (first): a bundle with the OpenVPN engine
+# (PRD #125), and one that also has the mode for its root proof. Every other caller gets the default, which refuses both.
+openvpn=NO
+proof=NO
+case "${1:-}" in
+    --openvpn) openvpn=YES; shift ;;
+    --openvpn-proof) openvpn=YES; proof=YES; shift ;;
+esac
+proof_marker='ZEOVPN-OPENVPN-PROOF-BUILD-v1'
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/app-integration-provisioning.sh"
 signature_mode='unsigned'
 expected_team_id=''
@@ -61,6 +70,8 @@ helper="$app/Contents/Resources/$helper_id"
 daemon_plist="$app/Contents/Library/LaunchDaemons/$helper_id.plist"
 runner_id='io.github.vtmocanu.zeo-vpn-bar.openconnect-runner'
 runner="$app/Contents/Helpers/$runner_id"
+openvpn_runner_id='io.github.vtmocanu.zeo-vpn-bar.openvpn-runner'
+openvpn_runner="$app/Contents/Helpers/$openvpn_runner_id"
 cli_id='io.github.vtmocanu.zeo-vpn-bar.cli'
 cli="$app/Contents/Helpers/zeovpn"
 forbidden_entitlements=(
@@ -260,16 +271,18 @@ if [[ "$signature_mode" == 'signed' ]]; then
     done
 fi
 
-# The OpenConnect runner: universal, and per slice signed with the hardened
-# runtime, no entitlements and a 40-hex CDHash; ad hoc with no Team ID when
-# unsigned, the Team ID when signed.
 [[ -f "$runner" && -x "$runner" && ! -L "$runner" ]] || fail 'OpenConnect runner is missing from Contents/Helpers'
-# Contents/Helpers holds exactly the OpenConnect runner and the command-line
+runners=("$runner")
+if [[ "$openvpn" == YES ]]; then
+    [[ -f "$openvpn_runner" && -x "$openvpn_runner" && ! -L "$openvpn_runner" ]] || fail 'OpenVPN runner is missing from Contents/Helpers'
+    runners+=("$openvpn_runner")
+fi
+# Contents/Helpers holds exactly the runners of this build and the command-line
 # tool.
-[[ "$(ls -A "$app/Contents/Helpers" | LC_ALL=C sort | tr '\n' ' ')" == "$runner_id zeovpn " ]] \
+expected_helpers=''
+for path in "${runners[@]}"; do expected_helpers+="$(basename "$path") "; done
+[[ "$(ls -A "$app/Contents/Helpers" | LC_ALL=C sort | tr '\n' ' ')" == "${expected_helpers}zeovpn " ]] \
     || fail 'Contents/Helpers holds something other than the runner and the command-line tool'
-require_universal "$runner"
-codesign --verify --strict "$runner" 2>/dev/null || fail 'runner signature does not verify'
 if [[ "$signature_mode" == 'unsigned' ]]; then
     expected_runner_flags='(adhoc,runtime)'
     expected_runner_team='not set'
@@ -277,38 +290,47 @@ else
     expected_runner_flags='(runtime)'
     expected_runner_team="$expected_team_id"
 fi
-runner_hashes=()
-for arch in arm64 x86_64; do
-    details="$(codesign -d --verbose=4 --arch "$arch" "$runner" 2>&1)" || fail "runner $arch slice is not signed"
-    [[ "$(signature_field "$details" Identifier)" == "$runner_id" ]] || fail "runner $arch slice has an unexpected identifier"
-    [[ "$(signature_field "$details" TeamIdentifier)" == "$expected_runner_team" ]] \
-        || fail "runner $arch slice has an unexpected Team ID"
-    code_directory="$(grep '^CodeDirectory ' <<<"$details" || true)"
-    [[ "$code_directory" =~ flags=0x[0-9a-f]+(\([a-z,-]*\)) ]] || fail "runner $arch slice has no code directory flags"
-    [[ "${BASH_REMATCH[1]}" == "$expected_runner_flags" ]] \
-        || fail "runner $arch slice flags are ${BASH_REMATCH[1]}, expected $expected_runner_flags"
-    cdhash="$(signature_field "$details" CDHash)"
-    [[ "$cdhash" =~ ^[0-9a-f]{40}$ ]] || fail "runner $arch slice has no 40-hex CDHash"
-    runner_entitlements="$(codesign -d --entitlements - --xml --arch "$arch" "$runner" 2>/dev/null)" \
-        || fail "runner $arch entitlement inspection failed"
-    [[ -z "$runner_entitlements" ]] \
-        || fail "runner $arch slice has entitlements"
-    runner_hashes+=("$cdhash")
-done
-
-# No build-machine path in the runner: not the repository, the home directory
-# (which holds the OpenConnect stack cache), or any root outside the system
-# directories. The search reads the raw bytes, symbol table included, which
-# `strings` does not.
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-for fragment in "$repository_root/" "$HOME/"; do
-    if LC_ALL=C grep -a -F -q -- "$fragment" "$runner"; then
-        fail 'runner contains a build-machine path (the repository or home directory)'
+runner_hashes=()
+# A runner: universal, and per slice signed with the hardened runtime, no
+# entitlements and a 40-hex CDHash; ad hoc with no Team ID when unsigned, the
+# Team ID when signed.
+check_runner() {
+    local runner="$1" identifier="$2" arch details code_directory cdhash runner_entitlements fragment
+    require_universal "$runner"
+    codesign --verify --strict "$runner" 2>/dev/null || fail 'runner signature does not verify'
+    for arch in arm64 x86_64; do
+        details="$(codesign -d --verbose=4 --arch "$arch" "$runner" 2>&1)" || fail "runner $arch slice is not signed"
+        [[ "$(signature_field "$details" Identifier)" == "$identifier" ]] || fail "runner $arch slice has an unexpected identifier"
+        [[ "$(signature_field "$details" TeamIdentifier)" == "$expected_runner_team" ]] \
+            || fail "runner $arch slice has an unexpected Team ID"
+        code_directory="$(grep '^CodeDirectory ' <<<"$details" || true)"
+        [[ "$code_directory" =~ flags=0x[0-9a-f]+(\([a-z,-]*\)) ]] || fail "runner $arch slice has no code directory flags"
+        [[ "${BASH_REMATCH[1]}" == "$expected_runner_flags" ]] \
+            || fail "runner $arch slice flags are ${BASH_REMATCH[1]}, expected $expected_runner_flags"
+        cdhash="$(signature_field "$details" CDHash)"
+        [[ "$cdhash" =~ ^[0-9a-f]{40}$ ]] || fail "runner $arch slice has no 40-hex CDHash"
+        runner_entitlements="$(codesign -d --entitlements - --xml --arch "$arch" "$runner" 2>/dev/null)" \
+            || fail "runner $arch entitlement inspection failed"
+        [[ -z "$runner_entitlements" ]] \
+            || fail "runner $arch slice has entitlements"
+        runner_hashes+=("$cdhash")
+    done
+
+    # No build-machine path in the runner: not the repository, the home directory
+    # (which holds the OpenConnect stack cache), or any root outside the system
+    # directories. The search reads the raw bytes, symbol table included, which
+    # `strings` does not.
+    for fragment in "$repository_root/" "$HOME/"; do
+        if LC_ALL=C grep -a -F -q -- "$fragment" "$runner"; then
+            fail 'runner contains a build-machine path (the repository or home directory)'
+        fi
+    done
+    if perl -0777 -ne 'exit(m{(?<![A-Za-z0-9._/-])/(?:Users|Volumes|opt|usr/local|nix/store|private/var/folders|var/folders|private/tmp|tmp)/} ? 0 : 1)' "$runner"; then
+        fail 'runner contains a build-machine path (a non-system directory)'
     fi
-done
-if perl -0777 -ne 'exit(m{(?<![A-Za-z0-9._/-])/(?:Users|Volumes|opt|usr/local|nix/store|private/var/folders|var/folders|private/tmp|tmp)/} ? 0 : 1)' "$runner"; then
-    fail 'runner contains a build-machine path (a non-system directory)'
-fi
+}
+for path in "${runners[@]}"; do check_runner "$path" "$(basename "$path")"; done
 
 # The command-line tool (PRD #8): universal, never entitled, and when signed
 # carries its own identifier and the app's Team ID with the hardened runtime.
@@ -359,42 +381,62 @@ cmp -s "$repository_root/ThirdParty/LICENSES.md" "$bundled_licenses/LICENSES.md"
 diff -r "$repository_root/ThirdParty/licenses" "$bundled_licenses/licenses" >/dev/null \
     || fail 'bundled licence texts are missing or differ from ThirdParty/licenses'
 
-# The OpenVPN engine (PRD #125) is not finished, so the app may not contain its
-# library or the OpenSSL that only its runner links. First, nothing the app is
-# built from may name them: the root package, the project and its settings.
-stack_names='\.deps/openvpn|zeo-vpn-bar/openvpn|OpenVPNRunner|COpenVPN|openvpn3client'
+# The OpenVPN engine (PRD #125) is in the bundle only when the caller asks for
+# it, and then only in its runner. First, nothing that the app is built from may
+# link it: the root package, the project and its settings. The project names the
+# runner as a file that Scripts/build-openvpn-runner.sh made, and leaves it out
+# unless ZEO_OPENVPN_ENGINE is YES, which no settings file may say.
+stack_names='\.deps/openvpn|zeo-vpn-bar/openvpn/|Packages/OpenVPNRunner|COpenVPN|openvpn3client'
 openssl_names='lib(ssl|crypto)([.0-9]*)\.(a|dylib|tbd)|-l ?"?(ssl|crypto)([^a-z]|$)|linkedLibrary\("(ssl|crypto)"'
 grep -qE "$stack_names" "$repository_root/Packages/OpenVPNRunner/Package.swift" \
     || fail 'the search for the OpenVPN stack does not find it in its own package'
 status=0
 grep -nE "$stack_names|$openssl_names" "$repository_root/Package.swift" "$repository_root/ZeoVPNBar.xcodeproj/project.pbxproj" \
     "$repository_root"/Configurations/*.xcconfig >&2 || status=$?
-[[ "$status" -eq 1 ]] || fail 'the app is built with a part of the unfinished OpenVPN engine, or its settings cannot be read'
-for binary in "$app_executable" "$helper" "$runner" "$cli"; do
+[[ "$status" -eq 1 ]] || fail 'the app is built with a part of the OpenVPN engine, or its settings cannot be read'
+switches="$(grep -hE 'ZEO_OPENVPN_ENGINE[[:space:]]*=' "$repository_root/ZeoVPNBar.xcodeproj/project.pbxproj" "$repository_root"/Configurations/*.xcconfig)" \
+    || fail 'the switch of the OpenVPN engine is missing from the settings'
+[[ "$switches" == 'ZEO_OPENVPN_ENGINE = NO' ]] || fail 'the settings switch the OpenVPN engine on'
+for binary in "$app_executable" "$helper" "${runners[@]}" "$cli"; do
     for arch in arm64 x86_64; do
         # Only the indented lines are libraries; the first line is the program's path.
         libraries="$(otool -arch "$arch" -L "$binary" | sed -n 's/^[[:space:]]\{1,\}//p')" || fail "the libraries of $binary cannot be read"
         grep -qF '/usr/lib/libSystem' <<<"$libraries" || fail "the $arch libraries of $binary cannot be read"
         ! grep -iE 'libssl|libcrypto|openvpn' <<<"$libraries" >&2 || fail "$binary loads a library of the OpenVPN engine"
+        # The runner loads only what every Mac has, so nothing can be put in its way.
+        [[ "$binary" != "$openvpn_runner" ]] || ! grep -vE '^(/usr/lib/|/System/Library/)' <<<"$libraries" >&2 \
+            || fail 'the OpenVPN runner loads a library that is not part of macOS'
     done
 done
 # Second, two texts that name the library and its OpenSSL. This finds a whole
 # copy, not every part of one: Scripts/build-openvpn.sh proves on every build of
-# the library only that a program which uses it as the runner does has both.
-openvpn_search() {
-    local status=0
-    LC_ALL=C grep -r -a -l -F -- "$1" "$app" || status=$?
+# the library only that a program which uses it as the runner does has both. The
+# licence texts name them, too; they are compared as a whole below.
+openvpn_licenses="$bundled_licenses/openvpn"
+bundle_search() {
+    local status=0 found
+    found="$(LC_ALL=C grep -r -a -l -F -- "$1" "$app")" || status=$?
     [[ "$status" -le 1 ]] || fail "the search for \"$1\" in the app failed"
+    printf '%s' "$found"
 }
-[[ "$(openvpn_search PrivilegedHelperClient)" == *"$app_executable"* ]] \
+[[ "$(bundle_search PrivilegedHelperClient)" == *"$app_executable"* ]] \
     || fail 'the search for the OpenVPN library cannot read the app'
+expected_place=''
+[[ "$openvpn" == NO ]] || expected_place="$openvpn_runner"
 for text in 'OpenVPN core' 'OpenSSL 3.'; do
-    found="$(openvpn_search "$text")"
-    [[ -z "$found" ]] || fail "the app contains a part of the unfinished OpenVPN engine: $found"
+    found="$(bundle_search "$text")"
+    [[ "$openvpn" == NO ]] || found="$(awk -v licenses="$openvpn_licenses/" 'index($0, licenses) != 1' <<<"$found")"
+    [[ "$found" == "$expected_place" ]] || fail "the app contains a part of the OpenVPN engine in another place than expected, or lacks it (\"$text\"): $found"
 done
+if [[ "$openvpn" == YES ]]; then
+    diff -r "$repository_root/ThirdParty/openvpn" "$openvpn_licenses" >/dev/null \
+        || fail 'bundled OpenVPN licence texts are missing or differ from ThirdParty/openvpn'
+else
+    [[ ! -e "$openvpn_licenses" && ! -L "$openvpn_licenses" ]] || fail 'the app has the OpenVPN licence texts but not the engine'
+fi
 
 # The in-memory Keychain double lives in a test-only target; neither product
-# may carry it. Both carry the runner's CDHashes, compiled in from the
+# may carry it. Both carry the CDHashes of every runner, compiled in from the
 # generated identity, in every slice. The ad hoc verifier's marker is the
 # unsigned build's positive control and must be absent from a signed build.
 app_controls=(SystemKeychainBackend PrivilegedHelperClient "${runner_hashes[@]}")
@@ -408,5 +450,19 @@ else
 fi
 require_slice_strings "$app_executable" InMemoryCredentialBackend "${app_controls[@]}"
 require_slice_strings "$helper" InMemoryCredentialBackend "${helper_controls[@]}"
+# The proof mode is in one program of one kind of build.
+for binary in "$app_executable" "$helper" "${runners[@]}" "$cli"; do
+    if [[ "$proof" == YES && "$binary" == "$app_executable" ]]; then
+        require_slice_strings "$binary" InMemoryCredentialBackend "$proof_marker"
+    else
+        require_slice_strings "$binary" "$proof_marker"
+    fi
+done
+expected_place=''
+[[ "$proof" == NO ]] || expected_place="$app_executable"
+found="$(bundle_search "$proof_marker")"
+[[ "$found" == "$expected_place" ]] || fail "the OpenVPN proof mode is in another place than expected: $found"
 
-printf '%s\n' "Bundle verification passed."
+engine="$openvpn"
+[[ "$proof" == NO ]] || engine+=' with its proof mode'
+printf '%s\n' "Bundle verification passed (OpenVPN engine: $engine)."

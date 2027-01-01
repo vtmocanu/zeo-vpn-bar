@@ -87,7 +87,12 @@ public actor CheckRunner {
     private var active: [Run] = []
 
     public init() {
-        self.init(transport: SystemCheckTransport(), route: RouteQuestion.ask, clock: ContinuousClock())
+        self.init(clock: ContinuousClock())
+    }
+
+    /// The app's runner; a test gives it a clock that a busy Mac cannot run down.
+    init(clock: any Clock<Duration>) {
+        self.init(transport: SystemCheckTransport(), route: RouteQuestion.ask, clock: clock)
     }
 
     init(

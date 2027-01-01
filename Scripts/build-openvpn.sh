@@ -3,8 +3,9 @@
 # the OpenVPN 3 Core client, with Asio's headers, from the archives pinned in
 # ThirdParty/openvpn/stack.pins, for arm64 and x86_64, combined with lipo.
 #
-# Nothing in the app uses this stack yet (PRD #125): no other script, task or
-# package target needs it, and the app bundle does not contain it.
+# Only a build with the OpenVPN engine (PRD #125) has it in the app: then
+# Scripts/build-openvpn-runner.sh links the runner against it. The runner's own
+# tests use it, too. The bundle of every other build does not contain it.
 #
 # It has the same shape as Scripts/build-openconnect.sh: a cache for each user
 # under ~/Library/Caches/zeo-vpn-bar/openvpn/stack-<key>, reached through the
@@ -33,8 +34,11 @@ stack_libraries=(openvpn3client ssl crypto lz4)
 # include/zeo-openvpn3-defines.h, which is included before anything else.
 # USE_TUN_BUILDER makes the library hand addresses, routes and DNS to its host.
 # Without it the library on macOS opens its own utun and runs route itself.
+# OPENVPN_IO_REQUIRES_STOP ends the library's loop at the end of a connection.
+# Without it a clock tick that is due at that moment comes again and again, and
+# the loop never ends.
 library_defines=(ASIO_STANDALONE USE_ASIO HAVE_LZ4 USE_OPENSSL USE_TUN_BUILDER
-    OPENVPN_CORE_API_VISIBILITY_HIDDEN)
+    OPENVPN_CORE_API_VISIBILITY_HIDDEN OPENVPN_IO_REQUIRES_STOP)
 frameworks=(CoreFoundation IOKit CoreServices SystemConfiguration)
 
 fail() {

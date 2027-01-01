@@ -61,14 +61,16 @@ public actor OpenVPNProfiles {
 
     /// Saves an import as a new profile. The profile comes last, so that it is
     /// never there without its settings and keys.
-    public func add(_ imported: consuming ImportedOpenVPN, name: String) async throws -> VPNProfile {
+    public func add(
+        _ imported: consuming ImportedOpenVPN, name: String, username: VPNUsername? = nil
+    ) async throws -> VPNProfile {
         try beginImport()
         defer { presence.endImport() }
         guard Self.hasItsKeys(imported) else { throw Failure.notSaved }
         isSaving = true
         defer { isSaving = false }
         let id = ProfileID()
-        let record = Self.record(imported)
+        let record = Self.record(imported, username)
         do {
             // The settings come first: they are what a clean-up looks for.
             try await profiles.saveOpenVPNRecord(record, for: id)
@@ -89,16 +91,21 @@ public actor OpenVPNProfiles {
     /// Replaces the import of a stored profile. Until the settings file is
     /// replaced the old one is in use, afterwards the new one. An error other
     /// than ``Failure/unknown`` means that the old one stays in use, or that
-    /// the profile was deleted meanwhile. A key is removed only when it is
-    /// certain which import the file names from now on.
-    public func replace(_ id: ProfileID, with imported: consuming ImportedOpenVPN) async throws {
+    /// the profile was deleted meanwhile. A key is
+    /// removed only when it is certain which import the file names from now on.
+    /// Without a new user name the profile keeps the one it has.
+    public func replace(
+        _ id: ProfileID, with imported: consuming ImportedOpenVPN, username: VPNUsername? = nil
+    ) async throws {
         try beginImport()
         defer { presence.endImport() }
         guard Self.hasItsKeys(imported) else { throw Failure.notSaved }
         isSaving = true
         defer { isSaving = false }
         guard try await profiles.profile(id: id)?.backend == .openVPN else { throw ProfileStoreError.profileNotFound }
-        let record = Self.record(imported)
+        var known: VPNUsername?
+        if case .ready(let old)? = try? await profiles.openVPNRecord(for: id) { known = old.settings.username }
+        let record = Self.record(imported, username ?? known)
         do {
             try await saveKeys(imported, record, for: id)
         } catch {
@@ -141,6 +148,22 @@ public actor OpenVPNProfiles {
         defer { isSaving = false }
         guard case .ready(let record) = try await profiles.openVPNRecord(for: id) else { throw ProfileStoreError.profileNotFound }
         try await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: record.settings.endpoints)
+    }
+
+    /// The name that the user signs in with, also for another one later. The
+    /// import and its keys stay as they are.
+    public func setUsername(_ username: VPNUsername, for id: ProfileID) async throws {
+        // Another copy that imports meanwhile would lose its import to this one.
+        try beginImport()
+        defer { presence.endImport() }
+        isSaving = true
+        defer { isSaving = false }
+        guard case .ready(let record) = try await profiles.openVPNRecord(for: id) else { throw ProfileStoreError.profileNotFound }
+        var settings = record.settings
+        settings.username = username
+        try await profiles.saveOpenVPNRecord(
+            OpenVPNRecord(importID: record.importID, settings: settings, clientKeyNeedsPassphrase: record.clientKeyNeedsPassphrase),
+            for: id)
     }
 
     // MARK: State
@@ -222,9 +245,11 @@ public actor OpenVPNProfiles {
             && (imported.settings.controlKeyKind != nil) == (imported.controlKey != nil)
     }
 
-    private static func record(_ imported: borrowing ImportedOpenVPN) -> OpenVPNRecord {
-        OpenVPNRecord(
-            importID: OpenVPNImportID(), settings: imported.settings, clientKeyNeedsPassphrase: imported.clientKeyNeedsPassphrase)
+    private static func record(_ imported: borrowing ImportedOpenVPN, _ username: VPNUsername?) -> OpenVPNRecord {
+        var settings = imported.settings
+        settings.username = settings.asksForPassword ? username ?? settings.username : nil
+        return OpenVPNRecord(
+            importID: OpenVPNImportID(), settings: settings, clientKeyNeedsPassphrase: imported.clientKeyNeedsPassphrase)
     }
 
     private func saveKeys(_ imported: borrowing ImportedOpenVPN, _ record: OpenVPNRecord, for id: ProfileID) async throws {

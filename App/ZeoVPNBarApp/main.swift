@@ -5,9 +5,12 @@ import ZeoVPNBarUI
 CertificateCheckMode.runIfRequested()
 
 // GeneratedRunnerIdentity is a build product of the Generate Runner Identity
-// phase. With no identity (Release), nothing is installed and every runner
-// verification fails closed.
-if let identity = GeneratedRunnerIdentity.identity {
+// phase. A runner without an identity (every one in Release, and the OpenVPN
+// one unless the build has it) fails its verification: it cannot be started.
+for identity in [GeneratedRunnerIdentity.identity, GeneratedRunnerIdentity.openVPN].compactMap(\.self) {
     RunnerIdentityRegistry.install(identity)
 }
+#if ZEOVPN_OPENVPN_PROOF
+OpenVPNProofMode.runIfRequested()
+#endif
 ZeoVPNBarApplication.main()

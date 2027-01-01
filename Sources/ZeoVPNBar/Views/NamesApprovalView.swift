@@ -75,9 +75,10 @@ struct NamesApprovalView: View {
         Text(verbatim: NamesApprovalText.howToDecide)
         if review.isUnlisted {
             Text(verbatim: NamesApprovalText.unlisted).foregroundStyle(StatusColor.warning)
-        } else if !proposal.names.gateways.isEmpty {
-            Text(verbatim: proposal.names.gateways.count == 1 ? NamesApprovalText.oneGateway : NamesApprovalText.gateways)
+        } else if let scope = NamesApprovalText.scope(proposal.names) {
+            Text(verbatim: scope)
         }
+        if let note = review.rulesNote { Text(verbatim: NamesApprovalText.rules(note)).foregroundStyle(StatusColor.warning) }
         ForEach(NamesApprovalText.new(review.new, hasEarlier: review.hasEarlier, isInUse: proposal.isInUse), id: \.self) { line in
             Text(verbatim: line).foregroundStyle(review.new.isEmpty ? Color.primary : StatusColor.warning)
         }
@@ -116,6 +117,7 @@ struct ApprovedNamesList: View {
             part("Added names", Self.lines(names.addedNames, new: new.names, text: \.rawValue))
             part("VPN servers", Self.lines(names.gateways, new: new.gateways) { "\($0.host):\($0.port)" })
             part("Keys that identify these VPN servers", Self.lines(names.keys, new: new.keys, text: \.rawValue))
+            part("Fingerprint of the imported file's certificate rules", Self.lines(names.rules, new: new.rules, text: \.rawValue))
             part("Approved now, but not in this list", Self.lines(ending, new: [], text: \.rawValue))
         }
         .padding(14)

@@ -38,6 +38,20 @@ enum LaneFailureCause {
         case .ipChangedOnReconnect: "ipChangedOnReconnect"
         case .sessionRejected: "sessionRejected"
         case .invalidAuthResult: "invalidAuthResult"
+        case .importUnusable: "importUnusable"
+        case .keychainLocked: "keychainLocked"
+        case .keyPassphrase: "keyPassphrase"
+        case .helperTooOld: "helperTooOld"
+        case .serverCertificate: "serverCertificate"
+        case .clientCertificate: "clientCertificate"
+        case .serverNotAnswering: "serverNotAnswering"
+        case .serverLost: "serverLost"
+        case .noCommonCipher: "noCommonCipher"
+        case .serverTooOld: "serverTooOld"
+        case .serverCompression: "serverCompression"
+        case .handshakeFailed: "handshakeFailed"
+        case .serverEnded: "serverEnded"
+        case .exclusionUnreadable: "exclusionUnreadable"
         case .networkApplyFailed: "networkApplyFailed"
         case .routeSliceBusy: "routeSliceBusy"
         }
@@ -53,7 +67,9 @@ enum LaneFailureCause {
         "pinMismatch", "samlRequired", "unsupportedForm", "gatewayUnreachable", "gatewayRouteUnusable",
         "stoppedPassingData", "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "certificatePassphrase", "launchFailed",
         "engineCrashed", "engineExited", "helperStopped", "invalidMetadata", "ipChangedOnReconnect",
-        "sessionRejected", "invalidAuthResult",
+        "sessionRejected", "invalidAuthResult", "importUnusable", "keychainLocked", "keyPassphrase", "helperTooOld",
+        "serverCertificate", "clientCertificate", "serverNotAnswering", "serverLost", "noCommonCipher", "serverTooOld", "serverCompression",
+        "handshakeFailed", "serverEnded", "exclusionUnreadable",
     ]
 
     static func body(_ cause: RuntimeFailureCause) -> Data { Data((prefix + name(cause)).utf8) }

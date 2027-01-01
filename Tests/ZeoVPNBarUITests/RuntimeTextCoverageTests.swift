@@ -17,7 +17,9 @@ struct RuntimeTextCoverageTests {
             .unsupportedForm, .gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .runnerUntrusted,
             .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed,
             .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .ipChangedOnReconnect,
-            .sessionRejected, .invalidAuthResult]
+            .sessionRejected, .invalidAuthResult, .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld,
+            .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .serverNotAnswering, .serverLost,
+            .handshakeFailed, .serverEnded, .exclusionUnreadable(range: nil)]
         let errors: [RuntimeError] = [.backendNotInstalled(.openConnect), .backendNotInstalled(.openVPN),
             .profileNotFound, .profileDeletionInProgress, .attemptInProgress, .helperRemovalInProgress, .appQuitting,
             .startWithdrawn, .cleanupOwed,

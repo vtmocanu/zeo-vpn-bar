@@ -76,6 +76,8 @@ actor OpenConnectSession: EngineSession {
         case .invalidExtraDomains: invalidExtraDomainsLine
         case .invalidDNSServers: invalidDNSServersLine
         case .invalidGateways: invalidGatewaysLine
+        // Only an OpenVPN start is refused for it.
+        case .unsupportedGateway: nil
         }
     }
 
@@ -421,34 +423,10 @@ actor OpenConnectSession: EngineSession {
     }
 
     static func helperFailure(_ failure: HelperFailure, starting: Bool) -> EngineFailureReason {
-        switch failure {
-        case .unavailable: .helperStopped
-        case .malformedResponse, .requestIDMismatch: .engineCrashed
-        case .protocolError(.routeSliceBusy) where starting: .routeSliceBusy
-        case .protocolError: starting ? .launchFailed : .helperStopped
-        }
+        EngineFailureReason(failure, starting: starting)
     }
 
-    static func tunnelFailure(_ reason: EngineExitReason?) -> EngineFailureReason {
-        switch reason {
-        case .none: .engineExited
-        case .runnerUntrusted: .runnerUntrusted
-        case .interfaceUnavailable: .interfaceUnavailable
-        case .identityUnavailable: .identityUnavailable
-        case .identityFileFailed: .identityFileFailed
-        case .launchFailed: .launchFailed
-        case .pinMismatch: .pinMismatch
-        case .gatewayUnreachable: .gatewayUnreachable
-        case .gatewayRouteUnusable: .gatewayRouteUnusable
-        case .sessionRejected: .sessionRejected
-        case .invalidMetadata: .invalidMetadata
-        case .ipChangedOnReconnect: .ipChangedOnReconnect
-        case .engineCrashed: .engineCrashed
-        case .engineExited: .engineExited
-        case .helperStopped: .helperStopped
-        case .networkApplyFailed: .networkApplyFailed
-        }
-    }
+    static func tunnelFailure(_ reason: EngineExitReason?) -> EngineFailureReason { EngineFailureReason(reason) }
 
     static func authFailure(_ code: AuthFailureCode, cancellationRequested: Bool = false) -> EngineEventKind? {
         switch code {
@@ -462,22 +440,5 @@ actor OpenConnectSession: EngineSession {
         case .gatewayRouteUnusable: .failed(.gatewayRouteUnusable)
         case .engineExited: .failed(.engineExited)
         }
-    }
-}
-
-/// The session's route facts, readable without the actor.
-final class NetworkSnapshotBox: Sendable {
-    private let lock = NSLock()
-    nonisolated(unsafe) private var value = EngineNetworkSnapshot()
-
-    var snapshot: EngineNetworkSnapshot { lock.withLock { value } }
-
-    func markStartSent() { lock.withLock { value.engineStartSent = true } }
-
-    /// Keeps the latest observed report; a status without one (applying not
-    /// finished) never erases it.
-    func record(_ report: EngineNetworkReport?) {
-        guard let report else { return }
-        lock.withLock { value.report = report }
     }
 }

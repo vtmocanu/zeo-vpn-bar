@@ -29,7 +29,7 @@ func theDeletionGateRefusesConnectOnAnIdleProfile() async throws {
 
     await runtime.beginDeletion()
     await #expect(throws: RuntimeError.profileDeletionInProgress) {
-        try await runtime.connect(profile: a, adapter: h.adapter, promptingFor: [])
+        try await runtime.connect(profile: a, adapter: h.adapter, signIn: h.adapter.plainSignIn(a), promptingFor: [])
     }
     #expect(h.helper.calls.isEmpty)
     #expect(try await h.profileStore.leaseIntents().isEmpty)
@@ -41,7 +41,7 @@ func theDeletionGateRefusesSubmitForTheEndedAttempt() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
     let runtime = makeRuntime(h, a.id)
-    let attempt = try await runtime.connect(profile: a, adapter: h.adapter, promptingFor: [login])
+    let attempt = try await runtime.connect(profile: a, adapter: h.adapter, signIn: h.adapter.plainSignIn(a), promptingFor: [login])
 
     await runtime.beginDeletion()
     await #expect(throws: RuntimeError.profileDeletionInProgress) {
@@ -62,7 +62,7 @@ func theDeletionGateRefusesKeychainRetryForTheEndedAttempt() async throws {
     try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
     h.backend.setReadLocked(true)
     let runtime = makeRuntime(h, a.id)
-    let attempt = try await runtime.connect(profile: a, adapter: h.adapter, promptingFor: [])
+    let attempt = try await runtime.connect(profile: a, adapter: h.adapter, signIn: h.adapter.plainSignIn(a), promptingFor: [])
     #expect(await runtime.state == .waitingForCredentialAccess(attempt))
 
     await runtime.beginDeletion()

@@ -23,6 +23,9 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     private var stopGate: AsyncGate?
     private var startGate: AsyncGate?
     private var readinessHook: (@Sendable () -> Void)?
+    private var readinessGate: AsyncGate?
+    private var readinessAnswer = EngineProfileReadiness.ready
+    private var hasSignIn = true
 
     init(backend: VPNBackend = .openConnect, slots: [CredentialSlotID]? = nil) {
         self.backend = backend
@@ -41,6 +44,23 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     /// the coordinator read the profile and before the runtime admits it.
     func onReadiness(_ hook: (@Sendable () -> Void)?) {
         lock.withLock { readinessHook = hook }
+    }
+
+    /// Later readiness checks wait here until the gate opens, and then give
+    /// this answer.
+    func gateReadiness(_ gate: AsyncGate?, answer: EngineProfileReadiness = .ready) {
+        lock.withLock { (readinessGate, readinessAnswer) = (gate, answer) }
+    }
+
+    /// The engine's own settings are gone when it is asked for the sign-in.
+    func loseSignIn() { lock.withLock { hasSignIn = false } }
+
+    func plainSignIn(_ profile: VPNProfile) -> EngineSignIn {
+        EngineSignIn(slots: credentialSlots(for: profile), binding: CredentialBinding(profile: profile))
+    }
+
+    func signIn(for profile: VPNProfile) async -> EngineSignIn? {
+        lock.withLock { hasSignIn } ? plainSignIn(profile) : nil
     }
 
     /// Future sessions park in `stop()` until the gate opens.
@@ -78,10 +98,11 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
         }
     }
 
-    func readiness(for profile: VPNProfile) -> EngineProfileReadiness {
-        let hook = lock.withLock { readinessHook }
+    func readiness(for profile: VPNProfile) async -> EngineProfileReadiness {
+        let (hook, gate, answer) = lock.withLock { (readinessHook, readinessGate, readinessAnswer) }
         hook?()
-        return .ready
+        await gate?.wait()
+        return answer
     }
 
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {

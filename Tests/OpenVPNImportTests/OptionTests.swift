@@ -117,6 +117,18 @@ import VPNCore
     }
 
     @Test(arguments: [
+        ("data-ciphers BF-CBC:AES-256-GCM", "data-ciphers"), ("ncp-ciphers AES-256-GCM:BF-CBC", "data-ciphers"),
+        ("data-ciphers DEFAULT:BF-CBC", "data-ciphers"), ("data-ciphers DEFAULT:?BF-CBC:AES-256-CBC", nil),
+        ("data-ciphers AES-256-GCM:?AES-128-GCM", nil),
+        ("tls-version-min 1.0", "tls-version-min"), ("tls-version-min 1.1 or-highest", "tls-version-min"),
+        ("tls-version-min 1.2", nil), ("tls-version-min 1.3", nil),
+    ] as [(String, String?)])
+    func aStricterChoiceThanTheFilesIsTold(line: String, option: String?) throws {
+        let notes = try settings(file(line)).notes
+        for name in ["data-ciphers", "tls-version-min"] { #expect(notes.contains(.notApplied(name)) == (name == option), "\(name)") }
+    }
+
+    @Test(arguments: [
         ("comp-lzo", .lzo), ("comp-lzo no", .lzoFrameOnly), ("compress", .frameOnly), ("compress stub-v2", .stubV2),
         ("compress lz4-v2", .lz4v2),
     ] as [(String, OpenVPN.Compression)])

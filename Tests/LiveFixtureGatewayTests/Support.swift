@@ -52,6 +52,18 @@ func testLimits() -> LiveGatewayLimits {
     return limits
 }
 
+/// For the real runners. The server drops a handshake that is not done in time,
+/// and the runner then calls the gateway unreachable. On a busy Mac the three
+/// seconds of `testLimits` can pass between two steps.
+func patientLimits() -> LiveGatewayLimits {
+    var limits = testLimits()
+    limits.handshakeMilliseconds = 30_000
+    limits.firstByteMilliseconds = 30_000
+    limits.requestMilliseconds = 30_000
+    limits.frameMilliseconds = 30_000
+    return limits
+}
+
 /// One slot (A unless given) on a free port, its run on its own thread.
 final class LiveHarness: @unchecked Sendable {
     let directory: TemporaryStateDirectory

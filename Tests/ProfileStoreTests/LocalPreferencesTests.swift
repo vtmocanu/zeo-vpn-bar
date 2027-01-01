@@ -536,6 +536,38 @@ func aCertificateNoticeIsKeptAndNeverGoesBack() async throws {
 }
 
 @Test
+func aCertificateNoticeIsKeptForTheImportInUse() async throws {
+    let h = try await PreferencesHarness()
+    var store = try await h.open()
+    let text = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
+    let endpoint = try VPNEndpoint(host: "vpn.example.com", port: 1_194)
+    func save(certificate: String?) async throws -> OpenVPNRecord {
+        var settings = OpenVPNSettings(
+            servers: [.init(endpoint: endpoint, transport: .udp)], trust: .authority(text, mark: .extendedKeyUsage, name: nil))
+        settings.asksForPassword = true
+        settings.clientCertificate = certificate
+        let record = OpenVPNRecord(importID: OpenVPNImportID(), settings: settings, clientKeyNeedsPassphrase: false)
+        try await store.saveOpenVPNRecord(record, for: h.idA)
+        return record
+    }
+    try await store.upsert(VPNProfile(id: h.idA, displayName: "Work VPN", backend: .openVPN, endpoints: [endpoint]))
+    let first = try #require(try await save(certificate: text).clientCertificateID)
+    let old = CertificateNotice(certificate: first, stage: .soon)
+    try await store.recordCertificateNotice(old, for: h.idA)
+    store = try await h.open()
+    #expect(await store.localPreferences.certificateNotice(of: h.idA) == old)
+
+    // Another import took its place: the old one's notice is not stored.
+    let next = try #require(try await save(certificate: text).clientCertificateID)
+    try await store.recordCertificateNotice(CertificateNotice(certificate: first, stage: .withinWeek), for: h.idA)
+    #expect(await store.localPreferences.certificateNotice(of: h.idA) == old)
+    let new = CertificateNotice(certificate: next, stage: .soon)
+    try await store.recordCertificateNotice(new, for: h.idA)
+    #expect(await store.localPreferences.certificateNotice(of: h.idA) == new)
+    #expect(try await save(certificate: nil).clientCertificateID == nil)
+}
+
+@Test
 func aCertificateNoticeNeverReplacesAFileThatCannotBeRead() async throws {
     let h = try await PreferencesHarness()
     let identity = try await savedCertificate(h.open(), h.idA)

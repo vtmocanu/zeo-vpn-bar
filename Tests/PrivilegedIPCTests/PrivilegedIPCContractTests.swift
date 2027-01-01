@@ -13,8 +13,14 @@ func wireContractFreezesEnvelopeAndLimits() {
     #expect(PrivilegedIPCWireContract.negotiationProtocolVersion == 0)
     // Routes and names have a provisional version, 0x7F0E since the app can
     // approve a VPN's names. v1 and v2 are for older apps and helpers.
+    // A build with OpenVPN offers a flavour of its own beside its base.
     #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F0E)
+    #expect(PrivilegedIPCWireContract.openVPNProtocolVersion == 0x7F8E)
+    #if ZEOVPN_OPENVPN
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0E, 0x7F8E])
+    #else
     #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0E])
+    #endif
     #expect(PrivilegedIPCWireContract.maximumFrameBytes == 65_536)
     #expect(PrivilegedIPCWireContract.maximumNestingDepth == 8)
     #expect(PrivilegedIPCWireContract.maximumObjectMembers == 32)
@@ -67,6 +73,7 @@ func operationAndErrorAllowlistsAreExact() {
         "lifecycle.beginUnregister",
         "lifecycle.cancelUnregister",
         "engine.start",
+        "engine.startOpenVPN",
         "engine.status",
         "engine.stop",
         "engine.reconnect",
@@ -86,6 +93,7 @@ func operationAndErrorAllowlistsAreExact() {
         "lifecycle.beginUnregister",
         "lifecycle.cancelUnregister",
         "engine.start",
+        "engine.startOpenVPN",
         "engine.status",
         "engine.stop",
         "engine.reconnect",

@@ -14,6 +14,8 @@ enum ConnectUnavailableReason: Equatable, Sendable {
     case deletionPending
     case busy
     case profileIncomplete
+    /// Of an OpenVPN profile, whose page says more.
+    case importIncomplete
     case checkingSettings
     case settingsUnavailable
     case profileSaveBusy
@@ -28,6 +30,7 @@ enum ConnectUnavailableReason: Equatable, Sendable {
         case .deletionPending: return "This profile is being deleted."
         case .busy: return "Disconnecting…"
         case .profileIncomplete: return "Connection settings are incomplete. Choose Edit to configure this profile."
+        case .importIncomplete: return "This VPN cannot connect yet. Its page in the Zeo window says what is missing."
         case .checkingSettings: return "Checking connection settings…"
         case .settingsUnavailable: return "Connection settings could not be checked. Reload the profiles and try again."
         case .profileSaveBusy: return "Connecting waits until this profile's certificate changes finish saving."
@@ -87,7 +90,7 @@ extension AppModel {
         if identitySaves.contains(profile.id) { return .unavailable(.profileSaveBusy) }
         switch profileReadiness[profile.id] {
         case .ready?: break
-        case .incomplete?: return .unavailable(.profileIncomplete)
+        case .incomplete?: return .unavailable(profile.backend == .openVPN ? .importIncomplete : .profileIncomplete)
         case .notInstalled(let backend)?: return .notInstalled(backend)
         case .unavailable?: return .unavailable(.settingsUnavailable)
         case nil: return .unavailable(.checkingSettings)
@@ -231,9 +234,23 @@ enum RuntimeText {
         case .engineExited: return "the engine exited"
         case .helperStopped: return "the helper stopped the engine"
         case .invalidMetadata: return "the gateway sent invalid network settings"
-        case .ipChangedOnReconnect: return "the tunnel address changed on reconnect"
+        case .ipChangedOnReconnect: return "the VPN's network settings changed on reconnect"
         case .sessionRejected: return "the gateway ended the session; sign in again"
         case .invalidAuthResult: return "the sign-in result could not be used"
+        case .importUnusable: return "the imported settings or keys could not be used"
+        case .keychainLocked: return "the Keychain is locked"
+        case .keyPassphrase: return "the passphrase does not open the private key"
+        case .helperTooOld: return "the installed helper cannot run this kind of VPN; update it"
+        case .serverCertificate: return "the server's certificate was not accepted"
+        case .clientCertificate: return "the client certificate was not accepted"
+        case .serverNotAnswering: return "the server did not answer"
+        case .serverLost: return "the connection to the server was lost"
+        case .noCommonCipher: return "the server and this profile have no common encryption"
+        case .serverTooOld: return "the server is too old"
+        case .serverCompression: return "the server demands compression that this profile does not allow"
+        case .handshakeFailed: return "the server answered, but no connection came about"
+        case .serverEnded: return "the server ended the connection, or it was unused for too long"
+        case .exclusionUnreadable: return "the server keeps a range out of the VPN that the app cannot read"
         case .networkApplyFailed: return "the route plan failed"
         case .routeSliceBusy: return "Disconnect incompatible connections or let helper recovery finish, then try again."
         }

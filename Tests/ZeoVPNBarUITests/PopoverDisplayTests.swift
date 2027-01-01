@@ -27,12 +27,15 @@ struct PopoverDisplayTests {
         .cleanupFailed, .credentialStoreFailure(status: -25_308), .pinMismatch, .samlRequired, .unsupportedForm,
         .gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .runnerUntrusted, .interfaceUnavailable, .identityUnavailable,
         .identityFileFailed, .certificatePassphrase, .launchFailed, .engineCrashed, .engineExited, .helperStopped, .invalidMetadata,
-        .ipChangedOnReconnect, .sessionRejected, .invalidAuthResult,
+        .ipChangedOnReconnect, .sessionRejected, .invalidAuthResult, .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld,
+        .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .serverNotAnswering, .serverLost,
+        .handshakeFailed, .serverEnded,
+        .exclusionUnreadable(range: "a.example.com"),
     ]
 
     static let reasons: [ConnectUnavailableReason] = [
         .storeUnavailable, .helperNotReady, .cleanupRecordsNeedRecovery, .deletionPending, .busy,
-        .profileIncomplete, .checkingSettings, .settingsUnavailable, .profileSaveBusy,
+        .profileIncomplete, .importIncomplete, .checkingSettings, .settingsUnavailable, .profileSaveBusy,
         .ownCleanupOpen, .waitsForCleanup(["Work VPN"]),
     ]
 

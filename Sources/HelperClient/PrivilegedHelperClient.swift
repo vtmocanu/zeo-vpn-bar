@@ -12,6 +12,9 @@ public actor PrivilegedHelperClient {
     private let transport: PrivilegedIPCTransport
     private let clientVersions: SupportedProtocolVersions
     private var negotiatedVersion = PrivilegedIPCWireContract.negotiationProtocolVersion
+    /// The connection that ``negotiatedVersion`` was agreed on. Nil when it was
+    /// replaced or interrupted meanwhile, so that it is not certain.
+    private var negotiatedConnection: HelperConnectionNumber?
 
     public init(
         transport: PrivilegedIPCTransport,
@@ -24,12 +27,16 @@ public actor PrivilegedHelperClient {
     /// The version selected by the last successful negotiation, or `0` before one.
     public var selectedProtocolVersion: UInt16 { negotiatedVersion }
 
+    /// The connection that the next request goes over.
+    public nonisolated var helperConnection: HelperConnectionNumber { transport.helperConnection }
+
     /// Selects an operation-protocol version. Must succeed before any other call.
     @discardableResult
     public func negotiate() async throws -> NegotiateResult {
         let payload = PayloadEncoders.negotiateRequestPayload(
             NegotiateRequest(supportedProtocolVersions: clientVersions)
         )
+        let connection = transport.helperConnection
         let frame = try await roundTrip(
             protocolVersion: PrivilegedIPCWireContract.negotiationProtocolVersion,
             operation: .negotiate,
@@ -52,6 +59,7 @@ public actor PrivilegedHelperClient {
                 throw PrivilegedHelperClientError.malformedResponse
             }
             negotiatedVersion = negotiated.selectedProtocolVersion
+            negotiatedConnection = transport.helperConnection == connection ? connection : nil
             return negotiated
         }
     }
@@ -94,14 +102,19 @@ public actor PrivilegedHelperClient {
     func sendSecretFrame(
         _ secret: consuming SecretBytes,
         requestID: RequestID,
-        operation: PrivilegedIPCOperation
+        operation: PrivilegedIPCOperation,
+        channel: FileHandle? = nil
     ) async throws -> ResponseBody {
         let frame = secret.withUnsafeBytes { Data($0) }
         _ = consume secret
         defer { Self.wipe(frame) }
         let responseData: Data
         do {
-            responseData = try await transport.send(frame)
+            responseData = if let channel {
+                try await sendFrame(frame, channel)
+            } else {
+                try await transport.send(frame)
+            }
         } catch {
             throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
         }
@@ -115,6 +128,11 @@ public actor PrivilegedHelperClient {
         guard response.operation == operation else { throw PrivilegedHelperClientError.malformedResponse }
         try rejectRouteSliceOnly(response.body)
         return response.body
+    }
+
+    private func sendFrame(_ frame: Data, _ channel: FileHandle) async throws -> Data {
+        guard let negotiatedConnection else { throw PrivilegedHelperClientError.helperUnavailableOrUntrusted }
+        return try await transport.send(frame, channel: channel, over: negotiatedConnection)
     }
 
     /// Zeroes the bytes of `frame`'s storage in place, without triggering a

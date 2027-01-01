@@ -1,4 +1,5 @@
 import Foundation
+import OpenVPNChannel
 import OpenVPNImport
 import ProfileStore
 import VPNCore
@@ -15,14 +16,87 @@ extension AppModel {
             found[profile.id] = try? await openVPN.status(of: profile.id)
         }
         openVPNStates = found
+        // In one step, so that no view shows an import without its details.
+        certificateDetails.merge(openVPNCertificateDetails) { $1 }
     }
 
     func removeOpenVPNLeftovers() async { try? await dependencies.openVPN?.removeLeftovers() }
 
+    /// What the user must know about a connection that is up, without opening
+    /// its details.
+    func openVPNNotices(for profile: VPNProfile) -> [StatusCardDisplay.Notice] {
+        guard profile.backend == .openVPN else { return [] }
+        return Self.openVPNNotices(state: runtimeStates[profile.id] ?? .disconnected, details: connectionDetails[profile.id])
+    }
+
+    static func openVPNNotices(state: ProfileRuntimeState, details: RuntimeConnectionDetails?) -> [StatusCardDisplay.Notice] {
+        switch state {
+        case .connected, .connectedWithPersistenceWarning: break
+        default: return []
+        }
+        guard let details = ProfileStatusDisplay.current(details, for: state) else { return [] }
+        let notes = details.diagnostics.compactMap { OpenVPNNote(rawValue: $0.rawValue) }
+        var notices: [StatusCardDisplay.Notice] = []
+        if notes.contains(.allTraffic) {
+            notices.append(.init(
+                kind: .warning,
+                text: "This server wants to carry all your traffic. Zeo does not do that yet."
+                    + (notes.contains(.noOtherRoute) ? " Besides the VPN's own network, it sends no route that Zeo can use." : "")))
+        }
+        // Not which way the traffic goes: that depends on the kind of route.
+        if notes.contains(.unreadableRoute) {
+            notices.append(.init(kind: .warning, text: "A route of the server could not be read."))
+        }
+        if notes.contains(.blockingLeftOut) {
+            notices.append(.init(
+                kind: .warning, text: "This server asks to block IPv4, IPv6 or DNS outside the VPN. Zeo does not do that."))
+        }
+        return notices
+    }
+
+    func openVPNRecord(_ id: ProfileID) -> OpenVPNRecord? {
+        switch openVPNStates[id] {
+        case .complete(let record)?, .serversDiffer(let record)?: record
+        case .incomplete?, nil: nil
+        }
+    }
+
+    /// What the profile's page and its editor show of the import. Nil in a
+    /// build without the engine.
+    func openVPNDisplay(_ id: ProfileID) -> OpenVPNProfileDisplay? {
+        openVPNStates[id].map {
+            OpenVPNProfileDisplay(
+                $0, details: openVPNRecord(id)?.clientCertificateID.flatMap { certificateDetails[$0] },
+                now: certificateNow, calendar: certificateCalendar())
+        }
+    }
+
+    /// What the certificates of the imports say about themselves.
+    var openVPNCertificateDetails: [ClientIdentityID: ClientIdentityDetails] {
+        var details: [ClientIdentityID: ClientIdentityDetails] = [:]
+        for id in openVPNStates.keys {
+            guard let record = openVPNRecord(id), let certificate = record.clientCertificateID,
+                  let text = record.settings.clientCertificate, let found = OpenVPNFile.certificateDetails(text) else { continue }
+            details[certificate] = ClientIdentityDetails(name: found.name, expires: found.expires)
+        }
+        return details
+    }
+
+    func openVPNUsername(_ id: ProfileID) -> String? { openVPNRecord(id)?.settings.username?.rawValue }
+
+    func setOpenVPNUsername(_ text: String, for id: ProfileID) async {
+        guard let username = VPNUsername(rawValue: text) else { return }
+        await changeOpenVPN(id) { try await $0.setUsername(username, for: id) }
+    }
+
     func useImportedServers(_ id: ProfileID) async {
+        await changeOpenVPN(id) { try await $0.useImportedServers(id) }
+    }
+
+    private func changeOpenVPN(_ id: ProfileID, _ change: (OpenVPNProfiles) async throws -> Void) async {
         guard let openVPN = dependencies.openVPN, profileEditingBlock == nil else { return }
         do {
-            try await openVPN.useImportedServers(id)
+            try await change(openVPN)
             profileMessages[id] = nil
         } catch let error as ProfileStoreError {
             profileMessages[id] = .profileStore(error)
@@ -33,18 +107,20 @@ extension AppModel {
     }
 }
 
-/// The page's part about an imported profile.
+/// What the page and the editor say about an imported profile.
 struct OpenVPNProfileDisplay: Equatable, Sendable {
     let servers: [String]
-    /// The certificate's expiry, or nil without one.
-    let certificate: String?
-    let certificateWarns: Bool
+    /// Whether the server of this profile asks for a user name.
+    let asksForUsername: Bool
+    let username: String?
+    /// Nil without a certificate.
+    let certificate: CertificateCardDisplay?
     let oldSettings: String?
     /// What stops the profile from being used.
     let problem: String?
     let offersImportedServers: Bool
 
-    init(_ status: OpenVPNProfiles.Status, now: Date, calendar: Calendar) {
+    init(_ status: OpenVPNProfiles.Status, details: ClientIdentityDetails?, now: Date, calendar: Calendar) {
         let record: OpenVPNRecord?
         switch status {
         case .complete(let found): (record, problem, offersImportedServers) = (found, nil, false)
@@ -64,14 +140,11 @@ struct OpenVPNProfileDisplay: Equatable, Sendable {
         }
         servers = record.map { OpenVPNImportDisplay.servers($0.settings) } ?? []
         oldSettings = record.flatMap { OpenVPNImportDisplay.oldSettings($0.settings) }
-        if let text = record?.settings.clientCertificate {
-            let details = OpenVPNFile.certificateDetails(text)
-            let expiry = ClientIdentityExpiry(
-                ClientIdentityDetails(name: details?.name, expires: details?.expires), now: now, calendar: calendar)
-            certificate = "Client certificate: " + (expiry.text(in: calendar.timeZone) ?? CertificateCardDisplay.noExpiry)
-            certificateWarns = expiry.warns
-        } else {
-            (certificate, certificateWarns) = (nil, false)
+        asksForUsername = record?.settings.asksForPassword == true
+        username = record?.settings.username?.rawValue
+        certificate = record?.settings.clientCertificate.map { _ in
+            CertificateCardDisplay(
+                status: .saved, details: details.map { .known($0) } ?? .missing, now: now, calendar: calendar)
         }
     }
 }

@@ -79,14 +79,14 @@ struct LaunchShimTests {
     @Test
     func invalidMovesAreRefusedWithoutAChild() throws {
         let first = try pipeDescriptors()
-        let second = try pipeDescriptors()
-        defer { [first.read, first.write, second.read, second.write].forEach { close($0) } }
-        let own = [first.read, first.write, second.read, second.write]
+        let second = try pipeDescriptors(), third = try pipeDescriptors()
+        defer { [first.read, first.write, second.read, second.write, third.read, third.write].forEach { close($0) } }
+        let own = [first.read, first.write, second.read, second.write, third.read]
         let cases: [(moves: [zeovpn_descriptor_move], count: Int32)] = [
             ([zeovpn_descriptor_move(source: 2, target: 2)], 1),
             ([zeovpn_descriptor_move(source: -1, target: own[0])], 1),
             ([zeovpn_descriptor_move(source: own[0], target: own[0]), zeovpn_descriptor_move(source: own[0], target: own[0])], 2),
-            (own.map { zeovpn_descriptor_move(source: $0, target: $0) }, 4),
+            (own.map { zeovpn_descriptor_move(source: $0, target: $0) }, Int32(ZEOVPN_MAXIMUM_MOVES) + 1),
             ([zeovpn_descriptor_move(source: own[0], target: own[0])], -1),
         ]
         for (moves, count) in cases {
@@ -125,22 +125,31 @@ struct LaunchShimTests {
         }
     }
 
+    enum Extra: CaseIterable { case none, identity, channel, both }
+
     /// The launch's own move table: socket to 3, tunnel to 4, identity to 5,
-    /// and without an identity nothing is left at 5.
-    @Test(arguments: [true, false])
-    func theTunnelMoveTablePlacesTheRunnersDescriptors(withIdentity: Bool) throws {
+    /// channel to 6, and nothing left at a number that is not used. Both of
+    /// the last two are refused before any child exists.
+    @Test(arguments: Extra.allCases)
+    func theTunnelMoveTablePlacesTheRunnersDescriptors(extra: Extra) throws {
         let socket = try pipeDescriptors()
         let tunnel = try pipeDescriptors()
-        let identity = try pipeDescriptors()
-        defer { [socket, tunnel, identity].flatMap { [$0.read, $0.write] }.forEach { close($0) } }
+        let identity = try pipeDescriptors(), channel = try pipeDescriptors()
+        defer { [socket, tunnel, identity, channel].flatMap { [$0.read, $0.write] }.forEach { close($0) } }
         let child = "/usr/bin/true".withCString { path in
             var launch = zeovpn_tunnel_launch(
                 executable_path: path, argument_zero: path, mode_argument: path,
                 uid: uid_t(ZEOVPN_ENGINE_ID_FIRST), gid: gid_t(ZEOVPN_ENGINE_ID_FIRST),
                 socket_descriptor: socket.read, tunnel_descriptor: tunnel.write,
-                identity_descriptor: withIdentity ? identity.read : -1
+                identity_descriptor: extra == .identity || extra == .both ? identity.read : -1,
+                channel_descriptor: extra == .channel || extra == .both ? channel.read : -1
             )
+            errno = 0
             return zeovpn_probe_tunnel_setup(&launch)
+        }
+        guard extra != .both else {
+            #expect(child == -1 && errno == EINVAL)
+            return
         }
         try #require(child > 0)
         #expect(exitStatus(child) == 0)
@@ -155,7 +164,7 @@ struct LaunchShimTests {
                 var launch = zeovpn_tunnel_launch(
                     executable_path: path, argument_zero: path, mode_argument: path,
                     uid: uid, gid: gid_t(ZEOVPN_ENGINE_ID_FIRST),
-                    socket_descriptor: socket, tunnel_descriptor: tunnel, identity_descriptor: -1
+                    socket_descriptor: socket, tunnel_descriptor: tunnel, identity_descriptor: -1, channel_descriptor: -1
                 )
                 return zeovpn_probe_tunnel_setup(&launch)
             }
@@ -212,7 +221,7 @@ struct LaunchShimTests {
             var launch = zeovpn_tunnel_launch(
                 executable_path: path, argument_zero: path, mode_argument: path,
                 uid: uid_t(ZEOVPN_ENGINE_ID_FIRST), gid: gid_t(ZEOVPN_ENGINE_ID_FIRST),
-                socket_descriptor: 0, tunnel_descriptor: -1, identity_descriptor: -1
+                socket_descriptor: 0, tunnel_descriptor: -1, identity_descriptor: -1, channel_descriptor: -1
             )
             return zeovpn_launch_tunnel(&launch)
         }
@@ -274,7 +283,7 @@ struct LaunchShimTests {
                         gid: gid_t(ZEOVPN_ENGINE_ID_FIRST),
                         socket_descriptor: socket.read,
                         tunnel_descriptor: tunnel.read,
-                        identity_descriptor: -1
+                        identity_descriptor: -1, channel_descriptor: -1
                     )
                     return zeovpn_launch_tunnel(&launch)
                 }
@@ -294,7 +303,7 @@ struct LaunchShimTests {
             let child = "/usr/bin/true".withCString { path in
                 var launch = zeovpn_tunnel_launch(
                     executable_path: path, argument_zero: path, mode_argument: path,
-                    uid: uid, gid: gid, socket_descriptor: 0, tunnel_descriptor: 1, identity_descriptor: -1
+                    uid: uid, gid: gid, socket_descriptor: 0, tunnel_descriptor: 1, identity_descriptor: -1, channel_descriptor: -1
                 )
                 return zeovpn_launch_tunnel(&launch)
             }

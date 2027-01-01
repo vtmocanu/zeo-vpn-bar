@@ -25,8 +25,61 @@ private func text(_ value: borrowing SecretBytes) -> String {
         let lines = try ConfigurationWriter.publicLines(start()).filter { !$0.hasPrefix("pull-filter") }
         #expect(lines == [
             "client", "dev tun", "nobind", "remote 192.0.2.1 1194 udp", "cipher AES-256-GCM", "auth SHA1",
-            "tls-version-min 1.2", "<ca>\n\(certificate)</ca>", "remote-cert-tls server",
+            "tls-version-min 1.2", "<ca>\n\(certificate)</ca>", "remote-cert-tls server", "ping-restart 0",
         ])
+    }
+
+    /// What makes the library send a code only once.
+    @Test func aCodeAlwaysMakesTheLibraryForgetThePassword() throws {
+        var start = try start()
+        start.username = "user.a"
+        start.password = SecretBytes(copying: Array("password".utf8))
+        var lines = try ConfigurationWriter.publicLines(start)
+        #expect(lines.contains("auth-user-pass") && !lines.contains("auth-nocache"))
+        start.code = SecretBytes(copying: Array("123456".utf8))
+        lines = try ConfigurationWriter.publicLines(start)
+        #expect(lines.contains("auth-nocache"))
+        var refusals = 0
+        start.password = nil
+        do { _ = try ConfigurationWriter.publicLines(start) } catch { refusals += 1 }
+        start.password = SecretBytes(copying: [])
+        do { _ = try ConfigurationWriter.publicLines(start) } catch { refusals += 1 }
+        #expect(refusals == 2)
+        // The answer to a question stands in for it, but not beside it.
+        start.password = nil
+        start.question = SecretBytes(copying: Array("CRV1:R:s:dXNlci5h:Code".utf8))
+        lines = try ConfigurationWriter.publicLines(start)
+        #expect(lines.contains("auth-nocache"))
+        start.password = SecretBytes(copying: Array("password".utf8))
+        do { _ = try ConfigurationWriter.publicLines(start) } catch { refusals += 1 }
+        start.password = nil
+        start.code = nil
+        do { _ = try ConfigurationWriter.publicLines(start) } catch { refusals += 1 }
+        #expect(refusals == 4)
+    }
+
+    /// The settings file is no proof that the import has checked them.
+    @Test func timesAndRoutesHaveTheLimitsOfTheImport() throws {
+        let times: [(OpenVPN.Timing, Bool)] = [
+            (.init(ping: 0), false), (.init(ping: 1), true), (.init(ping: 3_600), true), (.init(ping: 3_601), false),
+            (.init(pingRestart: 86_400), true), (.init(pingRestart: 86_401), false),
+            (.init(renegotiate: 604_800), true), (.init(renegotiate: 604_801), false),
+        ]
+        for (timing, works) in times {
+            var value = try start()
+            value.timing = timing
+            let lines = try? ConfigurationWriter.publicLines(value)
+            #expect((lines != nil) == works, "\(timing)")
+        }
+        for (route, works) in [("198.0.0.0/8", true), ("0.0.0.0/7", false), ("2001::/16", true), ("2000::/15", false)] {
+            for isExcluded in [false, true] {
+                var value = try start()
+                let prefix = try #require(IPPrefix(rawValue: route))
+                if isExcluded { value.excludedRoutes = [prefix] } else { value.routes = [prefix] }
+                let lines = try? ConfigurationWriter.publicLines(value)
+                #expect((lines != nil) == works, "\(route)")
+            }
+        }
     }
 
     @Test func certificateAndKeysAreWrittenAsBlocks() throws {

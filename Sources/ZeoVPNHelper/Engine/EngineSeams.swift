@@ -2,6 +2,7 @@ import Darwin
 import EngineRunnerProtocol
 import Foundation
 import PrivilegedIPC
+import RunnerTrust
 import VPNCore
 
 // The engine supervisor's seams. Each production implementation needs root
@@ -98,12 +99,26 @@ struct InspectedProcess: Equatable, Sendable {
 
 /// The launch request for one tunnel runner.
 struct TunnelLaunch: Sendable {
+    var kind = RunnerKind.openConnect
     let executablePath: String
     let uid: UInt32
     let gid: UInt32
     let socketDescriptor: Int32
     let tunnelDescriptor: Int32
     let identityDescriptor: Int32?
+    /// The runner's end of its channel to the app. Only an OpenVPN runner
+    /// has one, and it has no identity descriptor.
+    var channelDescriptor: Int32?
+
+    /// The launch shim reads a negative number as "none", so one that is
+    /// given must be real.
+    var hasDescriptorsOfItsKind: Bool {
+        guard (identityDescriptor ?? 0) >= 0, (channelDescriptor ?? 0) >= 0 else { return false }
+        return switch kind {
+        case .openConnect: channelDescriptor == nil
+        case .openVPN: channelDescriptor != nil && identityDescriptor == nil
+        }
+    }
 }
 
 protocol EngineProcessControl: Sendable {
@@ -195,7 +210,10 @@ struct UnknownInterfacePresenceObserver: InterfacePresenceObserver {
 }
 
 struct EngineEnvironment: Sendable {
+    /// The OpenConnect runner's. Whoever does not know the kind uses the calls
+    /// below, which ask both.
     var staging: any RunnerStaging
+    var openVPNStaging: any RunnerStaging = UnavailableEngineSeams.refusing
     var interfaces: any TunnelInterfaceProvider
     var addresses: any InterfaceAddressTable
     /// DNS servers and routers no tunnel may get as its address. Unknown
@@ -208,6 +226,9 @@ struct EngineEnvironment: Sendable {
     /// How long a stop waits for the runner before SIGKILL, below the app's
     /// 15-second disconnect timeout.
     var stopTimeout: Duration = .seconds(5)
+    /// How long an OpenVPN attempt may take from its registration until it is
+    /// up. Nobody is asked anything in this time.
+    var openVPNStartLimit: Duration = .seconds(60)
     /// How long the helper waits for a sweeper or a killed child.
     var reapTimeout: Duration = .seconds(5)
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
@@ -244,6 +265,29 @@ struct EngineEnvironment: Sendable {
     var wallSeconds: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }
     var fixtureOwnerProbe: any FixtureOwnerProbe = ProcessOwnerProbe.production
     var renderingReader: @Sendable () -> ResolverRenderingReader = { ResolverRenderingReader.production() }
+}
+
+/// The calls for a staged file whose kind is not recorded. A stager ignores a
+/// path that is not one of its own.
+extension EngineEnvironment {
+    func staging(of kind: RunnerKind) -> any RunnerStaging {
+        switch kind {
+        case .openConnect: staging
+        case .openVPN: openVPNStaging
+        }
+    }
+
+    func releaseStagedRunner(at path: String) {
+        for kind in RunnerKind.allCases { staging(of: kind).releaseStagedRunner(at: path) }
+    }
+
+    func isStagedRunnerPath(_ path: String) -> Bool {
+        RunnerKind.allCases.contains { staging(of: $0).isStagedRunnerPath(path) }
+    }
+
+    func removeUnreferencedGenerations() {
+        for kind in RunnerKind.allCases { staging(of: kind).removeUnreferencedGenerations() }
+    }
 }
 
 /// A thread per engine; delayed work on a global queue.

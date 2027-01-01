@@ -153,7 +153,7 @@ struct LeftOutRoutesTests {
         #expect(saved.networkPolicyExtension?.usesGatewayRoutes == false && saved.networkPolicyExtension?.usesGatewayNames == false)
         // Said on the page and in the popover, and only of the next connection.
         #expect(AppModel.noRoute.contains("at its next connection") && LeftOutRoutesDisplay.noRoute.contains("at its next connection"))
-        #expect((AppModel.noRouteWarning(for: saved) == AppModel.noRoute) == LeftOutRoutesDisplay.isAvailable)
+        #expect((h.model.noRouteWarning(for: saved) == AppModel.noRoute) == LeftOutRoutesDisplay.isAvailable)
         #expect((h.model.rowWarning(for: saved)?.contains(AppModel.noRoute) == true) == LeftOutRoutesDisplay.isAvailable)
 
         let again = ProfileEditor(model: h.model, mode: .edit(profile.id))
@@ -165,7 +165,18 @@ struct LeftOutRoutesTests {
         again.usesGatewayNames = true
         #expect(again.tabs.contains(.routes))
         #expect(await again.save())
-        #expect(h.model.profiles == [profile] && AppModel.noRouteWarning(for: profile) == nil)
+        #expect(h.model.profiles == [profile] && h.model.noRouteWarning(for: profile) == nil)
+    }
+
+    @Test("an OpenVPN profile that gets no route says so in a build with its engine only", arguments: [true, false])
+    func openVPNWithoutARoute(hasEngine: Bool) async throws {
+        let plain = try UIFixtures.profile(UIFixtures.nameA)
+        let profile = try VPNProfile(
+            id: plain.id, displayName: plain.displayName, backend: .openVPN, endpoints: plain.endpoints,
+            networkPolicyExtension: NetworkPolicy(excludedRoutes: [], usesGatewayRoutes: false))
+        let h = try await UIHarness.make(profiles: [], openVPN: hasEngine)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        #expect((h.model.noRouteWarning(for: profile) == AppModel.noRoute) == (hasEngine && LeftOutRoutesDisplay.isAvailable))
     }
 
     @Test("switching a route off and on again saves it, then restores the profile exactly as it was")
@@ -216,6 +227,19 @@ struct LeftOutRoutesTests {
         let host = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: .routes))
         host.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
         host.layoutSubtreeIfNeeded()
+    }
+
+    @Test("an OpenVPN profile has the tab in a build that has OpenVPN, and what is set there is saved", arguments: [false, true])
+    func openVPN(hasOpenVPN: Bool) async throws {
+        let profile = try VPNProfile(
+            displayName: "Profile A", backend: .openVPN, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 1_194)])
+        let h = try await UIHarness.make(profiles: [profile], openVPN: hasOpenVPN)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(editor.tabs.contains(.routes) == (hasOpenVPN && LeftOutRoutesDisplay.isAvailable))
+        editor.setCarried(false, prefix("203.0.113.0/24"))
+        #expect(await editor.save())
+        #expect(h.model.profiles.first?.networkPolicyExtension?.excludedRoutes == [prefix("203.0.113.0/24")])
     }
 
     @Test("the tab always says when a change counts, except where routes have no effect")

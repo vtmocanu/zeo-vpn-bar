@@ -227,6 +227,17 @@ struct EngineResultPayloadTests {
         for reason in EngineExitReason.allCases {
             let result = try EngineStatusResult(engineState: .exited, interfaceName: nil, metadata: nil, exitReason: reason, diagnostics: [])
             #expect(try ResultPayloadDecoders.decodeEngineStatus(PayloadEncoders.engineStatusResultPayload(result)) == result)
+            // Only a session with OpenVPN says whether the cleanup is proven,
+            // and there it must.
+            for isProven in [false, true] {
+                let ended = try EngineStatusResult(
+                    engineState: .exited, interfaceName: nil, metadata: nil, exitReason: reason, diagnostics: [], cleanupComplete: isProven)
+                let payload = PayloadEncoders.engineStatusResultPayload(ended, routeSlice: true, openVPN: true)
+                #expect(try ResultPayloadDecoders.decodeEngineStatus(payload, routeSlice: true, openVPN: true) == ended)
+                #expect(throws: (any Error).self) { try ResultPayloadDecoders.decodeEngineStatus(payload, routeSlice: true) }
+            }
+            let without = PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)
+            #expect(throws: (any Error).self) { try ResultPayloadDecoders.decodeEngineStatus(without, routeSlice: true, openVPN: true) }
         }
     }
 

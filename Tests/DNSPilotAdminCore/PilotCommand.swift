@@ -265,7 +265,7 @@ public struct PilotCommand {
     private func show(_ subject: DNSPilotSubject) {
         print("  VPN profile \(subject.profileID.rawValue)")
         print("    gateway  \(subject.endpoint.host), port \(subject.endpoint.port)")
-        print("    pin      \(subject.serverPin.rawValue)")
+        print("    pin      \(subject.serverCheck.rawValue)")
         print("    servers  \(subject.servers.map(\.rawValue).joined(separator: ", "))")
         if !subject.domains.isEmpty { print("    names    \(subject.domains.map(\.rawValue).joined(separator: ", "))") }
         if !subject.profileDomains.isEmpty { print("    yours    \(subject.profileDomains.map(\.rawValue).joined(separator: ", "))   (entered in the profile)") }

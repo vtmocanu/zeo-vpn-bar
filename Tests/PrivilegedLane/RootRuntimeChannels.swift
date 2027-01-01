@@ -23,6 +23,7 @@ final class RootRuntimeChannels: TunnelChannelFactory, @unchecked Sendable {
             case .tunnelStart(let start):
                 try wrapped.send(.tunnelStart(start))
                 recordStart()
+            case .openVPNStart(let start): try wrapped.send(.openVPNStart(start))
             case .stop: try wrapped.send(.stop)
             case .reconnect(let deadline): try wrapped.send(.reconnect(deadline: deadline))
             }

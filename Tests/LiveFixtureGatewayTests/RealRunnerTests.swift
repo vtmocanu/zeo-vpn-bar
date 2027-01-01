@@ -194,7 +194,7 @@ private final class TunnelRun: @unchecked Sendable {
 @Suite("Live fixture: the real runner against slot A", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))
 struct LiveFixtureRealRunnerTests {
     @Test func theRealRunnersLogInAndHoldTheSplitTunnel() throws {
-        let harness = try LiveHarness()
+        let harness = try LiveHarness(limits: patientLimits())
         let auth = try AuthRun()
         try auth.start(port: harness.port, pin: harness.server.pin, password: "fixture-password")
         let cookie: [UInt8]
@@ -224,7 +224,7 @@ struct LiveFixtureRealRunnerTests {
     }
 
     @Test func theRealRunnerReportsAWrongPasswordAsRejected() throws {
-        let harness = try LiveHarness()
+        let harness = try LiveHarness(limits: patientLimits())
         let auth = try AuthRun()
         try auth.start(port: harness.port, pin: harness.server.pin, password: "wrong-password")
         switch try auth.outcome() {
@@ -240,7 +240,7 @@ struct LiveFixtureRealRunnerTests {
 @Suite("Live fixture: the real runner against slot B", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))
 struct LiveFixtureSlotBRealRunnerTests {
     @Test func theSavedPasswordIsUsedAndTheChallengeIsAlwaysAPrompt() throws {
-        let harness = try LiveHarness(slot: .slotB)
+        let harness = try LiveHarness(slot: .slotB, limits: patientLimits())
         let auth = try AuthRun()
         try auth.start(port: harness.port, pin: harness.server.pin, password: "fixture-password")
         let first = try auth.step()
@@ -269,7 +269,7 @@ struct LiveFixtureSlotBRealRunnerTests {
     }
 
     @Test func aWrongAnswerIsRejected() throws {
-        let harness = try LiveHarness(slot: .slotB)
+        let harness = try LiveHarness(slot: .slotB, limits: patientLimits())
         let auth = try AuthRun()
         try auth.start(port: harness.port, pin: harness.server.pin, password: "fixture-password")
         guard case .form(let form) = try auth.step() else { Issue.record("expected the challenge prompt"); return }

@@ -50,6 +50,9 @@ public enum HelperRegistration {
 /// signed helper identity before activation.
 public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable {
     private let connection: NSXPCConnection
+    #if ZEOVPN_OPENVPN
+    private let interruptions = InterruptionCount()
+    #endif
 
     /// `invalidated` is called once the connection can no longer be used.
     public init(
@@ -60,24 +63,51 @@ public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable
             machServiceName: PeerCodeSigningRequirements.machServiceName,
             options: .privileged
         )
+        #if ZEOVPN_OPENVPN
+        connection.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCChannelService.self)
+        #else
         connection.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCService.self)
+        #endif
         // Require the signed helper identity before activation. The setter only
         // accepts the pre-validated requirement value.
         connection.setCodeSigningRequirement(helperRequirement.value)
         connection.invalidationHandler = invalidated
+        #if ZEOVPN_OPENVPN
+        // Ordinary requests go on: the system starts the helper again.
+        connection.interruptionHandler = { [interruptions] in interruptions.add() }
+        #endif
         connection.resume()
     }
 
     public func send(_ request: Data) async throws -> Data {
+        try await call(PrivilegedIPCService.self) { $0.perform(request, withReply: $1) }
+    }
+
+    #if ZEOVPN_OPENVPN
+    public var helperConnection: HelperConnectionNumber { HelperConnectionNumber(interruptions: interruptions.value) }
+
+    public func send(_ request: Data, channel: FileHandle, over connection: HelperConnectionNumber) async throws -> Data {
+        // The helper can still end before the system has told us. No VPN of this
+        // connection is left then: the helper ran them.
+        guard connection.interruptions == interruptions.value else {
+            throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
+        }
+        return try await call(PrivilegedIPCChannelService.self) { $0.perform(request, channel: channel, withReply: $1) }
+    }
+    #endif
+
+    private func call<Service>(
+        _: Service.Type, _ method: (Service, @escaping (Data?, NSError?) -> Void) -> Void
+    ) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             let proxy = connection.remoteObjectProxyWithErrorHandler { error in
                 continuation.resume(throwing: error)
-            } as? PrivilegedIPCService
+            } as? Service
             guard let proxy else {
                 continuation.resume(throwing: PrivilegedHelperClientError.helperUnavailableOrUntrusted)
                 return
             }
-            proxy.perform(request) { data, error in
+            method(proxy) { data, error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else if let data {
@@ -93,4 +123,15 @@ public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable
         connection.invalidate()
     }
 }
+
+#if ZEOVPN_OPENVPN
+/// How often the helper has ended while a connection to it was open.
+private final class InterruptionCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count: UInt64 = 0
+
+    var value: UInt64 { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
+}
+#endif
 #endif

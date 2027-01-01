@@ -2,7 +2,9 @@ import Testing
 import VPNCore
 import VPNRuntime
 
-private let eligible: [RuntimeFailureCause] = [.gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect]
+private let eligible: [RuntimeFailureCause] = [
+    .gatewayUnreachable, .serverNotAnswering, .serverLost, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect,
+]
 
 private let ineligible: [RuntimeFailureCause] = [
     .authenticationRejected, .helperDenied(.leaseIntentNotRecorded), .helperDenied(.helper(.unavailable)),
@@ -10,6 +12,9 @@ private let ineligible: [RuntimeFailureCause] = [
     .cleanupFailed, .credentialStoreFailure(status: -1), .pinMismatch, .samlRequired, .unsupportedForm,
     .runnerUntrusted, .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed,
     .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
+    .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression,
+    .handshakeFailed, .serverEnded,
+    .exclusionUnreadable(range: "a.example.com"),
 ]
 
 private func report(
@@ -35,6 +40,13 @@ func anEstablishedConnectionThatEndsWithAnEligibleCauseIsRetried(cause: RuntimeF
 func aRouteFailureOrAnIncompatibleConnectionStops(cause: RuntimeFailureCause) {
     #expect(decide(report(cause)) == .stop(.causeNotEligible(cause)))
     #expect(decide(report(cause, connectedFor: nil), triesUsed: 1) == .stop(.causeNotEligible(cause)))
+}
+
+/// The server may have ended it on purpose, and both may need a person.
+@Test(arguments: [RuntimeFailureCause.serverEnded, .handshakeFailed])
+func anEndByTheServerIsNotFollowedByAnAutomaticTry(cause: RuntimeFailureCause) {
+    #expect(!ReconnectPolicy.isEligible(cause))
+    #expect(decide(report(cause)) == .stop(.causeNotEligible(cause)))
 }
 
 @Test(arguments: ineligible)
@@ -127,7 +139,18 @@ func twoSignInAttemptsInARollingHourAreTheLimit() {
     #expect(ledger.limit(at: start.advanced(by: .seconds(3_600))) == nil)
 }
 
-@Test(arguments: [RuntimeFailureCause.gatewayUnreachable, .gatewayRouteUnusable, .certificatePassphrase])
+/// It may have got the password.
+@Test func aTryWhoseServerWasLostCountsAsASignIn() {
+    var ledger = ReconnectTryLedger()
+    for _ in 0..<2 {
+        let id = AttemptID()
+        ledger.recordStart(id, at: start)
+        ledger.settle(report(.serverLost, connectedFor: nil, id: id))
+    }
+    #expect(ledger.limit(at: start) == .signInAttempts)
+}
+
+@Test(arguments: [RuntimeFailureCause.gatewayUnreachable, .serverNotAnswering, .gatewayRouteUnusable, .certificatePassphrase])
 func anEndBeforeThePasswordIsRefundedOnlyBeforeAuthenticated(cause: RuntimeFailureCause) {
     func limitAfterTwo(_ end: (inout ReconnectTryLedger, AttemptID) -> Void) -> ReconnectPolicy.HourlyLimit? {
         var ledger = ReconnectTryLedger()

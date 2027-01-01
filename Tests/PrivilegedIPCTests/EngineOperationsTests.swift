@@ -57,6 +57,11 @@ func engineOperationKeyListsAreExact() {
     #expect(PrivilegedIPCOperation.dnsWithdraw.requestPayloadKeys == ["profileID"])
     #expect(PrivilegedIPCOperation.dnsApproval.successResultKeys == ["approvals", "proposal"])
     #expect(PrivilegedIPCOperation.dnsApprove.successResultKeys == ["outcome"] && PrivilegedIPCOperation.dnsWithdraw.successResultKeys == ["outcome"])
+    #expect(PrivilegedIPCOperation.engineStartOpenVPN.requestPayloadKeys == [
+        "attemptID", "capability", "dnsServers", "excludedRoutes", "extraDomains", "gatewayAddress", "gateways", "host", "includedRoutes",
+        "leaseID", "port", "profileID", "transport", "trustDigest", "usesGatewayNames", "usesGatewayRoutes",
+    ])
+    #expect(PrivilegedIPCOperation.engineStartOpenVPN.successResultKeys == ["engineState", "number"])
     #expect(PrivilegedIPCOperation.engineStart.successResultKeys == ["engineState"])
     #expect(PrivilegedIPCOperation.engineStop.successResultKeys == ["engineState"])
     #expect(PrivilegedIPCOperation.engineStatus.successResultKeys == [
@@ -64,12 +69,13 @@ func engineOperationKeyListsAreExact() {
     ])
 }
 
-@Test("engine.reconnect and the approval of names exist only in a route-slice session; every other operation is as its version says")
+@Test("engine.reconnect and the approval of names exist only in a route-slice session, engine.startOpenVPN only in one with OpenVPN; every other operation is as its version says")
 func routeSliceOnlyOperations() {
-    let only: Set<PrivilegedIPCOperation> = [.engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw]
+    let only: Set<PrivilegedIPCOperation> = [.engineReconnect, .engineStartOpenVPN, .dnsApproval, .dnsApprove, .dnsWithdraw]
     let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
     for operation in PrivilegedIPCOperation.allCases {
-        #expect(operation.isAvailable(in: slice))
+        #expect(operation.isAvailable(in: PrivilegedIPCWireContract.openVPNProtocolVersion))
+        #expect(operation.isAvailable(in: slice) == (operation != .engineStartOpenVPN))
         #expect(operation.isAvailable(in: 2) == !only.contains(operation))
         #expect(operation.isAvailable(in: 1) == (operation.introducedInProtocolVersion == 1))
     }
@@ -83,6 +89,12 @@ func routeSliceRequestKeys() {
         let added = Set(operation.requestPayloadKeys(protocolVersion: slice) ?? []).subtracting(operation.requestPayloadKeys ?? [])
         #expect(added == (operation == .engineStart ? ["dnsServers", "excludedRoutes", "extraDomains", "gateways", "includedRoutes",
                                                      "usesGatewayNames", "usesGatewayRoutes"] : []))
+        // A session with OpenVPN has the base's schemas, and one more key.
+        let openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
+        #expect(operation.requestPayloadKeys(protocolVersion: openVPN) == operation.requestPayloadKeys(protocolVersion: slice))
+        let more = Set(operation.successResultKeys(protocolVersion: openVPN) ?? [])
+            .symmetricDifference(operation.successResultKeys(protocolVersion: slice) ?? [])
+        #expect(more == (operation == .engineStatus ? ["cleanupComplete"] : []))
     }
 }
 
@@ -134,10 +146,69 @@ func extraDomains() throws {
     }
 }
 
+@Test("a server is known by its key or by an OpenVPN profile's rules, and one list never has both")
+func serverChecks() throws {
+    let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
+    let digest = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32)))
+    let other = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0b", count: 32)))
+    for check in [ServerCheck.pin(pin), .openVPNTrust(digest)] { #expect(ServerCheck(rawValue: check.rawValue) == check) }
+    for bad in ["", "openvpn-trust-1:", "openvpn-trust-2:" + String(repeating: "0a", count: 32), pin.rawValue + " ", digest.rawValue.uppercased()] {
+        #expect(ServerCheck(rawValue: bad) == nil, "\(bad)")
+    }
+    let server = try VPNEndpoint(host: "vpn.example.com", port: 443)
+    let byRules = try #require(ProfileGateways(endpoints: [server], checks: [.openVPNTrust(digest)]))
+    #expect(byRules.covers(server, .openVPNTrust(digest)) && !byRules.covers(server, .pin(pin)) && !byRules.covers(server, .openVPNTrust(other)))
+    let byKey = try #require(ProfileGateways(endpoints: [server], keys: [pin]))
+    #expect(byKey.covers(server, .pin(pin)) && !byKey.covers(server, .openVPNTrust(digest)) && !byKey.admits(server, .openVPNTrust(digest)))
+    #expect(ProfileGateways(endpoints: [server], checks: [.pin(pin), .openVPNTrust(digest)]) == nil)
+    #expect(ProfileGateways(endpoints: [server], checks: [.openVPNTrust(digest), .openVPNTrust(other)]) == nil)
+    #expect(byKey.narrowed(to: byRules) == nil && byRules.narrowed(to: byKey) == nil)
+}
+
+@Test("an OpenVPN start names all servers of the profile with the rules it gives, its own among them")
+func openVPNGateways() throws {
+    func digest(_ pair: String) throws -> OpenVPNTrustDigest { try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: pair, count: 32))) }
+    let own = try VPNEndpoint(host: "vpn.example.com", port: 1_194), backup = try VPNEndpoint(host: "backup.example.com", port: 1_194)
+    func start(_ gateways: ProfileGateways?) throws -> ProfileGateways? {
+        try EngineStartOpenVPNRequest(
+            profileID: ProfileID(), leaseID: LeaseID(), capability: LeaseCapability(copying: [UInt8](repeating: 1, count: 32)),
+            attemptID: AttemptID(), server: own, transport: .udp, gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
+            trustDigest: digest("0a"), excludedRoutes: [], gateways: gateways).gateways
+    }
+    let all = try #require(ProfileGateways(endpoints: [backup, own], checks: [.openVPNTrust(digest("0a"))]))
+    #expect(try start(all) == all && start(nil) == nil)
+    let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
+    // Another port of a listed host is no server of the profile: nothing sends this client on.
+    for bad in [ProfileGateways(endpoints: [backup], checks: [.openVPNTrust(try digest("0a"))]), ProfileGateways(endpoints: [own], checks: [.openVPNTrust(try digest("0b"))]),
+                ProfileGateways(endpoints: [own], keys: [pin]), ProfileGateways(endpoints: [try VPNEndpoint(host: own.host, port: 443)], checks: [.openVPNTrust(try digest("0a"))])] {
+        #expect(throws: EngineRequestError.invalidGateways) { _ = try start(#require(bad)) }
+    }
+}
+
+@Test("an OpenVPN start takes an IPv4 server and the profile's left-out ranges, and its answer is one number of 32 bytes")
+func openVPNStart() throws {
+    func start(gateway: String, excluded: [String] = []) throws {
+        _ = try EngineStartOpenVPNRequest(
+            profileID: ProfileID(), leaseID: LeaseID(), capability: LeaseCapability(copying: [UInt8](repeating: 1, count: 32)),
+            attemptID: AttemptID(), server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: .udp,
+            gatewayAddress: #require(IPAddressLiteral(rawValue: gateway)),
+            trustDigest: #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32))),
+            excludedRoutes: excluded.map { try #require(IPPrefix(rawValue: $0)) })
+    }
+    try start(gateway: "203.0.113.1", excluded: ["192.0.2.0/24"])
+    #expect(throws: EngineRequestError.unsupportedGateway) { try start(gateway: "2001:db8::1") }
+    #expect(throws: EngineRequestError.invalidExcludedRoutes) { try start(gateway: "203.0.113.1", excluded: ["0.0.0.0/0"]) }
+
+    let number = [UInt8](repeating: 7, count: 32)
+    #expect(try EngineStartOpenVPNResult(engineState: .starting, number: number).number == number)
+    #expect(throws: EngineResultError.invalidNumber) { _ = try EngineStartOpenVPNResult(engineState: .starting, number: number + [7]) }
+    #expect(throws: EngineResultError.invalidEngineState) { _ = try EngineStartOpenVPNResult(engineState: .up, number: number) }
+}
+
 @Test
 func eachOperationRecordsItsIntroducingVersion() {
     for operation in PrivilegedIPCOperation.allCases {
-        let expected: UInt16 = [.engineStart, .engineStatus, .engineStop, .engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw].contains(operation) ? 2 : 1
+        let expected: UInt16 = [.engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw].contains(operation) ? 2 : 1
         #expect(operation.introducedInProtocolVersion == expected, "\(operation.rawValue)")
     }
     #expect(PrivilegedIPCOperation.allCases.allSatisfy {
@@ -234,6 +305,10 @@ func engineResultGrammar() throws {
 
     #expect(throws: EngineResultError.inconsistentStatus) {
         try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: nil, exitReason: .engineCrashed, diagnostics: [])
+    }
+    #expect(throws: EngineResultError.inconsistentStatus) {
+        try EngineStatusResult(
+            engineState: .stopping, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: [], cleanupComplete: true)
     }
     let metadata = try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "198.51.100.7")!, netmask: IPAddressLiteral(rawValue: "255.255.255.255")!),

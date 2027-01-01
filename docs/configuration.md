@@ -56,7 +56,8 @@ routes that its checks allow, and applies the VPN's DNS settings once you have
 which ones, so the lists on the profile's page show what was asked for and what
 was left out. See [Usage](usage.md#profiles). SAML/browser login,
 HIP/CSD, other OpenConnect protocols and arbitrary engine directives are
-unsupported. OpenVPN has no adapter yet.
+unsupported. Only a test build with the OpenVPN engine has an adapter for
+OpenVPN; its profiles come from a file. See [OpenVPN](openvpn.md).
 
 Credentials are not profile fields. The OpenConnect adapter declares login-password and, for a certificate profile, certificate-passphrase slots. The Connect prompt offers opt-in remembering in macOS Keychain. See [Credential Storage](credentials.md).
 

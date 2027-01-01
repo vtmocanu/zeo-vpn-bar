@@ -47,6 +47,10 @@ struct RunnerIdentityAndRequirementTests {
         #expect(try RunnerVerifier.requirementText(for: signed, path: .signed)
             == "anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\""
             + " and identifier \"io.github.vtmocanu.zeo-vpn-bar.openconnect-runner\" and (\(hashes))")
+        // A runner of one kind never passes for the other.
+        let other = try RunnerCodeIdentity(kind: .openVPN, teamID: "ABCDE12345", codeDirectoryHashes: [.x86_64: hashB, .arm64: hashA])
+        #expect(try RunnerVerifier.requirementText(for: other, path: .signed)
+            .contains(" and identifier \"io.github.vtmocanu.zeo-vpn-bar.openvpn-runner\" and "))
         // Both texts compile as code requirements.
         for path in [RunnerVerificationPath.adHoc, .signed] {
             var requirement: SecRequirement?
@@ -265,6 +269,11 @@ struct RunnerIdentityRegistryTests {
             guard RunnerIdentityRegistry.installed == identity, (try? RunnerVerifier.installed()) != nil else {
                 exit(1)
             }
+            // The other kind has a place of its own.
+            guard RunnerIdentityRegistry.identity(of: .openVPN) == nil, (try? RunnerVerifier.installed(.openVPN)) == nil else { exit(2) }
+            let other = try! RunnerCodeIdentity(kind: .openVPN, teamID: nil, codeDirectoryHashes: hashes)
+            RunnerIdentityRegistry.install(other)
+            guard RunnerIdentityRegistry.identity(of: .openVPN) == other, RunnerIdentityRegistry.installed == identity else { exit(3) }
         }
     }
 

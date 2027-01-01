@@ -17,7 +17,7 @@ struct DNSAuthorization: Equatable, Sendable {
     struct Subject: Equatable, Sendable {
         let profileID: ProfileID
         let endpoint: VPNEndpoint
-        let pin: ServerPin
+        let serverCheck: ServerCheck
         let servers: [IPAddressLiteral]
         /// The gateway's names, and apart from them the ones the profile adds.
         let domains: [DNSDomain]
@@ -65,10 +65,11 @@ struct DNSAuthorization: Equatable, Sendable {
     func hasEnded(at instant: ContinuousClock.Instant) -> Bool { expiryInstant.map { instant >= $0 } == true }
 
     /// An activation has one list, which cannot tell a profile's name from the
-    /// gateway's. So it never binds an attempt whose profile adds names.
+    /// gateway's. So it never binds an attempt whose profile adds names. It
+    /// knows only pins, too.
     static func bind(_ read: FixtureActivationRead, subject: Subject, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
-        guard subject.profileDomains.isEmpty, case .active(let activation) = read,
-              let entry = activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
+        guard subject.profileDomains.isEmpty, case .active(let activation) = read, case .pin(let pin) = subject.serverCheck,
+              let entry = activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: pin,
                                                  servers: subject.servers, domains: subject.domains, now: now)
         else { return nil }
         return DNSAuthorization(source: .fixture(owner: activation.owner, entry: entry), expiresAt: activation.expiresAt, subject: subject,
@@ -96,8 +97,9 @@ struct DNSAuthorization: Equatable, Sendable {
     /// Both clocks must be before the expiry; then a fresh read must match.
     func holds(_ read: FixtureActivationRead, now: Int64, at instant: ContinuousClock.Instant) -> Bool {
         guard case .fixture(let owner, let entry) = source, !isExpired(now: now, at: instant),
-              case .active(let activation) = read, activation.owner == owner, activation.expiresAt == expiresAt else { return false }
-        return activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
+              case .active(let activation) = read, activation.owner == owner, activation.expiresAt == expiresAt,
+              case .pin(let pin) = subject.serverCheck else { return false }
+        return activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: pin,
                                       servers: subject.servers, domains: subject.domains, now: now) == entry
     }
 
@@ -138,7 +140,7 @@ struct DNSAuthorization: Equatable, Sendable {
 extension DNSAuthorization.Subject {
     /// Nil when it is outside what a pilot grant can name.
     var pilotSubject: DNSPilotSubject? {
-        DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains, profileDomains: profileDomains)
+        DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverCheck: serverCheck, servers: servers, domains: domains, profileDomains: profileDomains)
     }
 }
 

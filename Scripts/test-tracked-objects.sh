@@ -7,7 +7,7 @@ temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-tracked-test.XXXXXX")"
 trap 'rm -rf "$temporary"' EXIT
 repo="$temporary/repo"
 originals=(Tests/LiveFixtureGatewayTests/OffCooperativePool.swift)
-copies=(Tests/{ProfileStoreTests,VPNRuntimeTests,ZeoVPNBarUITests}/OffCooperativePool.swift)
+copies=(Tests/{OpenVPNChannelTests,OpenVPNEngineTests,ProfileStoreTests,VPNRuntimeTests,ZeoVPNBarUITests}/OffCooperativePool.swift)
 
 fresh() {
     rm -rf "$repo"; git init -q "$repo"

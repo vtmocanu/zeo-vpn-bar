@@ -41,6 +41,16 @@ final class NamesApprovalReview: Identifiable {
     /// moment. It says nothing about the profile at the connect: the user can
     /// have changed it since.
     private(set) var isUnlisted = false
+    /// What the user should know about certificate rules in place of keys.
+    enum RulesNote: Equatable {
+        /// They name no server.
+        case anyServer
+        /// They are not those of the import as it is now. The app has only
+        /// their digest, so it cannot say whether they name a server.
+        case notInFile
+    }
+
+    private(set) var rulesNote: RulesNote?
     @ObservationIgnored private let model: AppModel
     @ObservationIgnored private var isClosed = false
     /// The connection that the shown proposal belongs to.
@@ -166,11 +176,21 @@ final class NamesApprovalReview: Identifiable {
         return !profile.endpoints.contains(names.gateways[0])
     }
 
+    private func rulesNote(_ names: ApprovedNames) -> RulesNote? {
+        guard !names.rules.isEmpty else { return nil }
+        // The connection can be older than the import.
+        guard let trust = model.openVPNRecord(profileID)?.settings.trust, let digest = OpenVPNTrustDigest(trust),
+              names.rules.allSatisfy({ $0 == digest }) else { return .notInFile }
+        if case .authority(_, _, name: nil) = trust { return .anyServer }
+        return nil
+    }
+
     private func marks(in proposal: NamesProposal) -> NewInProposal {
         let profile = model.profiles.first { $0.id == profileID }
         let policy = profile?.networkPolicyExtension
         var listed = NewInProposal.Listed(servers: policy?.dnsServers ?? [], names: policy?.extraDomains ?? [], gateways: profile?.endpoints ?? [])
         if case .openConnect(let settings)? = profile?.backendExtension { listed.keys = settings.serverPins }
+        if let record = model.openVPNRecord(profileID), let digest = OpenVPNTrustDigest(record.settings.trust) { listed.rules = [digest] }
         return NewInProposal(proposal.names, since: keptBefore.map(\.names), profile: listed)
     }
 
@@ -184,6 +204,7 @@ final class NamesApprovalReview: Identifiable {
     private func isShown(_ proposal: NamesProposal, instead shown: NamesProposal) -> Bool {
         proposal.names == shown.names && names(endedBy: proposal) == ending && marks(in: proposal) == new
             && keptBefore.isEmpty != hasEarlier && isForUnlisted(proposal.names) == isUnlisted
+            && rulesNote(proposal.names) == rulesNote
     }
 
     /// Asks again after a yes that did not count.
@@ -197,6 +218,7 @@ final class NamesApprovalReview: Identifiable {
         new = proposal.map(marks(in:)) ?? NewInProposal()
         hasEarlier = !keptBefore.isEmpty
         isUnlisted = proposal.map { isForUnlisted($0.names) } ?? false
+        rulesNote = proposal.flatMap { rulesNote($0.names) }
         phase = proposal.map { .asking($0, note) } ?? .nothingWaits
     }
 
@@ -245,6 +267,10 @@ enum NamesApprovalText {
     static let otherServer = "You approved these names and DNS servers before. This connection asks for them again."
     static let gateways = "The approval counts for all servers of this VPN in this list, with any of the keys in it."
     static let oneGateway = "The approval counts only for the server in this list, with any of the keys in it."
+    static let gatewaysByRules = "The approval counts for all servers of this VPN in this list, as long as the certificate rules of its imported file stay the same."
+    static let oneGatewayByRules = "The approval counts only for the server in this list, as long as the certificate rules of the VPN's imported file stay the same."
+    static let anyServer = "The imported file does not say which name the server's certificate must have. Zeo then accepts any server with a server certificate from the authority in the file, and the approval counts for each of them that answers at an address in this list."
+    static let notInFile = "The certificate rules in this list are not those of the imported file as it is now, so Zeo cannot say whether they name the server. They may accept any server with a certificate from one authority. Choose Cancel and reconnect the VPN: it then uses the file as it is now."
     static let unlisted = "The server and port in this list are not in this VPN's profile now. The approval counts for no other server. If you did not expect this, choose Cancel and ask your VPN administrator."
     static let newMark = "New"
     static let notTogether = "Everything in this list is in earlier approvals of yours. This connection asks for it again."
@@ -283,6 +309,24 @@ enum NamesApprovalText {
             lines.append("This connection \(lines.isEmpty ? "" : "also ")asks for \(list(new.elsewhere)) that you did not approve before and that are not in the profile now, marked “New”. If you did not expect this, ask your VPN administrator first.")
         }
         return lines
+    }
+
+    static func rules(_ note: NamesApprovalReview.RulesNote) -> String {
+        switch note {
+        case .anyServer: anyServer
+        case .notInFile: notInFile
+        }
+    }
+
+    /// Nil when the helper named no servers.
+    static func scope(_ names: ApprovedNames) -> String? {
+        switch (names.gateways.count, names.rules.isEmpty) {
+        case (0, _): nil
+        case (1, true): oneGateway
+        case (1, false): oneGatewayByRules
+        case (_, true): gateways
+        case (_, false): gatewaysByRules
+        }
     }
 
     static func title(_ vpnName: String) -> String { "Use these names with \(vpnName)?" }

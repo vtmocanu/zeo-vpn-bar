@@ -36,7 +36,7 @@ private final class AnsweringTransport: PrivilegedIPCTransport, @unchecked Senda
         case .engineStatus:
             body = .success(PayloadEncoders.engineStatusResultPayload(try EngineStatusResult(
                 engineState: .exited, interfaceName: nil, metadata: nil, exitReason: .networkApplyFailed, diagnostics: []),
-                routeSlice: PrivilegedIPCWireContract.isRouteSlice(selected)))
+                routeSlice: PrivilegedIPCWireContract.isRouteSlice(selected), openVPN: PrivilegedIPCWireContract.hasOpenVPN(selected)))
         case .health:
             body = .success(PayloadEncoders.healthResultPayload(try activeHealth()))
         default: throw CancellationError()

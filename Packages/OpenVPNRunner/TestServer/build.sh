@@ -68,7 +68,7 @@ perl -0pi -e 's{(#ifdef HAVE_NET_IF_UTUN_H\n)(    /\* If dev_node does not start
     "$work/openvpn/src/openvpn/tun.c"
 [[ "$(grep -c '^    open_null(tt);$' "$work/openvpn/src/openvpn/tun.c")" == 1 ]] || fail 'the tunnel code was not changed'
 (cd "$work/openvpn" && step openvpn-configure ./configure --build="$host" --host="$host" \
-    --disable-plugins --disable-management --disable-dependency-tracking --disable-unit-tests \
+    --disable-plugins --enable-management --disable-dependency-tracking --disable-unit-tests \
     OPENSSL_CFLAGS="-I$stack/include" OPENSSL_LIBS="-L$stack/lib -lssl -lcrypto" \
     LZO_CFLAGS="-I$work/prefix/include" LZO_LIBS="-L$work/prefix/lib -llzo2" \
     LZ4_CFLAGS="-I$stack/include" LZ4_LIBS="-L$stack/lib -llz4")

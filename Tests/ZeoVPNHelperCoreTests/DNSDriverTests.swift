@@ -31,7 +31,7 @@ private func activationRead(run: String = runA, pid: Int = 4242, expiresAt: Int6
 
 private let subject = DNSAuthorization.Subject(
     profileID: ProfileID(rawValue: profileText)!, endpoint: try! VPNEndpoint(host: "gateway-a.test", port: 8443),
-    pin: ServerPin(rawValue: pinText)!, servers: serverTexts.map { IPAddressLiteral(rawValue: $0)! },
+    serverCheck: .pin(ServerPin(rawValue: pinText)!), servers: serverTexts.map { IPAddressLiteral(rawValue: $0)! },
     domains: [DNSDomain(rawValue: "a.test")!])
 
 @Suite("DNS authorization binding")
@@ -45,7 +45,7 @@ struct DNSAuthorizationTests {
         #expect(bound.expiresAt == wallNow + 600 && bound.subject.servers.count == 2 && bound.unusedPartners.count == 2 && !bound.isPilot)
         // A fixture has one list, so it cannot say whose name one is: the same names with one from the profile never bind.
         for (domains, own) in [([], ["a.test"]), (["a.test"], ["b.test"])] {
-            var mixed = DNSAuthorization.Subject(profileID: subject.profileID, endpoint: subject.endpoint, pin: subject.pin, servers: subject.servers,
+            var mixed = DNSAuthorization.Subject(profileID: subject.profileID, endpoint: subject.endpoint, serverCheck: subject.serverCheck, servers: subject.servers,
                                                  domains: domains.map { DNSDomain(rawValue: $0)! })
             mixed.profileDomains = own.map { DNSDomain(rawValue: $0)! }
             #expect(DNSAuthorization.bind(activationRead(domains: domains + own), subject: mixed, now: wallNow, at: base) == nil)
@@ -427,7 +427,7 @@ struct DNSDriverTests {
         let rig = try Rig(grant: grant)
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsConfigured })
-        let gateways = try #require(ProfileGateways(endpoints: [entry.endpoint], keys: [entry.serverPin]))
+        let gateways = try #require(ProfileGateways(endpoints: [entry.endpoint], checks: [entry.serverCheck]))
         let yes = try #require(DNSApproval.Yes(entry, gateways: gateways, approvedAt: wallNow))
         rig.decision.set(try decided(.approved([yes])))
         rig.driver.control.approvalChanged()
@@ -632,8 +632,14 @@ struct DNSDriverTests {
     @Test("no readiness by the deadline withdraws the entry")
     func deadline() throws {
         let rig = try Rig(render: false)
+        // Set by the driver itself after a step, so no test thread reads its lifecycle.
+        let isGraded = Locked(false)
+        rig.driver.onLabel = { [weak driver = rig.driver] _ in
+            if let driver, driver.lifecycle.acceptedPolls >= 1 { isGraded.set(true) }
+        }
         rig.start()
-        usleep(400_000)
+        // One look at least, however busy this Mac is, before its time is over.
+        #expect(rig.await { isGraded.value })
         #expect(rig.driver.label == .none)
         rig.clock.advance(.seconds(11))
         #expect(rig.await { rig.driver.label == .dnsFailed })
@@ -650,7 +656,9 @@ struct DNSDriverTests {
 
     @Test("a driver blocked in a poll is fenced at the teardown bound and claims its own cleanup")
     func fencedDriver() throws {
-        let rig = try Rig(scriptBody: { dir in "echo $$ > '\(dir)/pid'\nexec /bin/sleep 30" })
+        let rig = try Rig(scriptBody: { dir in "echo $$ > '\(dir)/pid'\nexec /bin/sleep 120" })
+        // So that the poll's limit does not come first on a busy Mac.
+        rig.clock.stop()
         rig.start()
         let pidFile = rig.directory.appendingPathComponent("pid").path
         #expect(rig.await { FileManager.default.fileExists(atPath: pidFile) })

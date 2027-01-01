@@ -39,7 +39,8 @@ final class RouteSliceStatusSampleLog: @unchecked Sendable {
         }
         var reply: Reply?
         if case .success(let result) = response.body {
-            guard let status = try? ResultPayloadDecoders.decodeEngineStatus(result, routeSlice: true) else {
+            guard let status = try? ResultPayloadDecoders.decodeEngineStatus(
+                result, routeSlice: true, openVPN: PrivilegedIPCWireContract.hasOpenVPN(response.protocolVersion)) else {
                 lock.withLock { unreadable = true }
                 return
             }

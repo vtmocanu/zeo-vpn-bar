@@ -236,6 +236,10 @@ struct CredentialTests {
         #expect(await h.awaitState(a.id) { $0.promptedSlots.contains(FakeEngineAdapter.certificatePassphrase) })
         #expect(!h.model.promptedSlots(a.id).contains { $0.id == Self.login })
         #expect(h.backend.itemCount == 2)
+
+        // OpenVPN's cause for its own key does the same.
+        h.model.runtimeStates[a.id] = .failed(.keyPassphrase)
+        #expect(h.model.replaceableSlots(a.id) == [FakeEngineAdapter.certificatePassphrase])
     }
 
     @Test("a withdrawn Connect does not change the Remember selection of a newer replacement")

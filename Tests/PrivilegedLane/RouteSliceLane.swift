@@ -143,7 +143,8 @@ final class RouteSliceStatusRecorder: @unchecked Sendable {
     func observe(_ body: Data) throws {
         let response = try WireEnvelopeCodec.decodeResponseFrame(body)
         guard response.operation == .engineStatus, case .success(let result) = response.body else { return }
-        let status = try ResultPayloadDecoders.decodeEngineStatus(result, routeSlice: true)
+        let status = try ResultPayloadDecoders.decodeEngineStatus(
+                result, routeSlice: true, openVPN: PrivilegedIPCWireContract.hasOpenVPN(response.protocolVersion))
         record(up: status.engineState == .up, interface: status.interfaceName?.rawValue, report: status.network)
         lock.withLock {
             if let failure = status.network?.failure { networkFailure = failure }

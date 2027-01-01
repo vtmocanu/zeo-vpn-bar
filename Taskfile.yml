@@ -29,8 +29,8 @@
 #   suites have finite readiness waits (30 s) that host CPU contention
 #   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
 #   trade a trustworthy verdict for speed.
-# - One scratch path per build variant: .build (default flags), .build/live-xpc
-#   and .build/tsan. SwiftPM recompiles everything when the
+# - One scratch path per build variant: .build (default flags), .build/live-xpc,
+#   .build/openvpn and .build/tsan. SwiftPM recompiles everything when the
 #   flags of a scratch path change, so variants that share one path make each
 #   gate rebuild what the last one had built.
 # - Swift is called as Scripts/native-swift/swift, by path. It picks the build
@@ -133,18 +133,25 @@ tasks:
       - Scripts/build-openvpn.sh
 
   test:openvpn-runner:
-    desc: Run the tests of the OpenVPN runner, which no app contains yet, against a server on this Mac
+    desc: Run the tests of the OpenVPN runner, which no normal build contains yet, against a server on this Mac
     cmds:
       - task: deps:openvpn
       - |
         set -eu
         server="$(Packages/OpenVPNRunner/TestServer/build.sh)"
         ZEO_OPENVPN_TEST_SERVER="$server" Scripts/native-swift/swift test --package-path Packages/OpenVPNRunner
+      - Scripts/native-swift/swift build --package-path Packages/OpenVPNRunner --product OpenVPNRunner
+      - Scripts/check-openvpn-runner.sh Packages/OpenVPNRunner/.build/debug/OpenVPNRunner
+      - |
+        if Scripts/check-openvpn-runner.sh Scripts/check-openvpn-runner.sh 2>/dev/null; then
+            echo 'error: the runner check accepts a file that is no program' >&2
+            exit 1
+        fi
 
   test:
     desc: Run the unit tests
-    # At most 32 at once by default. Unbounded,
-    # the test process was seen with descriptor 1046. OpenConnect waits with
+    # At most 32 at once by default, here and in test:openvpn. Unbounded, the
+    # test process was seen with descriptor 1046. OpenConnect waits with
     # select(), which takes none from 1024 on: the suspected cause of tests that
     # did not reach the local gateway now and then. No failing call was seen.
     cmds:
@@ -172,6 +179,12 @@ tasks:
     cmds:
       - task: deps:openconnect
       - Scripts/native-swift/swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
+
+  test:openvpn:
+    desc: Build with the OpenVPN switch, and run the suites that the switch changes
+    cmds:
+      - task: deps:openconnect
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/openvpn -Xswiftc -DZEOVPN_OPENVPN --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenVPNEngineTests|OpenVPNImportTests|OpenVPNChannelTests|ZeoVPNBarUITests|AppControlTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
@@ -249,7 +262,7 @@ tasks:
       - Scripts/renew-app-profile.sh {{if eq (.UPDATE | default "0") "1"}}--update{{end}}
 
   app:build-live:
-    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only)
+    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_OPENVPN=1 or proof for a test build with the OpenVPN engine)
     cmds:
       - Scripts/build-live-app.sh
 

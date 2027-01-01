@@ -11,6 +11,31 @@ import PrivilegedIPC
 /// mismatch.
 public protocol PrivilegedIPCTransport: Sendable {
     func send(_ request: Data) async throws -> Data
+    /// The connection that the next request goes over.
+    var helperConnection: HelperConnectionNumber { get }
+    /// Sends a request with a descriptor, only on a session whose version has
+    /// ``PrivilegedIPCChannelService``, and only over the connection on which
+    /// that version was agreed: to a helper without the method it would end the
+    /// connection and every VPN on it. The descriptor stays the caller's.
+    func send(_ request: Data, channel: FileHandle, over connection: HelperConnectionNumber) async throws -> Data
+}
+
+/// Which connection it is, and to which run of the helper: the system can carry
+/// on with the same connection after the helper ended, perhaps to another one.
+public struct HelperConnectionNumber: Equatable, Sendable {
+    public var opened: UInt64 = 0
+    public var interruptions: UInt64 = 0
+}
+
+extension PrivilegedIPCTransport {
+    /// For a transport that has one connection, to one helper, for its whole
+    /// life.
+    public var helperConnection: HelperConnectionNumber { HelperConnectionNumber() }
+
+    /// A transport that cannot carry a descriptor sends nothing.
+    public func send(_ request: Data, channel: FileHandle, over connection: HelperConnectionNumber) async throws -> Data {
+        throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
+    }
 }
 
 /// Errors surfaced by `PrivilegedHelperClient`.

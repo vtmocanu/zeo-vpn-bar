@@ -1,5 +1,6 @@
 @testable import EngineRunnerProtocol
 import Foundation
+import PrivilegedIPC
 import PrivilegedIPCCodec
 import Testing
 import VPNCore
@@ -330,6 +331,48 @@ struct RunnerFrameCodecGoldenTests {
         #expect(deadline == 17)
         for body in ["{}", "{\"deadline\":17}", "{\"deadline\":\"017\"}", "{\"deadline\":\"-1\"}", "{\"deadline\":\"18446744073709551616\"}"] {
             #expect(throws: RunnerProtocolError.self) { _ = try decodeTunnelCommand(envelope("reconnect", body)) }
+        }
+    }
+
+    @Test
+    func openVPNStart() throws {
+        let start = try OpenVPNStartCommand(
+            server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: .tcp,
+            gatewayAddress: #require(IPAddressLiteral(rawValue: "192.0.2.10")),
+            leaseID: #require(LeaseID(rawValue: "11111111-1111-4111-8111-111111111111")),
+            attemptID: #require(AttemptID(rawValue: "22222222-2222-4222-8222-222222222222")),
+            number: [UInt8](repeating: 0, count: 32),
+            trustDigest: #require(OpenVPNTrustDigest(rawValue: "openvpn-trust-1:" + String(repeating: "0a", count: 32))))
+        let good = [
+            "attemptID": "\"22222222-2222-4222-8222-222222222222\"", "gatewayAddress": "\"192.0.2.10\"", "host": "\"vpn.example.com\"",
+            "leaseID": "\"11111111-1111-4111-8111-111111111111\"", "number": "\"" + String(repeating: "A", count: 43) + "\"",
+            "port": "1194", "transport": "\"tcp-client\"", "trustDigest": "\"openvpn-trust-1:" + String(repeating: "0a", count: 32) + "\"",
+        ]
+        func frame(_ members: [String: String]) -> String {
+            envelope("openVPNStart", "{" + members.sorted { $0.key < $1.key }.map { "\"\($0.key)\":\($0.value)" }.joined(separator: ",") + "}")
+        }
+        #expect(text(try RunnerFrameCodec.encode(TunnelRunnerCommand.openVPNStart(start))) == frame(good))
+        let command = try decodeTunnelCommand(frame(good))
+        guard case .openVPNStart(let decoded) = consume command else {
+            Issue.record("expected openVPNStart")
+            return
+        }
+        #expect(decoded == start)
+
+        let wrong: [(String, String)] = [
+            ("attemptID", "\"x\""), ("gatewayAddress", "\"2001:db8::1\""), ("host", "\"a b\""), ("leaseID", "null"),
+            ("number", "\"" + String(repeating: "A", count: 42) + "\""), ("port", "0"), ("port", "\"1194\""),
+            ("transport", "\"tcp\""), ("trustDigest", "\"openvpn-trust-1:00\""), ("cookie", "\"x\""),
+        ]
+        for (key, value) in wrong {
+            var members = good
+            members[key] = value
+            #expect(throws: RunnerProtocolError.invalidBody) { _ = try decodeTunnelCommand(frame(members)) }
+        }
+        for key in good.keys {
+            var members = good
+            members[key] = nil
+            #expect(throws: RunnerProtocolError.invalidBody) { _ = try decodeTunnelCommand(frame(members)) }
         }
     }
 

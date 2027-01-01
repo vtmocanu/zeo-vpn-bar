@@ -183,6 +183,32 @@ struct NamesApprovalTests {
         #expect(NamesApprovalText.new(NewInProposal(), hasEarlier: true, isInUse: false) == [NamesApprovalText.notTogether])
     }
 
+    @Test("an OpenVPN profile's certificate rules are shown in place of keys, and marked when they are new")
+    func certificateRules() async throws {
+        func digest(_ pair: String) throws -> OpenVPNTrustDigest { try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: pair, count: 32))) }
+        let server = try VPNEndpoint(host: "vpn.example.com", port: 1_194), old = try digest("0a"), new = try digest("0b")
+        var kept = try Self.proposal(gateways: [server]).names, asked = kept
+        (kept.rules, asked.rules) = ([old], [new])
+        let marks = NewInProposal(asked, since: [kept], profile: .init(gateways: [server], rules: [new]))
+        #expect(marks.rules == [new] && marks.inProfile == [.rules] && marks.elsewhere.isEmpty && !marks.isEmpty)
+        #expect(NewInProposal(asked, since: [kept], profile: .init(gateways: [server])).elsewhere == [.rules])
+        #expect(NewInProposal(kept, since: [kept], profile: .init()).isEmpty)
+        #expect(NamesApprovalText.new(marks, hasEarlier: true, isInUse: false)
+            == ["The profile of this VPN has certificate rules that you did not approve before, marked “New”. If you did not add or trust them, choose Cancel."])
+        // What the window says the approval is for.
+        #expect(NamesApprovalText.scope(asked) == NamesApprovalText.oneGatewayByRules)
+        asked.gateways.append(try VPNEndpoint(host: "backup.example.com", port: 1_194))
+        #expect(NamesApprovalText.scope(asked) == NamesApprovalText.gatewaysByRules)
+        #expect(try NamesApprovalText.scope(Self.proposal(gateways: [server], keys: [Self.pin(1)]).names) == NamesApprovalText.oneGateway)
+        #expect(try NamesApprovalText.scope(Self.proposal().names) == nil)
+        // From the helper's answer.
+        let names = try DNSApprovalNames(servers: asked.servers, gatewayDomains: asked.gatewayNames, profileDomains: asked.addedNames)
+        let gateways = try #require(ProfileGateways(endpoints: asked.gateways, checks: [.openVPNTrust(new)])), token = try Self.proposal().token
+        let result = DNSApprovalResult(approvals: [], proposal: .init(digest: token, names: names, gateways: gateways, reason: .first, inUse: false))
+        let reading = try await HelperNamesApproval(helper: Kept(reading: .success(result))).read(for: ProfileID())
+        #expect(reading.waiting?.names == asked && asked.keys.isEmpty)
+    }
+
     @Test("the window marks by the helper's list, and says when its only server is not in the profile at this moment")
     func marksInTheWindow() async throws {
         let b = try await Self.bench(nil)

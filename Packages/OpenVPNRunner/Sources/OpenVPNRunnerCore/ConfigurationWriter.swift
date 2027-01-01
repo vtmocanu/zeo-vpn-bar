@@ -1,7 +1,7 @@
 import VPNCore
 
 public enum OpenVPNConfigurationError: Error, Equatable {
-    case serverAddress, certificate, key, serverName, fingerprint, cipherNotAllowed, timing, packetSize, tooLarge
+    case serverAddress, certificate, key, serverName, fingerprint, cipherNotAllowed, timing, packetSize, route, signIn, tooLarge
 }
 
 /// Writes the library's configuration from typed settings. Each option has one
@@ -42,6 +42,13 @@ enum ConfigurationWriter {
     static func publicLines(_ start: borrowing OpenVPNStart) throws -> [String] {
         guard start.address.family == .ipv4, start.port != 0 else { throw OpenVPNConfigurationError.serverAddress }
         guard start.allowsCBC || !start.cipher.isCBC else { throw OpenVPNConfigurationError.cipherNotAllowed }
+        // The library sends a code only once if it had a password to forget.
+        // For the answer to a question, the C part gives it one.
+        let sizes = (
+            password: start.password.withOptionalBytes(\.count), code: start.code.withOptionalBytes(\.count),
+            question: start.question.withOptionalBytes(\.count))
+        guard sizes.code == 0 || (start.username != nil && (sizes.password > 0) != (sizes.question > 0)),
+              sizes.question == 0 || sizes.code > 0 else { throw OpenVPNConfigurationError.signIn }
         var lines = [
             "client", "dev tun", "nobind",
             "remote \(start.address.rawValue) \(start.port) \(start.transport.rawValue)",
@@ -51,7 +58,11 @@ enum ConfigurationWriter {
         ]
         lines += try trustLines(start.trust)
         if start.username != nil { lines.append("auth-user-pass") }
-        if start.forgetsPassword { lines.append("auth-nocache") }
+        // The library keeps a code until the server gives a token, and would
+        // send it again at a retry, a reconnect and a renewal of the keys. This
+        // makes it drop the password after the first time, and without one it
+        // ends before it writes anything.
+        if start.forgetsPassword || start.code != nil { lines.append("auth-nocache") }
         if let compression = start.compression { lines.append(compression.rawValue) }
         lines += try timingLines(start.timing)
         if let mtu = start.tunnelMTU {
@@ -60,6 +71,9 @@ enum ConfigurationWriter {
         }
         if let mssfix = start.mssfix {
             lines.append("mssfix \(mssfix.size)" + (mssfix.measure == .packet ? "" : " \(mssfix.measure.rawValue)"))
+        }
+        guard (start.routes + start.excludedRoutes).allSatisfy(OpenVPNSettings.isAllowedRoute) else {
+            throw OpenVPNConfigurationError.route
         }
         lines += start.routes.map { routeLine($0, target: "vpn_gateway") }
         lines += start.excludedRoutes.map { routeLine($0, target: "net_gateway") }
@@ -116,10 +130,16 @@ enum ConfigurationWriter {
     }
 
     private static func timingLines(_ timing: OpenVPN.Timing) throws -> [String] {
-        try [("ping", timing.ping), ("ping-restart", timing.pingRestart), ("reneg-sec", timing.renegotiate)]
-            .compactMap { name, value in
+        // The library's own 40 seconds would end a tunnel that nobody uses
+        // again and again when neither the file nor the server asks for pings.
+        // 0 leaves that case to the runner's watch.
+        try [
+            ("ping", timing.ping, OpenVPN.Timing.pingRange), ("ping-restart", timing.pingRestart ?? 0, OpenVPN.Timing.pingRestartRange),
+            ("reneg-sec", timing.renegotiate, OpenVPN.Timing.renegotiateRange),
+        ]
+            .compactMap { name, value, range in
                 guard let value else { return nil }
-                guard value <= 604_800 else { throw OpenVPNConfigurationError.timing }
+                guard range.contains(value) else { throw OpenVPNConfigurationError.timing }
                 return "\(name) \(value)"
             }
     }

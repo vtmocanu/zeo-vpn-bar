@@ -72,7 +72,7 @@ struct PromptClaimStagingTests {
             profileStore: h.profileStore, credentialStore: store, helper: h.helper,
             clock: h.clock, timeouts: .default, observer: nil
         ))
-        let attempt = try await runtime.connect(profile: a, adapter: h.adapter, promptingFor: [])
+        let attempt = try await runtime.connect(profile: a, adapter: h.adapter, signIn: h.adapter.plainSignIn(a), promptingFor: [])
         let claim = try await runtime.claimPrompt(attemptID: attempt, displayed: both)
 
         let binding = CredentialBinding(profile: a)
