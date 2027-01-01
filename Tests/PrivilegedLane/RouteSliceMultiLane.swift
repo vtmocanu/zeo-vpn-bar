@@ -197,14 +197,21 @@ final class RootRouteSliceMulti {
                 Thread.sleep(forTimeInterval: 0.025)
             }
         }
-        try wait(.seconds(60), "start-neither-refused-nor-made") { relay.hasConnected || relay.terminalProgress != nil || relay.hasFailed }
-        guard !relay.hasConnected, relay.terminalProgress == .failed else { throw journeyFailure("start-not-refused", relay) }
-        try relay.finish(expectedAgentFailure: true)
-        try wait(.seconds(15), "refused-agent-remained") { try agent.child.poll() != nil }
-        try wait(.seconds(30), "refused-gateway-remained") { try gateway.child.poll() != nil }
-        guard environment.processes.launched.count == launchesBefore, resources.interfaceNames.count == interfacesBefore else {
-            throw journeyFailure("refused-start-left-something", relay)
+        do {
+            try wait(.seconds(60), "start-neither-refused-nor-made") { relay.hasConnected || relay.terminalProgress != nil || relay.hasFailed }
+            guard !relay.hasConnected, relay.terminalProgress == .failed else { throw journeyFailure("start-not-refused", relay) }
+            try relay.finish(expectedAgentFailure: true)
+            try wait(.seconds(15), "refused-agent-remained") { try agent.child.poll() != nil }
+            try wait(.seconds(30), "refused-gateway-remained") { try gateway.child.poll() != nil }
+            guard environment.processes.launched.count == launchesBefore, resources.interfaceNames.count == interfacesBefore else {
+                throw journeyFailure("refused-start-left-something", relay)
+            }
+        } catch {
+            reportGatewayEnding(gateway)
+            throw error
         }
+        // A gateway that ended too early can look like a start that was refused.
+        if participant.recorder.startRefusal == nil { reportGatewayEnding(gateway) }
         relay.invalidate()
         participant.agent = nil; participant.relay = nil; participant.gateway = nil; participant.ready = nil
         return participant.recorder.startRefusal
