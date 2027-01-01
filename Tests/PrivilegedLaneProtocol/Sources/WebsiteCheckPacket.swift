@@ -39,10 +39,14 @@ public struct WebsiteCheckPacket: Equatable, Sendable {
     /// Empty when it could not be read, or is IPv6.
     public let destination: [UInt8]
     public let content: Content
-    public let name: Name?
+    /// Each once.
+    public let names: [Name]
+    /// A packet to port 53 that does not hold its question whole. A name can be in
+    /// two packets, and neither shows it.
+    public let isInParts: Bool
 
-    public init(destination: [UInt8], content: Content, name: Name? = nil) {
-        (self.destination, self.content, self.name) = (destination, content, name)
+    public init(destination: [UInt8], content: Content, names: [Name] = [], isInParts: Bool = false) {
+        (self.destination, self.content, self.names, self.isInParts) = (destination, content, names, isInParts)
     }
 }
 
@@ -74,11 +78,12 @@ public struct WebsiteCheckReader: Sendable {
 
     public func read(_ frame: [UInt8], link: NetworkSpikeCaptureLink) -> Reading {
         // Looked for first: also a packet that cannot be read can hold a name.
-        let found = name(in: frame)
-        func reading(_ destination: [UInt8], _ content: WebsiteCheckPacket.Content, isQuestion: Bool = false) -> Reading {
-            var name = found
-            if isQuestion, case .mentioned(let text) = found { name = .asked(text) }
-            return .packet(WebsiteCheckPacket(destination: destination, content: content, name: name))
+        let found = ownNames(in: frame)
+        func reading(_ destination: [UInt8], _ content: WebsiteCheckPacket.Content, isQuestion: Bool = false, isInParts: Bool = false) -> Reading {
+            let names = found.map { name -> WebsiteCheckPacket.Name in
+                if isQuestion, case .mentioned(let text) = name { .asked(text) } else { name }
+            }
+            return .packet(WebsiteCheckPacket(destination: destination, content: content, names: names, isInParts: isInParts))
         }
         /// To a resolver, by the ports behind an IP header.
         func isQuestion(_ transport: UInt8, _ ports: Int) -> Bool {
@@ -87,23 +92,43 @@ public struct WebsiteCheckReader: Sendable {
         // Asking the local network for an address gives it away as well.
         if link == .ethernet, frame.count >= 42, frame[12] == 8, frame[13] == 6 {
             let target = Array(frame[38..<42])
-            return found != nil || Self.isOfTheCase(target) ? reading(target, .other) : .unrelated
+            return !found.isEmpty || Self.isOfTheCase(target) ? reading(target, .other) : .unrelated
         }
         guard case .ip(let start, let version) = NetworkSpikeCapturedPacket.network(frame, link: link) else {
-            return found == nil ? .unreadable : reading([], .other)
+            return found.isEmpty ? .unreadable : reading([], .other)
         }
         // The filter has no IPv6 address, so this is a question.
         if version == 6 {
-            return found == nil ? .unrelated : reading([], .other, isQuestion: frame.count > start + 6 && isQuestion(frame[start + 6], start + 40))
+            guard frame.count >= start + 40 else { return found.isEmpty ? .unrelated : reading([], .other) }
+            let isToResolver = isQuestion(frame[start + 6], start + 40)
+            let end = start + 40 + Int(NetworkSpikeDNS.word(frame, start + 4))
+            let isCut = isToResolver && isInParts(frame, frame[start + 6], from: start + 40, to: end)
+            return !found.isEmpty || isCut ? reading([], .other, isQuestion: isToResolver, isInParts: isCut) : .unrelated
         }
         let header = Int(frame[start] & 15) * 4
-        guard header >= 20, frame.count >= start + header else { return found == nil ? .unreadable : reading([], .other) }
+        guard header >= 20, frame.count >= start + header else { return found.isEmpty ? .unreadable : reading([], .other) }
         let destination = Array(frame[(start + 16)..<(start + 20)])
-        guard found != nil || Self.isOfTheCase(destination) else { return .unrelated }
         // A later part of a packet has no ports.
-        let isFirst = NetworkSpikeDNS.word(frame, start + 6) & 0x1fff == 0
+        let part = NetworkSpikeDNS.word(frame, start + 6), end = start + Int(NetworkSpikeDNS.word(frame, start + 2))
+        let isToResolver = part & 0x1fff == 0 && isQuestion(frame[start + 9], start + header)
+        // The capture sees a later part only if its address is the case's.
+        let isCut = isToResolver && (part & 0x2000 != 0 || isInParts(frame, frame[start + 9], from: start + header, to: end))
+        guard !found.isEmpty || isCut || Self.isOfTheCase(destination) else { return .unrelated }
         return reading(destination, tcp(frame, start: start, header: header).map { .tcp($0) } ?? .other,
-                       isQuestion: isFirst && isQuestion(frame[start + 9], start + header))
+                       isQuestion: isToResolver, isInParts: isCut)
+    }
+
+    /// Whether the packet was not captured to its end or, over TCP, its data is
+    /// anything else than whole messages, each with its length in front.
+    private func isInParts(_ frame: [UInt8], _ transport: UInt8, from begin: Int, to end: Int) -> Bool {
+        if frame.count < end { return true }
+        // A length that ends before the data begins is none: a capture can show 0 there.
+        guard transport == 6 else { return end < begin + 8 }
+        guard frame.count > begin + 12 else { return true }
+        var next = begin + Int(frame[begin + 12] >> 4) * 4
+        guard end >= next else { return true }
+        while next + 2 <= end { next += 2 + Int(NetworkSpikeDNS.word(frame, next)) }
+        return next != end
     }
 
     /// Nil when it is no TCP, a part of a packet, or not whole up to its data.
@@ -121,13 +146,15 @@ public struct WebsiteCheckReader: Sendable {
 
     /// Whole labels, in any case. A name in front of it or a domain behind it does
     /// not hide it.
-    private func name(in frame: [UInt8]) -> WebsiteCheckPacket.Name? {
+    private func ownNames(in frame: [UInt8]) -> [WebsiteCheckPacket.Name] {
         let lowered = frame.map { (65...90).contains($0) ? $0 + 32 : $0 }
-        return names.first { entry in
+        let found = names.filter { entry in
             guard !entry.labels.isEmpty, lowered.count >= entry.labels.count else { return false }
             return (0...(lowered.count - entry.labels.count)).contains { start in
                 lowered[start] == entry.labels[0] && lowered[start..<(start + entry.labels.count)].elementsEqual(entry.labels)
             }
-        }?.name
+        }.map(\.name)
+        // Backwards has several entries.
+        return found.enumerated().filter { !found[..<$0.offset].contains($0.element) }.map(\.element)
     }
 }
