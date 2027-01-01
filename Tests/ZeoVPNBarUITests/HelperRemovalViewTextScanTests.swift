@@ -15,7 +15,7 @@ struct HelperRemovalViewTextScanTests {
 
     /// Text views in the section that do not render a model-chosen line.
     static func unchosenText(_ section: String) -> [String] {
-        let regex = try! NSRegularExpression(pattern: #"Text\((?!verbatim:\s*(lines\.headline|detail)\))[^\n]*"#)
+        let regex = try! NSRegularExpression(pattern: #"Text\((?!verbatim:\s*(headline|detail)\))[^\n]*"#)
         let range = NSRange(section.startIndex..., in: section)
         return regex.matches(in: section, range: range).compactMap { Range($0.range, in: section).map { String(section[$0]) } }
     }
@@ -27,6 +27,9 @@ struct HelperRemovalViewTextScanTests {
             .appendingPathComponent("Sources/ZeoVPNBar/Views/ProfileDetailView.swift")
         let section = try #require(Self.section(in: try String(contentsOf: url, encoding: .utf8)))
         #expect(section.contains("model.leaseCleanupLines("))
+        // The only things those two names can be.
+        #expect(section.components(separatedBy: "headline =").count == 2 && section.contains("if let headline = lines.headline {"))
+        #expect(section.components(separatedBy: "detail in").count == 2 && section.contains("ForEach(Array(lines.details.enumerated()), id: \\.offset) { _, detail in"))
         #expect(Self.unchosenText(section) == [])
     }
 
@@ -37,7 +40,7 @@ struct HelperRemovalViewTextScanTests {
             var body: some View {
                 Text("The helper lease of the last connection was not released.")
                 Text(verbatim: UIText.cleanupFailure(failure))
-                Text(verbatim: lines.headline)
+                Text(verbatim: headline)
             }
         }
 
