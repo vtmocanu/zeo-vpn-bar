@@ -4204,6 +4204,37 @@ class DNSFixtureTests(CheckTests):
                 self.assertEqual(items[self.CHECKS[0]][0], "fail", items)
                 self.assertIn(fragment, items[self.CHECKS[0]][1])
 
+    def test_a_stray_receipt_during_the_look_at_the_receipts_fails_the_lookup(self):
+        # The reader thread adds both receipts after the look at the fault and
+        # before the next one. The second reading of the clock after the lookup
+        # lies there.
+        def setup(fixture):
+            host, readings = fixture.host, []
+            lookup, monotonic = host.lookup, host.monotonic
+
+            def first_lookup(name, query):
+                if host.lookup_count == 0:
+                    readings.append(query.partition(".")[0])
+                return lookup(name, query)
+
+            def reading():
+                if readings:
+                    readings.append(None)
+                    if len(readings) == 3:
+                        session, nonce = fixture.runner.session, readings[0]
+                        readings.clear()
+                        session.receipts.append(("A", "n" + "f" * 16))
+                        session.receipt_fault = "a receipt from A for a nonce never asked"
+                        session.receipts.append(("A", nonce))
+                return monotonic()
+
+            host.lookup, host.monotonic = first_lookup, reading
+
+        fixture, code, items = self.run_dns("no receipt", setup=setup)
+        self.assertNotEqual(code, runner.EXIT_PASS, fixture.output)
+        self.assertEqual(items[self.CHECKS[0]][0], "fail", items)
+        self.assertIn("a receipt from A for a nonce never asked", items[self.CHECKS[0]][1])
+
     def test_a_stray_receipt_after_a_passed_lookup_still_fails_delivery(self):
         fixture, code, items = self.run_dns("late stray receipt")
         self.assertEqual(items[self.CHECKS[0]][0], "pass", items)

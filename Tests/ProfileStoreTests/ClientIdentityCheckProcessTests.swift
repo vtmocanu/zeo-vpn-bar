@@ -135,6 +135,8 @@ struct ClientIdentityCheckProcessTests {
         process.arguments = arguments
         let (source, result) = (Pipe(), Pipe())
         (process.standardInput, process.standardOutput, process.standardError) = (source, result, FileHandle.nullDevice)
+        // If it ended early, the write fails here and does not end the test run.
+        try #require(fcntl(source.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0)
         try process.run()
         try source.fileHandleForWriting.write(contentsOf: input)
         try source.fileHandleForWriting.close()
@@ -216,8 +218,8 @@ struct ClientIdentityCheckProcessTests {
         process.arguments = arguments
         let pipe = Pipe()
         process.standardInput = pipe
+        try #require(fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0)
         try process.run()
-        _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         try? pipe.fileHandleForWriting.write(contentsOf: input)
         try? pipe.fileHandleForWriting.close()
         process.waitUntilExit()

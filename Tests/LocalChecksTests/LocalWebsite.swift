@@ -58,8 +58,6 @@ final class LocalServer: @unchecked Sendable {
     }
 
     private func answer(_ peer: Int32, _ parts: [String], _ after: After) {
-        var on: Int32 = 1
-        setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         var limit = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         readRequest(peer)

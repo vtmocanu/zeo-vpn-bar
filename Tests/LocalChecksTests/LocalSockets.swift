@@ -13,6 +13,11 @@ final class LocalSocket: @unchecked Sendable {
 
     init(type: Int32) throws {
         descriptor = socket(AF_INET, type, 0)
+        // Here, because each accepted connection inherits it. Once its caller
+        // has hung up it can no longer be set, and the next write would end
+        // the whole test process without a word.
+        var on: Int32 = 1
+        let isQuiet = setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
@@ -25,7 +30,7 @@ final class LocalSocket: @unchecked Sendable {
             }
         }
         port = UInt16(bigEndian: address.sin_port)
-        guard descriptor >= 0, isBound else { throw POSIXError(.EADDRNOTAVAIL) }
+        guard descriptor >= 0, isQuiet, isBound else { throw POSIXError(.EADDRNOTAVAIL) }
     }
 
     deinit { close(descriptor) }

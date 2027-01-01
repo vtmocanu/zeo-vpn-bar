@@ -495,9 +495,15 @@ struct DemoModeTests {
         await w.shown.turnOn()
         let demo = w.shown.model
         #expect(await eventually { demo.runtimeStates.values.count { $0.isConnected } == 2 && demo.runtimeStates.values.count { $0.isWaiting } == 2 })
-        let before = try await Self.pictures(w.shown)
+        let office = try Self.id("Office", in: demo)
+        #expect(await eventually { if case .failed? = demo.runtimeStates[office] { true } else { false } })
+        // The popover's line about shared addresses comes 2 seconds after both are connected.
+        #expect(await eventually { demo.routeOverlaps.count == 1 && demo.popoverDisplay.sameAddresses != nil })
+        let before = try await Self.pictures(w.shown), display = demo.popoverDisplay
         try await change("First", connects: true)
         let after = try await Self.pictures(w.shown)
+        // Names what changed, where the picture gives only its size.
+        #expect(demo.popoverDisplay == display)
         for (surface, picture) in before { #expect(after[surface] == picture, "\(surface)") }
 
         w.shown.turnOff()

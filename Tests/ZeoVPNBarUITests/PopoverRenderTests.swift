@@ -401,6 +401,13 @@ struct PopoverRenderTests {
         #expect(filled.fieldErrors.isEmpty && filled.draft.addedRoutes.count == 2 && filled.addedNames.count == 2)
         try write(filled, "routes-tab-filled")
         try write(filled, "routes-tab-small", small)
+        let off = editor()
+        for row in off.routesDisplay.rows { off.setCarried(false, row.route) }
+        #expect(!off.routesDisplay.rows.isEmpty && off.routesDisplay.rows.allSatisfy { $0.offMeaning != nil })
+        try write(off, "routes-tab-off")
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try Self.write(InfoText(paragraphs: off.routesDisplay.routesInfo), "routes-tab-info", appearance, size: NSSize(width: 340, height: 300))
+        }
         let wrong = editor()
         wrong.typedRoute = "vpn.example.com"
         wrong.addTypedRoute()

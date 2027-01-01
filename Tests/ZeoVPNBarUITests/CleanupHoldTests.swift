@@ -37,8 +37,11 @@ struct CleanupHoldTests {
         #expect(h.model.connectControl(for: b) == .unavailable(.waitsForCleanup(["Work VPN"])))
 
         let own = StatusCardDisplay(state: Self.owed(), control: h.model.connectControl(for: a))
-        #expect(own.title == "Cleanup still owed")
-        #expect(own.body.last == "Zeo can try a new connection once this cleanup is done. Wait a few seconds. If nothing changes, retry the cleanup.")
+        #expect(own.title == "Cleanup not finished")
+        #expect(own.body == [
+            "A route or a DNS setting of this VPN may still be in place.",
+            "Wait a few seconds. If nothing changes, choose Retry Cleanup. Once the cleanup has succeeded, you can try to connect again.",
+        ])
         #expect(own.actions.isEmpty)
 
         let text = "The helper accepts no new connections now. The likely reason: the last connection of Work VPN is not cleaned up yet. "
@@ -54,7 +57,7 @@ struct CleanupHoldTests {
     @Test("with the helper ready, an open cleanup promises no connection, and Connect stays")
     func ready() {
         let card = StatusCardDisplay(state: Self.owed(), control: .connect)
-        #expect(card.body.last == CleanupHold.own)
+        #expect(card.body.last == "Wait a few seconds. If nothing changes, choose Retry Cleanup.")
         #expect(!card.body.joined().contains("You can still connect"))
         #expect(card.actions == [.connect])
     }

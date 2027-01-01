@@ -8,12 +8,10 @@ struct LeftOutRoutesSection: View {
 
     var body: some View {
         let display = editor.routesDisplay
-        EditorGroup(title: "Routes") {
+        EditorGroup(title: "Routes", info: display.routesInfo) {
             if editor.showsGatewaySwitch(isOn: editor.usesGatewayRoutes) {
                 Toggle(LeftOutRoutesDisplay.useGatewayRoutes, isOn: $editor.usesGatewayRoutes).toggleStyle(.switch)
-                if !editor.usesGatewayRoutes { EditorNote(LeftOutRoutesDisplay.gatewayRoutesOff) }
             }
-            if let meaning = display.switchMeaning { EditorNote(meaning) }
             EditorNote(display.source)
             if !display.rows.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -21,6 +19,7 @@ struct LeftOutRoutesSection: View {
                         Toggle(isOn: Binding { row.isOn } set: { editor.setCarried($0, row.route) }) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(verbatim: row.route.rawValue).font(.body.monospaced())
+                                if let meaning = row.offMeaning { EditorNote(meaning) }
                                 if let note = row.note { EditorNote(note) }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -33,15 +32,11 @@ struct LeftOutRoutesSection: View {
                 }
                 .editorCard()
             }
+            if let allOff = display.allOff { warning(allOff) }
             FieldErrorText(error: editor.fieldErrors[.leftOutRoutes])
             addedRoutes(display)
-            ForEach(display.warnings, id: \.self) { warning in
-                Label { Text(verbatim: warning) } icon: { Image(systemName: "exclamationmark.triangle") }
-                    .foregroundStyle(StatusColor.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            ForEach(display.warnings, id: \.self) { warning($0) }
             if LeftOutRoutesDisplay.isAvailable {
-                EditorNote(LeftOutRoutesDisplay.localNetworks)
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(LeftOutRoutesDisplay.everything, isOn: .constant(false))
                         .toggleStyle(.checkbox)
@@ -54,9 +49,19 @@ struct LeftOutRoutesSection: View {
         }
     }
 
+    private func warning(_ text: String) -> some View {
+        Label { Text(verbatim: text) } icon: { Image(systemName: "exclamationmark.triangle") }
+            .foregroundStyle(StatusColor.warning)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder
     private func addedRoutes(_ display: LeftOutRoutesDisplay) -> some View {
-        Text("Added by you").font(.headline).padding(.top, 8)
+        HStack(alignment: .firstTextBaseline) {
+            Text("Added by you").font(.headline).accessibilityAddTraits(.isHeader)
+            InfoButton(subject: "Added by you", paragraphs: LeftOutRoutesDisplay.addedInfo)
+        }
+        .padding(.top, 8)
         EditorNote(display.addedMeaning)
         if !display.added.isEmpty {
             LazyVStack(alignment: .leading, spacing: 0) {

@@ -181,13 +181,13 @@ struct StatusCardDisplay: Equatable, Sendable {
             switch summary.scope {
             case .leaseRelease:
                 return Content(
-                    tone: .needsUser, title: "Cleanup still owed",
-                    body: ["The helper has not confirmed that it released this profile's network resources."]
-                        + (control == .connect ? [CleanupHold.own] : reason(control)),
+                    tone: .needsUser, title: CleanupHold.title,
+                    body: ["A route or a DNS setting of this VPN may still be in place."]
+                        + Self.cleanupSteps(control),
                     actions: ordinary(control)
                 )
             case .profileDeletion:
-                return Content(tone: .needsUser, title: "Cleanup still owed", body: [ConnectUnavailableReason.deletionPending.text])
+                return Content(tone: .needsUser, title: CleanupHold.title, body: [ConnectUnavailableReason.deletionPending.text])
             }
         case .failed(.userCancelled):
             let copy = FailureCopy(.userCancelled)
@@ -231,6 +231,15 @@ struct StatusCardDisplay: Equatable, Sendable {
         case .disconnect: return [.disconnect]
         case .cancel: return [.cancel]
         case .notInstalled, .unavailable: return []
+        }
+    }
+
+    /// What to do about the open cleanup, above the page's own button.
+    private static func cleanupSteps(_ control: ConnectControl) -> [String] {
+        switch control {
+        case .connect: [CleanupHold.onPage]
+        case .unavailable(.ownCleanupOpen): [CleanupHold.onPage + " " + CleanupHold.thenConnect]
+        default: reason(control)
         }
     }
 

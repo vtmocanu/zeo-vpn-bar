@@ -371,6 +371,18 @@ final class ProfileEditor {
 
     // MARK: Names
 
+    /// What changed since the profile was saved, so that its DNS approval may
+    /// not cover it. The editor does not read the approval itself.
+    var hasNewNames: Bool { LeftOutRoutesDisplay.isAvailable && !draft.addedNames.isSubset(of: savedAddedNames) }
+    /// Not while this VPN answers no names anyway.
+    var hasChangedServers: Bool {
+        LeftOutRoutesDisplay.isAvailable && Set(draft.dnsServers) != Set(savedServers) && (draft.usesGatewayNames || !draft.addedNames.isEmpty)
+    }
+    /// The VPN's own names were switched off here, and others stay.
+    var leavesOutNamesNewly: Bool {
+        LeftOutRoutesDisplay.isAvailable && !draft.usesGatewayNames && savedGatewaySwitches[1] && !draft.addedNames.isEmpty
+    }
+
     /// In alphabetical order.
     var addedNames: [DNSDomain] { draft.addedNames.sorted { $0.rawValue < $1.rawValue } }
 
