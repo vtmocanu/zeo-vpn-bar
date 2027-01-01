@@ -100,8 +100,18 @@ func rootRouteSliceRouterChange(_ lane: RootRouteSliceMulti, cancellation: LaneC
         let a = try lane.connect(0), b = try lane.connect(1), tunnels = [if_nametoindex(a), if_nametoindex(b)]
         let protected = LaneWayOut.via("198.51.100.1", feths[1].index, to: host)
         guard !tunnels.contains(0), try observe(protected) == .matching else { throw test.end(.caseFailed, "protection-unexpected") }
-        /// Both VPNs with their routes and without a failure, one record.
-        func requireBoth() throws {
+        /// Both VPNs with their routes and without a failure, and one record,
+        /// of exactly this protection. The helper writes `applied` after it has
+        /// read the route back, so the route can be there a moment before.
+        func requireBoth(_ protection: RouteRequest) throws {
+            guard case .address(let gateway, _) = protection.gateway else { throw RouteSliceMultiFailure.setup }
+            let record = LeaseJournalSnapshot.ProtectionRoute(
+                destination: host.rawValue, gatewayKind: .address, gateway: gateway.rawValue, gatewayIndex: nil, gatewayScope: 0,
+                interfaceIndex: protection.interfaceIndex, scoped: false, phase: .applied)
+            guard try wait(.seconds(2), {
+                let engines = try RootRouteSliceEvidence.journal(lane.root).snapshot.leases.compactMap(\.engine)
+                return engines.first { "utun\($0.interfaceUnit)" == a }?.network?.protectionRoutes == [record]
+            }) else { throw test.end(.caseFailed, "protection-not-recorded") }
             try Evidence.requireTunnelRoute(Evidence.thirdLow, on: a)
             try Evidence.requireTunnelRoute(Evidence.thirdUpper, on: b)
             try Evidence.requireEngines(lane.root, [a: [host.rawValue], b: []])
@@ -111,7 +121,7 @@ func rootRouteSliceRouterChange(_ lane: RootRouteSliceMulti, cancellation: LaneC
                 }
             }
         }
-        try requireBoth()
+        try requireBoth(protected)
 
         test.step = "router-changed"
         let moved = LaneWayOut.via("192.0.2.17", feths[0].index, to: host)
@@ -129,7 +139,7 @@ func rootRouteSliceRouterChange(_ lane: RootRouteSliceMulti, cancellation: LaneC
         }
         window.stop()
         try window.record(test.name + "-window")
-        try requireBoth()
+        try requireBoth(moved)
 
         test.step = "network-left"
         guard zeovpn_lane_feth_remove_address(feths[0].unit, feths[0].index) == 0 else { throw test.end(.inconclusive, "address-not-removed") }
@@ -157,7 +167,7 @@ func rootRouteSliceRouterChange(_ lane: RootRouteSliceMulti, cancellation: LaneC
         let last = LaneWayOut.via("198.51.100.2", feths[1].index, to: host)
         guard try wait(.seconds(15), { try observe(last) == .matching }) else { throw test.end(.caseFailed, "protection-did-not-come-back") }
         guard try test.selected(address) == feths[1].index else { throw test.end(.caseFailed, "kernel-does-not-use-the-protection") }
-        try requireBoth()
+        try requireBoth(last)
 
         test.step = "left"
         try lane.disconnect(0)
