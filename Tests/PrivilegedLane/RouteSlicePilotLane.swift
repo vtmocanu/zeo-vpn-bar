@@ -33,8 +33,8 @@ enum RouteSlicePilotBatch: String, CaseIterable {
 }
 
 /// The approval for one pilot case, written with the administrator command's
-/// own store into the journey's private helper store. Takes the place of the
-/// fixture activation: the partner is declared nowhere, so it must be pinned.
+/// own store into the journey's private helper store. The partner is declared
+/// nowhere, so it must be pinned.
 final class RootDNSPilot {
     /// Off for the case that starts armed without an approval.
     let approved: Bool
@@ -886,7 +886,8 @@ func rootRouteSlicePilotCrashRecovery() throws -> RootRouteSliceCrash {
             guard let publication = state.publication, let root = state.root else { throw rootDNSFailure(.publication) }
             let deadline = ContinuousClock.now.advanced(by: .seconds(10))
             while try !baseline.evidence.helperKeys().isEmpty && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.1) }
-            guard try baseline.evidence.helperKeys().isEmpty else { throw rootDNSFailure(.keyKept) }
+            // The exact journal-named key, read directly, beside the empty list.
+            guard try baseline.evidence.helperKeys().isEmpty, try baseline.evidence.value(publication.key) == nil else { throw rootDNSFailure(.keyKept) }
             try RootDNSEvidence.requireRetained(root, publication)
             guard try RootDNSEvidence.guardObservation(publication.guardRoute) == .matching else { throw rootDNSFailure(.guardMismatch) }
             // The kernel may still be taking the closed interface's rows out.

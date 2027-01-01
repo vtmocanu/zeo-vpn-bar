@@ -1,6 +1,5 @@
 #if DEBUG
 import Darwin
-@testable import FixtureDNSActivationStore
 import FixtureDNSRecord
 import Foundation
 import PrivilegedIPC
@@ -17,13 +16,11 @@ enum RootDNSFixture {
     static let domain = "a.fixture.test"
     static let include = "192.0.2.0/24"
     static let guardPrefix = "192.0.2.52/31"
-    /// How long the record authorizes publication; a case takes minutes.
-    static let window: Duration = .seconds(15 * 60)
 }
 
 enum RootDNSFailure: String, Error {
     case activation, baseline, store, notConfigured, publication, keyMismatch, guardMismatch, removal, notFailed, reverted,
-         reAdded, tunnelLost, released, keyKept, prefixKeys, recordsMissing, recovery, residue, stale,
+         reAdded, tunnelLost, released, keyKept, recordsMissing, recovery, residue, stale,
          hostRoute, proposal, pathNotRestored, wrongReason, noSleep, mixedAfterWake, notEnded,
          gatewayRouteUsed, ownRouteMissing
 }
@@ -34,91 +31,33 @@ func rootDNSFailure(_ failure: RootDNSFailure) -> RootDNSFailure {
     return failure
 }
 
-/// The lane's own fixture activation record in the journey's private helper
-/// store: the broker's writer, lock and ownership-checked withdrawal, with
-/// this lane process (root) as the owner, which outlives every helper a case
-/// starts or kills. One entry: slot A's tuple for agent profile 1 at the
-/// gateway the journey started.
-///
-/// The caller keeps the handle from `acquire` before `activate` publishes
-/// anything, so a record left after a failed activation is always withdrawn
-/// by the caller's cleanup, and a refused withdrawal keeps the run's files.
-final class RootDNSActivation {
-    let store: FixtureDNSStore
-    /// Off only in the lane self-test, whose output carries one result.
-    private let reports: Bool
-
-    private init(store: FixtureDNSStore, reports: Bool) { self.store = store; self.reports = reports }
-
-    private func failure(_ failure: RootDNSFailure) -> RootDNSFailure { reports ? rootDNSFailure(failure) : failure }
-
-    /// Takes the fixture directory's lock in the helper store at `storePath`.
-    static func acquire(storePath: String, expectedOwner: uid_t = 0, reports: Bool = true) throws -> RootDNSActivation {
-        do {
-            return RootDNSActivation(store: try FixtureDNSStore.acquire(rootPath: storePath, expectedOwner: expectedOwner), reports: reports)
-        } catch { throw reports ? rootDNSFailure(.activation) : RootDNSFailure.activation }
+/// The user's yes to slot A's DNS for agent profile 1 at the gateway the
+/// journey started, as the app's button leaves it in the helper's store.
+/// Written before the agent connects, by this process's own coordinator of the
+/// journey's private store, and never taken back: it goes with the run's files.
+/// It says nothing about the server's partner, so the helper must pin both.
+enum RootDNSYes {
+    static func record(host: String, port: UInt16, pin: String, uid: UInt32, now: Int64) -> DNSApproval? {
+        guard let profile = AuthAgentSetup.profiles[1], let serverPin = ServerPin(rawValue: pin),
+              let endpoint = try? VPNEndpoint(host: host, port: Int(port)),
+              let server = IPAddressLiteral(rawValue: RootDNSFixture.server), let domain = DNSDomain(rawValue: RootDNSFixture.domain),
+              let subject = DNSPilotSubject(profileID: profile.id, endpoint: endpoint, serverPin: serverPin, servers: [server], domains: [domain]),
+              let gateways = ProfileGateways(endpoints: [endpoint], keys: [serverPin]),
+              let yes = DNSApproval.Yes(subject, gateways: gateways, approvedAt: now) else { return nil }
+        return DNSApproval(uid: uid, profileID: profile.id, decidedAt: now, decision: .approved([yes]))
     }
 
-    /// Writes the record. On a failure the record may already be in place;
-    /// it stays this handle's until `withdraw` verifies it gone.
-    func activate(host: String, port: UInt16, pin: String) throws {
-        // A fresh store: any record already in place is not this run's.
-        guard case .absent = store.read(), let profile = AuthAgentSetup.profiles[1],
-              let owner = FixtureDNSActivation.Owner.currentProcess(runID: UUID()) else { throw failure(.activation) }
-        let entry = FixtureDNSEntryInput(profileID: profile.id.rawValue, host: host, port: Int(port), serverPin: pin,
-            servers: [RootDNSFixture.server], domains: [RootDNSFixture.domain], unusedPartners: [RootDNSFixture.partner])
-        do { try store.activate(entries: [entry], owner: owner, window: RootDNSFixture.window, now: Int64(time(nil))) }
-        catch { throw failure(.activation) }
+    static func save(in coordinator: LeaseCoordinator, host: String, port: UInt16, pin: String, uid: UInt32) throws {
+        guard let approval = record(host: host, port: port, pin: pin, uid: uid, now: Int64(time(nil))),
+              coordinator.saveDNSApproval(approval) == .saved else { throw rootDNSFailure(.activation) }
     }
 
-    /// Withdraws the record if this session still holds it, then drops the
-    /// lock. Idempotent. A refused withdrawal keeps the lock, records what
-    /// the record file showed (a fixed label, never its bytes) and throws.
-    func withdraw() throws {
-        if store.holdsRecord {
-            do { try store.withdraw() } catch {
-                let file: String
-                switch store.read() {
-                case .absent: file = "record-absent"
-                case .bytes: file = "record-present-unverified"
-                case .refused: file = "record-refused"
-                }
-                if reports { report("dns-activation-withdrawal", "fail", file) }
-                throw failure(.activation)
-            }
-        }
-        store.release()
-    }
-
-    /// Offline control: an activation that fails after the rename leaves the
-    /// record held by the caller's handle; when the record is then replaced,
-    /// the withdrawal is refused and the file stays in place.
+    /// Offline control: the record is one that the helper reads back whole.
     static func selfTest() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-lane-dns-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-            attributes: [.posixPermissions: NSNumber(value: 0o700)])
-        defer { try? FileManager.default.removeItem(at: directory) }
-        struct Injected: Error {}
-        var address = in_addr(s_addr: UInt32(INADDR_LOOPBACK).bigEndian)
-        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        guard inet_ntop(AF_INET, &address, &buffer, socklen_t(buffer.count)) != nil else { throw GuardFailure.executableUnsafe }
-        let host = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         let pin = ServerPin.prefix + Data(repeating: 0, count: 32).base64EncodedString()
-        let activation = try acquire(storePath: directory.path, expectedOwner: getuid(), reports: false)
-        defer { activation.store.release() }
-        activation.store.hooks.afterRename = { throw Injected() }
-        do { try activation.activate(host: host, port: 443, pin: pin); throw GuardFailure.executableUnsafe }
-        catch RootDNSFailure.activation {}
-        let record = directory.appendingPathComponent(FixtureDNSStore.directoryName).appendingPathComponent(FixtureDNSStore.recordName)
-        guard activation.store.holdsRecord, FileManager.default.fileExists(atPath: record.path) else { throw GuardFailure.executableUnsafe }
-        // Another record in its place: the withdrawal must refuse and keep it.
-        let replacement = record.deletingLastPathComponent().appendingPathComponent("replacement")
-        try Data("{}".utf8).write(to: replacement)
-        guard rename(replacement.path, record.path) == 0 else { throw GuardFailure.executableUnsafe }
-        do { try activation.withdraw(); throw GuardFailure.executableUnsafe } catch RootDNSFailure.activation {}
-        guard activation.store.holdsRecord, (try? Data(contentsOf: record)) == Data("{}".utf8) else {
-            throw GuardFailure.executableUnsafe
-        }
+        guard let approval = record(host: "vpn.example.com", port: 443, pin: pin, uid: 501, now: 1_800_000_000),
+              DNSApproval.parse(try approval.encoded(), uid: 501, profileID: approval.profileID) == approval,
+              record(host: "vpn.example.com", port: 443, pin: "", uid: 501, now: 1_800_000_000) == nil else { throw GuardFailure.executableUnsafe }
     }
 }
 
@@ -775,37 +714,27 @@ struct RootDNSDriftWatch {
     }
 }
 
-/// The publication bound before the case's fault, for the later checks.
-private final class RootDNSCaseState {
-    var publication: RootDNSPublication?
-    var root: String?
-}
-
 /// `dns-readback-drift`: the gateway pushes slot A's DNS and the include
-/// that routes its server, and the lane's record authorizes it. Once the
+/// that routes its server, and the user's yes approves it. Once the
 /// helper reports `configured`, the run's one publication is read from the
 /// v6 journal and matched against the store (exactly that key, the exact
-/// entry, the journaled digest) and the kernel (the guard). The lane
-/// re-reads the key and removes only it. Then: `failed`, reported while the
-/// engine stays up, with the tunnel route kept, the guard row gone and the
+/// entry, the journaled digest) and the kernel (the guard, and one route of
+/// its own for the server and for its partner). The lane re-reads the key and
+/// removes only it. Then: `failed`, reported while the engine stays up, with
+/// the tunnel route and both host routes kept, the guard row gone and the
 /// journal's resolver and guard records dropped; and no helper key at any
 /// sample for at least two 15-second revalidation intervals after the
-/// removal. After a clean disconnect nothing is left: no key, no guard or
-/// include row, no rendering, an engine-free journal, protected rows as
-/// found.
+/// removal. After a clean disconnect nothing is left: no key, no guard,
+/// include or host row, no rendering, an engine-free journal, protected rows
+/// and both addresses' paths as found.
 func rootRouteSliceDNSReadbackDrift() throws -> RootRouteSliceJourney {
-    let evidence = try RootDNSEvidence()
-    let protected = try evidence.requireBaseline()
+    let baseline = try RootPilotBaseline(), evidence = baseline.evidence
     let recorder = RouteSliceStatusRecorder()
     var journey = RootRouteSliceJourney(caseName: "dns-readback-drift",
-        passReason: "readback-drift-failed-engine-up-tunnel-kept-guard-and-records-released-no-readd-two-intervals-clean-teardown",
+        passReason: "readback-drift-failed-engine-up-tunnel-and-host-routes-kept-guard-and-records-released-no-readd-two-intervals-clean-teardown",
         splitIncludes: [RootDNSFixture.include],
         afterUp: { interface, root, pid, uid in
-            try evidence.awaitConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
-            let publication = try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid)
-            try evidence.requireOnlyKey(publication)
-            guard try RootDNSEvidence.guardObservation(publication.guardRoute) == .matching else { throw rootDNSFailure(.guardMismatch) }
-            try RootDNSEvidence.requireTunnelRoute(interface)
+            let (publication, tunnel) = try baseline.requireConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
             // Immediately before the removal: the same journal record, then
             // the same key and value (removeOnly re-reads it).
             guard try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid) == publication else {
@@ -827,66 +756,11 @@ func rootRouteSliceDNSReadbackDrift() throws -> RootRouteSliceJourney {
                 break
             }
             try RootDNSEvidence.requireReleased(root, interface: interface, pid: pid, uid: uid)
+            guard RootPilotEvidence.standing(tunnel) else { throw rootDNSFailure(.hostRoute) }
         },
-        afterTeardown: { root in
-            try evidence.requireAbsent(.residue)
-            try RootRouteSliceEvidence.requireEngineFree(root)
-            guard RootRouteSliceEvidence.protected(try RootRouteSliceEvidence.routes()) == protected else {
-                throw RouteSliceCaseFailure.foreignChanged
-            }
-        })
+        afterTeardown: { root in try baseline.requireRestored(root, .residue) })
     journey.observeReply = { try recorder.observe($0) }
     journey.fixtureDNS = true
     return journey
-}
-
-/// `dns-crash-recovery`: as `dns-readback-drift` up to the bound
-/// publication, with the helper in the lane's driver process. After SIGKILL
-/// and the driver's reaping, and before any recovery: the key went away with
-/// the dead helper's store session, while the journal still holds its v6
-/// resolver and guard records and the guard row is still in the kernel.
-/// Right after startup recovery in a fresh coordinator (another process,
-/// not a launchd restart), before the separate lease removal: no key, no
-/// guard or include row, no rendering, engine-free v2, and protected rows as
-/// found.
-func rootRouteSliceDNSCrashRecovery() throws -> RootRouteSliceCrash {
-    let evidence = try RootDNSEvidence()
-    let protected = try evidence.requireBaseline()
-    let recorder = RouteSliceStatusRecorder()
-    let state = RootDNSCaseState()
-    var crash = RootRouteSliceCrash(caseName: "dns-crash-recovery", splitIncludes: [RootDNSFixture.include],
-        beforeKill: { interface, root, pid, uid in
-            try evidence.awaitConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
-            let publication = try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid)
-            try evidence.requireOnlyKey(publication)
-            guard try RootDNSEvidence.guardObservation(publication.guardRoute) == .matching else { throw rootDNSFailure(.guardMismatch) }
-            try RootDNSEvidence.requireTunnelRoute(interface)
-            state.publication = publication
-            state.root = root
-        },
-        presentBeforeRecovery: {
-            guard let publication = state.publication, let root = state.root else { throw rootDNSFailure(.publication) }
-            // The exact journal-named key, read directly; the empty prefix
-            // list is a separate observation.
-            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-            while try evidence.value(publication.key) != nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.1) }
-            guard try evidence.value(publication.key) == nil else { throw rootDNSFailure(.keyKept) }
-            guard try evidence.helperKeys().isEmpty else { throw rootDNSFailure(.prefixKeys) }
-            try RootDNSEvidence.requireRetained(root, publication)
-            guard try RootDNSEvidence.guardObservation(publication.guardRoute) == .matching else { throw rootDNSFailure(.guardMismatch) }
-            report("dns-before-recovery", "measured", "key-gone-with-helper-session-records-and-guard-retained")
-            return try RootRouteSliceEvidence.routes().contains { $0.prefix == RootDNSEvidence.includePrefix }
-        },
-        afterRecovery: { root in
-            do { try evidence.requireAbsent(.recovery) } catch { throw rootDNSFailure(.recovery) }
-            try RootRouteSliceEvidence.requireEngineFree(root)
-            guard RootRouteSliceEvidence.protected(try RootRouteSliceEvidence.routes()) == protected else {
-                throw RouteSliceCaseFailure.foreignChanged
-            }
-        })
-    crash.observeReply = { try recorder.observe($0) }
-    crash.fixtureDNS = true
-    crash.passReasonOverride = "key-gone-with-helper-records-and-guard-retained-then-startup-recovery-pruned-released-engine-free-v2"
-    return crash
 }
 #endif

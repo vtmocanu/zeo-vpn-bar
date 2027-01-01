@@ -64,7 +64,7 @@ let package = Package(
                 "ZeoVPNHelperCore", "ZeoVPNHelperLaunch", "PrivilegedIPC", "PrivilegedIPCCodec",
                 "EngineRunnerProtocol", "RunnerTrust", "HelperClient", "VPNRuntime", "OpenConnectEngine",
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedLaneSupport",
-                "FixtureDNSRecord", "FixtureDNSActivationStore", "DNSPilotAdminCore",
+                "FixtureDNSRecord", "DNSPilotAdminCore",
                 // Measurement 18's interception check: the session broker's own.
                 "SessionBrokerCore", "SessionBrokerRuntime",
                 // PRD #53's root case runs the product's own checks.
