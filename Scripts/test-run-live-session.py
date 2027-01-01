@@ -3543,7 +3543,7 @@ class CheckTests(FixtureCase):
         failing = SimpleNamespace(run=lambda name, argv, timeout: runner.Call(name, 1, b"", b"", False, None))
         self.assertIsNone(runner.fixture_network(failing, "n"))
 
-    def test_the_captured_normal_build_route_shape_passes(self):
+    def test_the_captured_route_shape_of_a_build_without_routes_fails(self):
         checker = runner.Runner.__new__(runner.Runner)
         checker.base_utuns = frozenset({"utun0"})
         host = SimpleNamespace(run=lambda name, argv, timeout: runner.Call(
@@ -3551,7 +3551,9 @@ class CheckTests(FixtureCase):
             b"Destination        Gateway            Flags               Netif Expire\n"
             b"192.0.2.10         192.0.2.10         UH                utun256       \n", b"", False, None))
         reading = runner.fixture_network(host, "n")
-        self.assertIsNone(checker.network_problem(reading, {"A"}, {"A": "utun256"}))
+        self.assertEqual(checker.network_problem(reading, {"A"}, {"A": "utun256"}),
+                         "A's routes are [('192.0.2.10', 'utun256')], expected the host route of 192.0.2.10 and "
+                         "192.0.2/24 on utun256, and nothing else")
 
     def test_the_captured_live_route_shapes_pass(self):
         checker = runner.Runner.__new__(runner.Runner)
@@ -3584,7 +3586,7 @@ class CheckTests(FixtureCase):
                                                          {"A": "utun5"}))
         self.assertIsNone(problem((both, {"A": frozenset({a5, net5}), "B": frozenset({b6, net6})}), {"A", "B"},
                                   {"A": "utun5", "B": "utun6"}))
-        self.assertIn("not a new utun of its own", problem((both, {"A": frozenset({a5}), "B": frozenset({b5})}),
+        self.assertIn("not a new utun of its own", problem((both, {"A": frozenset({a5, net5}), "B": frozenset({b5})}),
                                                            {"A", "B"}, {"A": "utun5", "B": "utun5"}))
         self.assertIn("expected the host route", problem((both, {"A": frozenset({a5}), "B": frozenset({b5})}),
                                                          {"A", "B"}, {"A": "utun5", "B": "utun6"}))
