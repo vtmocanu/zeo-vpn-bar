@@ -50,6 +50,13 @@ struct RouteReportDisplayTests {
         details.network = try dnsReport(.configured, plan: plan, skippedDomains: [left])
         let configured = try #require(AppModel.controlConnection(details)?.dns)
         #expect(configured.text == "DNS configured: 192.0.2.53 · 1 domain" && configured.skipped == ["extra.example: over the domain limit"])
+        // A name of another VPN is named with what to do; the state still says that the others work.
+        let other = EngineNetworkReport.SkippedDNSDomain(domain: DNSDomain(rawValue: "lab.example")!, reason: .heldByOtherVPN)
+        details.network = try dnsReport(.configured, plan: plan, skippedDomains: [other])
+        let shared = try #require(AppModel.controlConnection(details)?.dns)
+        #expect(shared.state == "configured" && shared.hold == nil && shared.text == configured.text)
+        #expect(shared.skipped == ["lab.example: another VPN already had this name, or one above or below it, when this one connected; "
+            + "to use it here, disconnect that VPN and reconnect this one"])
         // The window's warning goes along as it is; the helper's words stay.
         #expect(configured.warning == nil)
         let warned = try #require(AppModel.controlConnection(details, dnsWarning: AppModel.silentServers)?.dns)
