@@ -1928,7 +1928,8 @@ struct RouteSliceScopedDNSTests {
         ("lab.test", "mylab.test", true),
     ])
     func pilotDomainOverlap(first: String, second: String, publishes: Bool) async throws {
-        let rig = try DNSFixture()
+        // Rendered, or the first VPN's entry would go after 10 seconds.
+        let rig = try DNSFixture(alsoRendered: [first])
         try rig.grant(domains: [first], second: (["203.0.113.153"], [second]))
         twoProfiles(rig)
         let (a, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: [first]))
@@ -2138,7 +2139,10 @@ struct RouteSliceScopedDNSTests {
 
     @Test("a driver blocked in a poll at teardown keeps every record; once it exits it cleans up and clears the attempt")
     func fencedTeardown() async throws {
-        let rig = try DNSFixture(body: { dir in "echo $$ > '\(dir)/pid'\nexec /bin/sleep 30" }, reapTimeout: .milliseconds(500))
+        let rig = try DNSFixture(body: { dir in "echo $$ > '\(dir)/pid'\nexec /bin/sleep 120" }, reapTimeout: .milliseconds(500))
+        // The reader keeps the real time, so on a busy Mac its limit does not
+        // come before the test kills the child.
+        rig.clockOffset.set(.seconds(3_600))
         try rig.activate()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         let pidPath = rig.directory.appendingPathComponent("pid").path
