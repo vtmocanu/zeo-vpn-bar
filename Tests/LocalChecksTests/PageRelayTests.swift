@@ -83,8 +83,14 @@ struct PageRelayTests {
 
     @Test("a server that ends without an answer, or with something else, is seen as that")
     func otherAnswers() async throws {
-        #expect(try await Self.plain(try LocalServer().port, try Place()) == .observed(.noResponse))
-        #expect(try await Self.plain(try LocalServer(["SSH-2.0-server\r\n"]).port, try Place()) == .observed(.invalidResponse))
+        for (parts, expected) in [([], .observed(.noResponse)), (["SSH-2.0-server\r\n"], .observed(.invalidResponse))] as [([String], AttemptOutcome)] {
+            // The server ends with its object, so that has to outlive the answer.
+            let server = try LocalServer(parts), place = try Place()
+            let seen = try await Self.plain(server.port, place)
+            #expect(seen == expected)
+            #expect(server.connections == 1)
+            #expect(try place.names.isEmpty)
+        }
     }
 
     @Test("only the certificate for the typed name is taken, and without it nothing is asked")
@@ -242,6 +248,7 @@ struct PageRelayTests {
         let received = try #require(Self.readAll(app))
         #expect(received.count <= PageRelay.maximumFromServer)
         #expect(await relay.finish() == .tooMuch)
+        withExtendedLifetime(server) {}
     }
 
     @Test("an answer that comes after the period is not handed on")
@@ -318,6 +325,7 @@ struct PageRelayTests {
         #expect(await relay.finish() == .stopped)
         #expect(await Self.isAdmitted(relay) == false)
         #expect(try place.names.isEmpty)
+        withExtendedLifetime(server) {}
     }
 
     // MARK: The folder
