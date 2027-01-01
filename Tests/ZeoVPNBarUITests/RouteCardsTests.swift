@@ -54,7 +54,7 @@ struct RouteCardsTests {
         func sentences(_ card: RouteCardsDisplay.Card) -> [String] { card.parts.flatMap(\.notes) }
         #expect(sentences(try routes(.none, .unclear)).isEmpty)
         func noList(_ traffic: String) -> String {
-            "Zeo received no list of networks from this VPN. It would normally carry \(traffic), but Zeo does not do that yet."
+            "Zeo received no list of networks to include from this VPN. It would normally carry \(traffic), but Zeo does not do that yet."
         }
         let advice = " Add the networks you need under Routes and DNS in its settings."
         #expect(sentences(try routes(.byProtocol, .byProtocol)) == [noList("all your traffic") + advice])

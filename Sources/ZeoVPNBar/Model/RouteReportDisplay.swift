@@ -71,7 +71,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         let offers = [(IPAddressLiteral.Family.ipv4, metadata.allTrafficIPv4), (.ipv6, metadata.allTrafficIPv6)]
         let explicit = offers.filter { $0.1 == .explicit }.map { reportedAll($0.0) }
         guard let traffic = allTraffic(ipv4: metadata.allTrafficIPv4 == .byProtocol, ipv6: metadata.allTrafficIPv6 == .byProtocol) else { return explicit }
-        return explicit + ["Zeo received no list of networks from this VPN. It would normally carry \(traffic), but Zeo does not do that yet."
+        return explicit + ["Zeo received no list of networks to include from this VPN. It would normally carry \(traffic), but Zeo does not do that yet."
             + (hasAddedRoutes ? "" : " Add the networks you need under Routes and DNS in its settings.")]
     }
 
