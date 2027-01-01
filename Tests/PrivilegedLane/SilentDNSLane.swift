@@ -118,10 +118,8 @@ enum SilentDNSJudge {
 ///   question for it leaves the Mac outside the tunnel. An encrypted question
 ///   would not be seen, and neither would one over TCP that is cut in two.
 /// - A name that is not the VPN's still gets a quick answer, that it does not
-///   exist, from the DNS server this Mac normally uses, and its question is
-///   seen outside the tunnel. If that server is a forwarder on this Mac, how it
-///   came to the answer is its own matter and not shown. Without all this before
-///   the silence, as with encrypted questions, the case ends as inconclusive.
+///   exist, and its question is seen outside the tunnel and never in it. Which
+///   server gave the answer is not shown. Without all this before the silence, as with encrypted questions, the case ends as inconclusive.
 /// - In each phase the entry, the guard, the routes, the interface, the process
 ///   and the gateway's one connection are the same as before.
 ///
@@ -156,15 +154,20 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
     /// holds it, and every name below it. And the controls, which must be.
     var inside: Set<String> = ["\u{1}a\u{7}fixture\u{4}test"], controls: Set<String> = []
     var outside: Set<String> = [], seenControls: Set<String> = []
+    /// Names that are not the VPN's, seen in its tunnel.
+    var strangers: Set<String> = []
     /// A capture that may have missed something proves nothing.
     func looking<Value>(_ body: () throws -> Value) throws -> Value {
         do { return try body() } catch RouteSliceMultiFailure.inconclusive { throw RouteSliceCaseFailure.unavailable }
     }
     let capture = try looking { try BoundCheckCapture(name: name) { _, place, _, bytes, _ in
-        guard place == .elsewhere else { return true }
         // One packet at a time, so a name cut in two over TCP is missed.
         let text = bytes.map { (65...90).contains($0) ? $0 + 32 : $0 }
         func holds(_ label: String) -> Bool { text.firstRange(of: Array(label.utf8)) != nil }
+        guard place == .elsewhere else {
+            strangers.formUnion(controls.filter(holds))
+            return true
+        }
         outside.formUnion(inside.filter(holds))
         seenControls.formUnion(controls.filter(holds))
         return true
@@ -177,6 +180,7 @@ func rootRouteSliceSilentDNS(_ lane: RootRouteSliceMulti, baseline: RootPilotBas
         try requireNoLeakSeen(phase)
     }
     func requireNoLeakSeen(_ phase: String) throws {
+        if !strangers.isEmpty { try require(.wrong("other-name-asked-in-the-tunnel"), phase) }
         if !outside.isEmpty { try require(.wrong("name-of-the-vpn-asked-outside-the-tunnel"), phase) }
     }
     func order(_ order: SilentDNSOrder) throws -> SilentDNSRound {
