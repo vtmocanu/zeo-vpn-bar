@@ -17,7 +17,7 @@ struct InternetSwitchTests {
         var effects = effects, all = effects
         while let effect = effects.first {
             switch effect {
-            case .prepare(_, let step), .take(_, let step), .testOrdinaryWay(_, _, _, let step):
+            case .prepare(_, let step), .take(_, _, let step), .testOrdinaryWay(_, _, _, let step):
                 effects = change.answered(step: step, worked: true)
             case .testThroughTunnel(_, _, let step): effects = change.testedThroughTunnel(step: step, answeredFrom: address)
             case .giveBack(_, let step): effects = change.gaveBack(step: step, proven: true)
@@ -34,7 +34,7 @@ struct InternetSwitchTests {
         let effects = run(&change, change.choose(a, connected: first))
         let c = connection(first)
         #expect(effects == [
-            .prepare(c, step: 1), .testThroughTunnel(c, .apple, step: 2), .take(c, step: 3),
+            .prepare(c, step: 1), .testThroughTunnel(c, .apple, step: 2), .take(c, preparation: 1, step: 3),
             .testOrdinaryWay(c, .apple, address, step: 4),
         ])
         #expect(change.phase == .through && change.chosen == a)
@@ -80,9 +80,9 @@ struct InternetSwitchTests {
         _ = change.answered(step: 1, worked: true)
         _ = change.testedThroughTunnel(step: 2, answeredFrom: nil)
         _ = change.gaveBack(step: 3, proven: true)
-        #expect(change.useAnyway() == [.take(connection(first), step: 4)])
+        #expect(change.useAnyway() == [.take(connection(first), preparation: nil, step: 4)])
         #expect(change.answered(step: 4, worked: true).isEmpty && change.phase == .through)
-        _ = change.ended(a, first)
+        _ = run(&change, change.ended(a, first))
         #expect(change.connected(a, second) == [.prepare(connection(second), step: 7)])
     }
 
@@ -97,18 +97,46 @@ struct InternetSwitchTests {
         } else {
             _ = run(&change, change.choose(a, connected: first))
         }
-        #expect(change.ended(a, first).isEmpty && change.phase == .waiting)
+        _ = run(&change, change.ended(a, first))
+        #expect(change.phase == .waiting)
         let effects = run(&change, change.connected(a, second))
         #expect(effects.filter { $0 == .sayReturned(a) }.count == 1 && effects.last == .sayReturned(a))
     }
 
-    @Test("an answer that comes after the connection ended changes nothing")
-    func lateAnswer() {
+    @Test("what was asked for an ended attempt is taken back before anything new")
+    func endedAttempt() {
         var change = InternetSwitch()
         _ = change.choose(a, connected: first)
-        _ = change.ended(a, first)
-        #expect(change.answered(step: 1, worked: true).isEmpty && change.phase == .waiting)
+        #expect(change.connected(a, second) == [.giveBack(connection(first), step: 2)])
+        #expect(change.answered(step: 1, worked: true).isEmpty, "late")
+        #expect(change.gaveBack(step: 2, proven: false).isEmpty && change.phase == .cleanupPending)
+        #expect(change.gaveBack(step: 2, proven: true) == [.prepare(connection(second), step: 3)], "proven later")
         #expect(change.connected(a, first).isEmpty)
+    }
+
+    @Test("a drop while a failed second test is taken back is still a drop")
+    func dropWhileGivingBack() {
+        var change = InternetSwitch()
+        _ = change.choose(a, connected: first)
+        _ = change.answered(step: 1, worked: true)
+        _ = change.testedThroughTunnel(step: 2, answeredFrom: address)
+        _ = change.answered(step: 3, worked: true)
+        _ = change.answered(step: 4, worked: false)
+        _ = change.ended(a, first)
+        _ = change.gaveBack(step: 5, proven: true)
+        #expect(run(&change, change.connected(a, second)).last == .sayReturned(a))
+    }
+
+    @Test("the helper's own take-back stops the switch, and a late test answer counts nothing", arguments: [false, true])
+    func helperTookBack(cleanupPending: Bool) {
+        var change = InternetSwitch()
+        _ = change.choose(a, connected: first)
+        _ = change.answered(step: 1, worked: true)
+        _ = change.testedThroughTunnel(step: 2, answeredFrom: address)
+        _ = change.answered(step: 3, worked: true)
+        #expect(change.helperGaveBack(first, cleanupPending: cleanupPending).isEmpty)
+        #expect(change.answered(step: 4, worked: true).isEmpty)
+        #expect(change.phase == (cleanupPending ? .cleanupPending : .stopped(.givenBack)))
     }
 
     @Test("the normal connection, or a deleted profile, takes back only what was asked")
@@ -133,7 +161,7 @@ struct InternetSwitchTests {
     func untested() {
         var change = InternetSwitch()
         change.page = .off
-        #expect(change.choose(a, connected: first) == [.take(connection(first), step: 1)])
+        #expect(change.choose(a, connected: first) == [.take(connection(first), preparation: nil, step: 1)])
         #expect(change.answered(step: 1, worked: true).isEmpty && change.phase == .through)
     }
 

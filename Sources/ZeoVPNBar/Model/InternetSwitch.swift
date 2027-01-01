@@ -20,6 +20,8 @@ struct InternetSwitch: Equatable, Sendable {
         case firstTestFailed
         /// It moved and was given back.
         case secondTestFailed
+        /// The helper took it back by itself, with the VPN still up.
+        case givenBack
     }
 
     enum Phase: Equatable, Sendable {
@@ -47,7 +49,10 @@ struct InternetSwitch: Equatable, Sendable {
         /// The caller looks the page's name up once and reports the address
         /// that answered rightly.
         case testThroughTunnel(Connection, InternetTestPage, step: Int)
-        case take(Connection, step: Int)
+        /// `preparation` is the step of the ``prepare`` that the tested move
+        /// uses up: the caller names the helper's request of that step, and the
+        /// helper refuses if it is gone. Nil without a test.
+        case take(Connection, preparation: Int?, step: Int)
         /// The same page at the same address, without a second lookup, asked
         /// in the ordinary way. It counts only if it went through the tunnel.
         case testOrdinaryWay(Connection, InternetTestPage, IPAddressLiteral, step: Int)
@@ -69,6 +74,7 @@ struct InternetSwitch: Equatable, Sendable {
     private var step = 0
     private var switchPage = InternetTestPage.off
     private var address: IPAddressLiteral?
+    private var preparation: Int?
     /// The helper has said that the traffic moved.
     private var moved = false
     /// It had moved when the connection ended.
@@ -103,11 +109,11 @@ struct InternetSwitch: Equatable, Sendable {
 
     mutating func connected(_ profileID: ProfileID, _ attemptID: AttemptID) -> [Effect] {
         guard profileID == chosen, !gone.contains(attemptID), connection?.attemptID != attemptID else { return [] }
-        if let old = connection { _ = ended(old.profileID, old.attemptID) }
+        let old = connection.map { ended($0.profileID, $0.attemptID) } ?? []
         connection = Connection(profileID: profileID, attemptID: attemptID)
         switch phase {
-        case .waiting, .stopped: return beginIfConnected()
-        case .normal, .preparing, .testingFirst, .taking, .testingSecond, .through, .givingBack, .cleanupPending: return []
+        case .waiting, .stopped: return old + beginIfConnected()
+        case .normal, .preparing, .testingFirst, .taking, .testingSecond, .through, .givingBack, .cleanupPending: return old
         }
     }
 
@@ -118,9 +124,29 @@ struct InternetSwitch: Equatable, Sendable {
         if moved { (moved, dropped) = (false, true) }
         // A clean-up that runs is still to be proven.
         if isTakingBack { return [] }
+        // What was asked for this attempt can outlive it.
+        if held != nil { return takeBack() }
         step += 1
-        held = nil
         phase = .waiting
+        return []
+    }
+
+    /// The helper's status says that it gave the traffic back by itself, the
+    /// attempt still running, and whether something may be left.
+    mutating func helperGaveBack(_ attemptID: AttemptID, cleanupPending: Bool) -> [Effect] {
+        guard held?.attemptID == attemptID else { return [] }
+        switch phase {
+        case .taking, .testingSecond, .through:
+            step += 1
+            (moved, why) = (false, .givenBack)
+            if cleanupPending {
+                phase = .cleanupPending
+            } else {
+                held = nil
+                phase = .stopped(.givenBack)
+            }
+        case .normal, .waiting, .preparing, .testingFirst, .givingBack, .cleanupPending, .stopped: break
+        }
         return []
     }
 
@@ -149,17 +175,18 @@ struct InternetSwitch: Equatable, Sendable {
         guard answeredStep == step, phase == .testingFirst, let connection else { return [] }
         guard let found else { return takeBack(because: .firstTestFailed) }
         address = found
-        return next(.taking) { .take(connection, step: $0) }
+        return next(.taking) { .take(connection, preparation: preparation, step: $0) }
     }
 
-    /// Whether the helper has proven that nothing of what was asked is left.
+    /// Whether the helper has proven that nothing of what was asked is left. A
+    /// later proof, from its status, counts too, also after the attempt ended.
     mutating func gaveBack(step answeredStep: Int, proven: Bool) -> [Effect] {
-        guard answeredStep == step, phase == .givingBack else { return [] }
+        guard answeredStep == step, isTakingBack else { return [] }
         guard proven else {
             phase = .cleanupPending
             return []
         }
-        held = nil
+        (held, moved) = (nil, false)
         if chosen == nil {
             phase = .normal
             return []
@@ -181,8 +208,8 @@ struct InternetSwitch: Equatable, Sendable {
     mutating func useAnyway() -> [Effect] {
         guard phase == .stopped(.firstTestFailed), let connection else { return [] }
         why = nil
-        (switchPage, address, held) = (.off, nil, connection)
-        return next(.taking) { .take(connection, step: $0) }
+        (switchPage, address, preparation, held) = (.off, nil, nil, connection)
+        return next(.taking) { .take(connection, preparation: nil, step: $0) }
     }
 
     /// The chosen profile was deleted, or profiles were restored.
@@ -194,9 +221,10 @@ struct InternetSwitch: Equatable, Sendable {
             phase = .waiting
             return []
         }
-        (switchPage, address, held) = (page, nil, connection)
+        (switchPage, address, preparation, held) = (page, nil, nil, connection)
         // Without a test there is nothing to prepare for.
-        guard switchPage != .off else { return next(.taking) { .take(connection, step: $0) } }
+        guard switchPage != .off else { return next(.taking) { .take(connection, preparation: nil, step: $0) } }
+        preparation = step + 1
         return next(.preparing) { .prepare(connection, step: $0) }
     }
 
@@ -216,7 +244,6 @@ struct InternetSwitch: Equatable, Sendable {
     private mutating func takeBack(because reason: Stop? = nil) -> [Effect] {
         guard let held else { return [] }
         why = reason
-        moved = false
         return next(.givingBack) { .giveBack(held, step: $0) }
     }
 }
