@@ -109,7 +109,10 @@ import VPNCore
         (["cipher AES-256-GCM", "data-ciphers AES-128-GCM"], .aes256GCM, .never),
         (["cipher AES-128-CBC", "data-ciphers AES-256-CBC"], .aes128CBC, .required),
         (["data-ciphers AES-256-GCM", "data-ciphers-fallback AES-256-CBC"], .aes256CBC, .fallback),
-        (["data-ciphers AES-256-CBC"], .aes256CBC, .required), (["data-ciphers BF-CBC:AES-256-GCM"], nil, .never),
+        (["data-ciphers AES-256-CBC"], nil, .required),
+        (["cipher AES-256-GCM", "data-ciphers AES-128-CBC"], .aes256GCM, .required),
+        (["data-ciphers AES-128-CBC", "data-ciphers-fallback AES-256-GCM"], .aes256GCM, .required),
+        (["data-ciphers BF-CBC:AES-256-GCM"], nil, .never),
     ] as [([String], OpenVPN.Cipher?, OpenVPNSettings.CBCUse)])
     func theCipherIsChosen(lines: [String], cipher: OpenVPN.Cipher?, use: OpenVPNSettings.CBCUse) throws {
         let found = try settings(file(lines.joined(separator: "\n")))

@@ -132,7 +132,7 @@ public enum OpenVPNRecordCoding {
               root.controlKeyDirection.map({ $0 <= 1 && root.controlKey == "tls-auth" }) ?? true,
               root.challenge.map({ (1...OpenVPNSettings.Challenge.maximumBytes).contains($0.question.utf8.count) }) ?? true,
               let cipher = optional(root.cipher, OpenVPN.Cipher.init), let cbc = OpenVPNSettings.CBCUse(rawValue: root.cbc),
-              (cipher?.isCBC == true) == (cbc != .never), let digest = OpenVPN.Digest(rawValue: root.digest),
+              cipher?.isCBC != true || cbc != .never, let digest = OpenVPN.Digest(rawValue: root.digest),
               let username = optional(root.username, VPNUsername.init),
               let compression = optional(root.compression, OpenVPN.Compression.init),
               root.tunnelMTU.map(EngineNetworkMetadata.mtuRange.contains) ?? true,

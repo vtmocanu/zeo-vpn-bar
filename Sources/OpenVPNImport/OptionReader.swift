@@ -467,21 +467,18 @@ struct OptionReader {
     }
 
     /// The library offers its own newer ciphers. The setting matters for a
-    /// server that does not negotiate, and AES-CBC only if the file needs it.
+    /// server that does not negotiate, and is only what the file says about
+    /// one: a list alone says nothing. AES-CBC is used only if the file needs it.
     private mutating func chooseCipher() {
         let list = cipherList ?? cipher.map { [$0] } ?? []
         let newer = list.first { !$0.isCBC }
-        if let fallbackCipher {
-            draft.cipher = fallbackCipher
-            draft.cbc = !fallbackCipher.isCBC ? .never : newer != nil || list.isEmpty ? .fallback : .required
-        } else if newer != nil {
-            // Clients that negotiate still use `cipher` with a server that does
-            // not. A list alone says nothing about such a server.
-            draft.cipher = cipher
-            if cipher?.isCBC == true { draft.cbc = .fallback }
-        } else if let old = list.first {
-            draft.cipher = cipher?.isCBC == true ? cipher : old
+        draft.cipher = fallbackCipher ?? cipher
+        if let fallbackCipher, !fallbackCipher.isCBC {
+            draft.cbc = newer == nil && cipherList?.isEmpty == false ? .required : .never
+        } else if newer == nil, !list.isEmpty {
             draft.cbc = .required
+        } else {
+            draft.cbc = draft.cipher?.isCBC == true ? .fallback : .never
         }
     }
 }

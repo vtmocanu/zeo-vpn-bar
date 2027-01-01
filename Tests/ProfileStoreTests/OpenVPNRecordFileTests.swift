@@ -74,6 +74,13 @@ import OpenVPNRecordCoding
     @Test(arguments: [OpenVPN.ControlKeyKind.tlsAuth(direction: nil), .tlsCrypt, .tlsCryptV2])
     func controlKeysComeBack(kind: OpenVPN.ControlKeyKind) throws { try expectSame(record { $0.controlKeyKind = kind }) }
 
+    /// A server that negotiates may need AES-CBC, whatever the file names for
+    /// one that does not.
+    @Test(arguments: [nil, .aes256GCM, .aes256CBC] as [OpenVPN.Cipher?])
+    func theYesForCBCComesBackWithAnyCipher(cipher: OpenVPN.Cipher?) throws {
+        try expectSame(record { ($0.cipher, $0.cbc) = (cipher, .required) })
+    }
+
     /// Each change makes the file one that Zeo did not write.
     @Test(arguments: [
         (#""port":1194"#, #""port":0"#), (#""host":"vpn"#, #""host":"-vpn"#), (#""transport":"udp""#, #""transport":"icmp""#),
