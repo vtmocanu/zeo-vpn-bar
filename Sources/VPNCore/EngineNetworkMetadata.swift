@@ -299,11 +299,16 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         return used
     }
 
-    /// The same settings with other offers. An offer needs an address of its
-    /// family, so take them from settings with the same addresses.
+    /// The same settings with other offers. One that these settings cannot
+    /// have, without an address of its family or with a cut list of routes, is
+    /// unclear, as the initializer would refuse it.
     public func offering(ipv4: AllTrafficOffer, ipv6: AllTrafficOffer) -> Self {
         var value = self
-        (value.allTrafficIPv4, value.allTrafficIPv6) = (ipv4, ipv6)
+        func possible(_ offer: AllTrafficOffer, _ hasAddress: Bool) -> AllTrafficOffer {
+            offer.isOffered && (!hasAddress || overflow.contains(.routePrefixes)) ? .unclear : offer
+        }
+        value.allTrafficIPv4 = possible(ipv4, self.ipv4 != nil)
+        value.allTrafficIPv6 = possible(ipv6, self.ipv6 != nil)
         return value
     }
 

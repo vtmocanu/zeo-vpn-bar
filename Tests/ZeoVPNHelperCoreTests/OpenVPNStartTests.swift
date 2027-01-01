@@ -854,6 +854,13 @@ struct OfferUpdateTests {
         #expect(fixture.status()?.exitReason == .engineCrashed)
     }
 
+    /// The metadata of these tests has an IPv4 address only.
+    @Test
+    func anOfferThatTheSettingsCannotHaveIsUnclear() throws {
+        let changed = try metadata().offering(ipv4: .explicit, ipv6: .explicit)
+        #expect(changed.allTrafficIPv4 == .explicit && changed.allTrafficIPv6 == .unclear)
+    }
+
     @Test
     func aboveItsBudgetAnOfferIsUnclearAndReconnectsAreNotUsedUp() throws {
         let clock = TestClock()

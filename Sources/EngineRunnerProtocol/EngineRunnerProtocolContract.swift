@@ -39,7 +39,9 @@ public enum EngineRunnerProtocolContract {
     /// The one addition to the frozen tunnel stream: an OpenVPN runner may send
     /// `metadata` after `up` without a `reconnecting`, when only the offer of
     /// all traffic differs from what it sent last. The helper takes this many
-    /// at once and then one a second; above that both offers count as unclear.
+    /// at once and then one a second; above that both offers count as unclear
+    /// until the next update that it takes, or the next reconnect. Only a server
+    /// that changes its offer this often sees that, and unclear is no offer.
     public static let offerUpdatesPerSecond = 1
     public static let offerUpdateBurst = 4
     /// A further `reconnecting` inside any window is a protocol violation.
