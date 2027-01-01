@@ -3,8 +3,8 @@
 - **Issue:** [#5](https://github.com/vtmocanu/zeo-vpn-bar/issues/5)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** Medium
-- **Status:** Draft, changed on 2026-12-30: one choice for the whole app instead of a switch in each profile. The user's four decisions are recorded. Waits for PRD #4.
-- **Depends on:** PRD #4 (policy, planner, network actor, applier, protection routes, journal v3, monitor) and its M1a measurement of the default-resolver mechanism. Do not start until PRD #4 is finished.
+- **Status:** Draft, compared with the code on 2027-01-01: see "What is there already". One choice for the whole app instead of a switch in each profile (2026-12-30). The user's four decisions are recorded. No code of this PRD is written; tests for the measurement (M1) are, and have not run.
+- **Depends on:** PRD #4. Its routing parts are in every build since 2027-01-01. Each milestone below names what it still waits for, so PRD #4 need not be finished first.
 - **Related:** PRD #53 (checks bound to a tunnel), PRD #47 (automatic reconnect), and the OpenVPN engine, whose servers often offer to carry all traffic.
 
 ## Summary
@@ -30,6 +30,22 @@ Acceptance examples (documentation prefixes and `.test` domains):
 7. **The end.** After "Normal connection", a disconnect, a quit, or a crash of the app or the helper followed by a new start, a verified clean-up shows that no route of this feature is left. A route that cannot be matched to its record stays and is reported as clean-up pending.
 8. **VPN-wide DNS (M4).** Names outside other VPNs' domains are answered by the chosen VPN's servers, and nothing is left after a disconnect.
 
+## What is there already
+
+Compared with `main` on 2027-01-01, by reading.
+
+| This PRD needs | In `main` | Missing |
+|---|---|---|
+| Protection routes for VPN servers and the Mac's DNS servers | Yes, for every address that an installed route of a VPN covers, shared between VPNs, and set again after a change of the network. A VPN whose route takes such an address into its tunnel is ended | With the quarter routes every such address is covered, so each one needs its route. At most 16 per VPN are recorded: to be checked against a real Mac with several VPNs |
+| Changing routes while VPNs are connected | Yes, when one VPN takes over the routes of another that ended | The operation that the app asks for, and the holder |
+| Quarter routes | No. Every route wider than `/8` (IPv4) or `/16` (IPv6) is left out and reported as "needs a full tunnel" | All of it. They do not come from the server's list, so that rule stays as it is |
+| Reject routes | Only for single pairs of IPv4 addresses, for DNS. The helper's route writer refuses every other one | Both halves of each family, with a record in the journal. An older helper refuses a journal that it does not know, so the way back to an older version needs a look |
+| Excludes | Cut out of the VPN's own routes | Routes of their own on the physical path |
+| Routes that the user leaves out | Yes, and a VPN is ended when one of its routes covers such a range | **New: a quarter route covers every such range, so this check would end the chosen VPN.** They must count as excludes here |
+| The server's offer as a fact | No. The report shows only routes that were left out. OpenVPN's runner has a wish for all traffic, which is also set for half of the addresses | For each family: explicit, by the protocol, none, unclear |
+| A request through the tunnel before the traffic moves | Sockets bound to a tunnel, for a VPN's own checks | A route for bound sockets only. Those checks are skipped when other programs reach the address another way, which is always so here, so this test needs a rule of its own |
+| Notifications, app-wide settings, automatic reconnect | Yes | The new texts and the choice |
+
 ## Out of scope
 
 - A guaranteed kill switch. "No internet until it is back" stops the ordinary case; "What this choice cannot do" lists where it does not hold.
@@ -53,6 +69,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | Excludes | They keep PRD #4's meaning: the destination goes where it would go without this VPN. The parts that another VPN's routes cover go through that VPN, and only the rest gets owned routes on the physical path, with a next hop copied like PRD #4's protection routes. Each of these routes must be more specific than a quarter route, so a wider exclude is split. If that does not fit within the limits, the switch is refused and nothing changes. Checked again whenever another VPN connects or disconnects |
 | Physical next hop | Read from the kernel for each destination before the quarter routes are set, and kept independent of them when the network changes |
 | Servers and system resolvers | PRD #4's protection routes for every live VPN server and every system resolver outside the local network, while a VPN carries the internet traffic |
+| Routes the user leaves out of the chosen VPN | They count as excludes (2027-01-01). Until M2d a VPN with excludes or left-out routes cannot be chosen, and the app says why |
 | VPN-wide DNS | Separate (M4). PRD #4's measurement 8, Run A (2026-12-01, under "External facts" in [PRD #4](4-split-routing-and-scoped-dns.md)) supports a candidate: a resolver entry with an empty match domain beside the tunnel's own address. In that one run, on one macOS build with a fixture server, four lookup methods got their answer for an unrelated name from the fixture, and the default routes stayed as they were. **Open:** what that record lists as not covered, among it IPv6 servers, a server that does not answer, network changes and sleep |
 
 ### When the VPN drops
@@ -93,7 +110,8 @@ The app says this where the user picks "No internet until it is back", in short 
 
 - Before the first switch to a VPN: "The operator of A can then see which sites this Mac connects to, and may block some. Names are still looked up the way they are now."
 - In the popover, only what the helper has verified, not what was chosen. While it applies: "Internet: through A". While the choice waits: "Internet: normal connection (A is not connected)". While blocked: "No internet: waiting for A", with the action "Use normal connection".
-- Instead of "needs a full tunnel": "A offers to carry all internet traffic", with a way to the choice.
+- Instead of "needs a full tunnel", from M0: "The server asked for all internet traffic. Zeo leaves it on the normal connection." From M2b: "A offers to carry all internet traffic", with a way to the choice.
+- The word "protected" is never used for this feature, in the app or in the guides. It would promise more than routes can hold.
 
 ## Decided by the user
 
@@ -123,6 +141,8 @@ All four on 2026-12-30, as recommended:
 | 2026-12-30 | Test through the tunnel before the traffic moves | A path that lets nothing through is noticed before the traffic uses it | Two requests to a named address, changeable, can be turned off | User |
 | 2026-12-30 | When the VPN is back after a drop, the traffic goes through it again by itself, with a notification | The user chose that VPN for the traffic; asking each time would leave it on the normal connection unnoticed | The test runs once before the traffic moves back | User |
 | 2026-12-30 | Names stay as they are at first, and the app says so; M4 follows soon after M2 | The internet traffic is useful on its own, and M4 has open questions | M4 stays in this PRD | User |
+| 2027-01-01 | M2 is split into four steps, and a step that needs no measurement comes first (M0) | Each step is useful by itself and small enough for one review | M2b needs only the first part of the measurement | Lead |
+| 2027-01-01 | Left-out routes count as excludes for the chosen VPN | The helper ends a VPN that routes a left-out range into its tunnel, and a quarter route covers every range | Refused until M2d | Lead |
 | 2026-10-07 | Guarantee scoped to the routing table | More specific routes override `/1` routes by design | Exceptions listed in details | Lead and buddy |
 
 ## Modules and seams
@@ -147,10 +167,27 @@ All four on 2026-12-30, as recommended:
 
 | # | Milestone | Blocked by | Acceptance |
 |---|---|---|---|
-| M1 | [ ] **Measure.** In the root lane, for IPv4 and IPv6, with route lookups and a capture on the physical interface: quarter routes over reject halves; the moment the interface goes, a killed helper with and without a living runner, a network change, a change that stops half way; a default route for bound sockets only, with both controls. In the pinned OpenConnect source and with fixtures: how AnyConnect and GlobalProtect each say "everything" | PRD #4 | Results recorded with the macOS version; the decisions above changed where they are contradicted. Nothing of M2 starts before |
-| M2 | [ ] **Internet through one VPN.** The offer in the report, the setting, the operation, the routes, the test, the texts, back to the normal connection on a drop | M1 | Acceptance examples 1 to 4, 6 and 7 |
-| M3 | [ ] **No internet until it is back.** | M2 | Acceptance example 5; every row of "What this choice cannot do" shown by a test or a recorded run |
-| M4 | [ ] **All names through one VPN.** Soon after M2. The Open questions decided first | M2 | Acceptance example 8; default route and primary interface unchanged; `scutil --dns` as before after a disconnect and a killed helper |
+| M0 | [ ] **Say what the server asked for.** App only: the text instead of "needs a full tunnel" | none | A VPN that reports `0.0.0.0/0`, `::/0` or both halves of a family as left out shows the new sentence once, in its details. One half alone, or another wide route, gets a text of its own, such as "wider than Zeo can route". The report names at most 32 left-out routes, so the sentence can be missing; it is never shown without such a route. Nothing about the routes changes |
+| M1 | [ ] **Measure.** See "The measurement". Also, without root: how AnyConnect, GlobalProtect and OpenVPN each say "everything" | none for the parts without root; a visit with the VPNs off for the rest | Results recorded with the macOS version; the decisions above changed where they are contradicted |
+| M2a | [ ] **The offer as a fact.** For each family, from the runner through the helper to the app, for the current connection | M1's part without root | Explicit, by the protocol, none and unclear are told apart in tests for each kind of server. A cut-off list is unclear. GlobalProtect is always unclear at first. An offer that changes at a reconnect is reported again. The sentence of M0 then also comes for AnyConnect servers that send no list |
+| M2b | [ ] **Internet through one VPN, by hand.** The setting, the operation, the quarter routes, reject routes for a missing family, and back to the normal connection on a drop, with a notification. Refused for a VPN with excludes or left-out routes. After a drop the user chooses again. To change from A to C, the user goes back to the normal connection first. Not in a public release before M2c, because nothing is tested before the traffic moves | M2a, M1's batch `internet-routes` | Acceptance examples 3 and 7. Example 1 without the test. Example 4 without the return |
+| M2c | [ ] **The test, and the return.** The test before the traffic moves, and the traffic goes through the VPN again when it is back | M2b, M1's case `internet-scoped-default` | Acceptance examples 1, 2 and 4 |
+| M2d | [ ] **Excludes, left-out routes, and the switch from A to C in one operation** | M2b | Acceptance example 6 without the block; the decision "Excludes" for a pushed exclude, a left-out route, and one that another VPN covers in part |
+| M3 | [ ] **No internet until it is back.** Only if M1 shows that it holds | M2c, M2d, M1's batch `internet-block` | Acceptance example 5, and example 6 with the block; every row of "What this choice cannot do" shown by a test or a recorded run |
+| M4 | [ ] **All names through one VPN.** Soon after M2c. The Open questions decided first | M2c, PRD #4's M3 | Acceptance example 8; default route and primary interface unchanged; `scutil --dns` as before after a disconnect and a killed helper |
+
+### The measurement
+
+The root cases are written and were reviewed by reading. They are not in `main` yet, and nothing of them has been compiled or run. They use documentation addresses and the lane's own interfaces, so the Mac keeps its internet connection; the VPNs are off, as for every root case.
+
+| Part | Needs | Answers | Time as root (estimate) |
+|---|---|---|---|
+| What servers say, with the local test servers; the order and the grades of the cases; how a reject route is written and read | nothing: part of the normal tests | M2a; whether a run of the cases can be judged | none |
+| `internet-routes` | root, VPNs off | M2b: quarter routes over reject routes, the moment the interface goes, a killed writer, a network change, a change that stops half way | 2 minutes |
+| `internet-block` | root, VPNs off | M3: new connections in the block, the way back to the VPN, the VPN's server within the block, a network change, a missing family | 3 minutes |
+| `internet-scoped-default`, last and alone | root, VPNs off. It is the one case beside the real default route, for bound sockets only | M2c: whether a bound socket reaches the tunnel while all other traffic keeps its way | 1 minute |
+
+**What these cases cannot show:** they are one level below the real default route. Quarter routes for the whole address space would take this Mac's own traffic for some seconds. That is shown with M2b's own root case, which needs the user's separate yes. The real app and helper, sleep and a real change of the network come with M2b, too.
 
 ## Risks and mitigations
 
@@ -166,7 +203,7 @@ All four on 2026-12-30, as recommended:
 
 ## Where to pick up
 
-When PRD #4 is finished: M1.
+M0 and the parts of M1 and M2a that need no root can start at once. The root cases of M1 are brought up to date with `main`, compiled, and wait for a visit that happens anyway. No code for the helper before its reviewer has agreed to the plan for that step.
 
 ## Open questions
 
