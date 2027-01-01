@@ -150,7 +150,7 @@ public final class LiveSlotServer: @unchecked Sendable {
             guard let created = live_gateway_conn_new(server.identity.pointer, descriptor, &error) else { return }
             connection = created
             defer { live_gateway_conn_free(created) }
-            guard handshake(), let request = readRequest() else { return }
+            guard handshake(), hasRequiredCertificate(), let request = readRequest() else { return }
             switch server.exchange.reply(to: request, acceptedAt: acceptedAt, now: now) {
             case .http(let status, let body, let cookie, let event):
                 if let event { events(event) }
@@ -161,6 +161,19 @@ public final class LiveSlotServer: @unchecked Sendable {
                 tunnel()
                 events(.tunnelClosed)
             }
+        }
+
+        /// True for a slot that asks for no certificate.
+        private func hasRequiredCertificate() -> Bool {
+            guard server.slot.clientCertificateFile != nil else { return true }
+            var digest = [UInt8](repeating: 0, count: 32)
+            guard live_gateway_conn_client_certificate(connection, &digest) == 0 else {
+                events(.certificateRefused)
+                return false
+            }
+            let digits = Array("0123456789abcdef")
+            events(.certificateAccepted(sha256: String(digest.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] })))
+            return true
         }
 
         private static func response(status: Int, body: String, setCookie: String?) -> String {

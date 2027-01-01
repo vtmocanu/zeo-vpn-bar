@@ -29,6 +29,10 @@ live_gateway_tls *live_gateway_tls_new(const unsigned char *server_key, size_t s
                                        const unsigned char *ca_key, size_t ca_size,
                                        unsigned int validity_seconds, int *error);
 const char *live_gateway_tls_pin(const live_gateway_tls *tls);
+/* From now on every connection must present exactly this certificate (PEM, the
+ * public part only) and prove that it has its key. Call it before the first
+ * live_gateway_conn_new. */
+int live_gateway_tls_require_client(live_gateway_tls *tls, const unsigned char *pem, size_t size);
 void live_gateway_tls_free(live_gateway_tls *tls);
 
 /* A non-blocking, close-on-exec TCP listener on the IPv4 loopback address.
@@ -48,6 +52,9 @@ live_gateway_conn *live_gateway_conn_new(live_gateway_tls *tls, int descriptor, 
  * stop listening and the rest of the backlog is never accepted. */
 int live_gateway_conn_handshake(live_gateway_conn *conn, int timeout_ms, int listener, int stop_fd,
                                 unsigned int refuse_limit, unsigned int *refused);
+/* After the handshake: 0 when the client presented the required certificate,
+ * with the SHA-256 of the certificate it sent; -EACCES for any other one. */
+int live_gateway_conn_client_certificate(const live_gateway_conn *conn, unsigned char sha256[32]);
 /* Returns at most size bytes (0 on end of stream). */
 ssize_t live_gateway_conn_recv(live_gateway_conn *conn, void *buffer, size_t size, int timeout_ms,
                                int listener, int stop_fd, unsigned int refuse_limit, unsigned int *refused);

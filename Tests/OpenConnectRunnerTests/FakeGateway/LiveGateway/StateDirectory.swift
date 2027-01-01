@@ -133,6 +133,9 @@ public final class LiveSlotIdentity: @unchecked Sendable {
         guard let created else { throw .keyMaterial }
         pointer = created
         pin = String(cString: live_gateway_tls_pin(created))
+        guard let file = slot.clientCertificateFile else { return }
+        guard let certificate = try directory.readKey(named: file),
+              live_gateway_tls_require_client(created, certificate, certificate.count) == 0 else { throw .keyMaterial }
     }
 
     deinit { live_gateway_tls_free(pointer) }

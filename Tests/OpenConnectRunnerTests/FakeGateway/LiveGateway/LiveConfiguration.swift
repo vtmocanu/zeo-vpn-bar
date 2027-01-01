@@ -34,10 +34,13 @@ public struct LiveSlotConfiguration: Sendable, Equatable {
     public let caKeyFile: String
     /// Pushed only with `--push-dns`; nil pushes no DNS header at all.
     public let dns: LiveSlotDNS?
+    /// The only client certificate the slot accepts: a PEM file in the state
+    /// directory that whoever starts the gateway puts there. nil asks for none.
+    public let clientCertificateFile: String?
 
     public init(name: String, port: UInt16, username: String, password: String, challengeAnswer: String? = nil,
                 address: String, netmask: String, splitInclude: String, serverKeyFile: String, caKeyFile: String,
-                dns: LiveSlotDNS? = nil) {
+                dns: LiveSlotDNS? = nil, clientCertificateFile: String? = nil) {
         self.name = name
         self.port = port
         self.username = username
@@ -49,6 +52,7 @@ public struct LiveSlotConfiguration: Sendable, Equatable {
         self.serverKeyFile = serverKeyFile
         self.caKeyFile = caKeyFile
         self.dns = dns
+        self.clientCertificateFile = clientCertificateFile
     }
 
     /// Slot A: username and password, split-include 192.0.2.0/24, no DNS and
@@ -78,14 +82,16 @@ public struct LiveSlotConfiguration: Sendable, Equatable {
     public func on(port: UInt16) -> LiveSlotConfiguration {
         LiveSlotConfiguration(name: name, port: port, username: username, password: password,
             challengeAnswer: challengeAnswer, address: address, netmask: netmask, splitInclude: splitInclude,
-            serverKeyFile: serverKeyFile, caKeyFile: caKeyFile, dns: dns)
+            serverKeyFile: serverKeyFile, caKeyFile: caKeyFile, dns: dns,
+            clientCertificateFile: clientCertificateFile)
     }
 
     /// The same slot pushing its fixed scoped DNS.
     public func pushingDNS() -> LiveSlotConfiguration {
         LiveSlotConfiguration(name: name, port: port, username: username, password: password,
             challengeAnswer: challengeAnswer, address: address, netmask: netmask, splitInclude: splitInclude,
-            serverKeyFile: serverKeyFile, caKeyFile: caKeyFile, dns: Self.pushedDNS[name])
+            serverKeyFile: serverKeyFile, caKeyFile: caKeyFile, dns: Self.pushedDNS[name],
+            clientCertificateFile: clientCertificateFile)
     }
 }
 
@@ -136,11 +142,18 @@ public struct SystemMonotonicClock: LiveGatewayClock {
 }
 
 /// Fixed event tokens. Request text is never part of any output; a DNS
-/// receipt carries only the validated nonce label.
+/// receipt carries only the validated nonce label, a certificate receipt only
+/// a fingerprint.
 public enum LiveGatewayEvent: Sendable, Equatable {
     case loginAccepted, loginRefused, tunnelOpen, tunnelClosed, attemptLimit
     /// A query the in-tunnel responder answered, after its reply was sent.
     case dnsQuery(nonce: String)
+    /// The client presented the required certificate: the SHA-256 of the one
+    /// it sent, in lowercase hex. Once per connection.
+    case certificateAccepted(sha256: String)
+    /// The client presented another certificate. One without any ends the
+    /// handshake, which has no event.
+    case certificateRefused
 
     public var token: String {
         switch self {
@@ -150,6 +163,8 @@ public enum LiveGatewayEvent: Sendable, Equatable {
         case .tunnelClosed: "tunnel-closed"
         case .attemptLimit: "attempt-limit"
         case .dnsQuery: "dns-query"
+        case .certificateAccepted: "certificate-accepted"
+        case .certificateRefused: "certificate-refused"
         }
     }
 }
@@ -178,6 +193,9 @@ public enum LiveGatewayOutput {
     public static func eventLine(slot: String, event: LiveGatewayEvent) -> String {
         if case .dnsQuery(let nonce) = event, LiveDNSResponder.isNonce(nonce) {
             return "{\"event\":\"dns-query\",\"nonce\":\"\(nonce)\",\"slot\":\"\(slot)\"}"
+        }
+        if case .certificateAccepted(let sha256) = event {
+            return "{\"event\":\"certificate-accepted\",\"sha256\":\"\(sha256)\",\"slot\":\"\(slot)\"}"
         }
         return "{\"event\":\"\(event.token)\",\"slot\":\"\(slot)\"}"
     }
