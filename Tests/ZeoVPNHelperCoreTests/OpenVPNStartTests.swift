@@ -787,16 +787,18 @@ struct OpenVPNAttemptTests {
 private final class ChannelListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     let listener = NSXPCListener.anonymous()
     private let router: HelperRequestRouter
+    private let gate: OpenRequestGate?
 
-    init(_ router: HelperRequestRouter) {
+    init(_ router: HelperRequestRouter, gate: OpenRequestGate? = nil) {
         self.router = router
+        self.gate = gate
         super.init()
         listener.delegate = self
         listener.resume()
     }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-        HelperConnectionBinding.bind(connection, router: router, takesChannels: true)
+        HelperConnectionBinding.bind(connection, router: router, takesChannels: true, gate: gate)
         return true
     }
 }
@@ -828,5 +830,49 @@ struct OpenVPNStartConnectionTests {
         // The app closes its own copy after the answer; the helper has none.
         try ends.runner.close()
         #expect(await eventually(timeout: .seconds(50)) { ends.isOver })
+    }
+    private func isFree(_ gate: OpenRequestGate) -> Bool {
+        var isFree = false
+        gate.endIfIdle(mayEnd: { isFree = true; return false }, end: {})
+        return isFree
+    }
+
+    /// The reply goes out on a thread that is not the call's own.
+    @Test("a start counts as an open request while its descriptor is checked, and until its answer has left", .timeLimit(.minutes(1)))
+    func aCheckKeepsTheHelperFromEnding() async throws {
+        let check = Gate(), requests = OpenRequestGate()
+        let fixture = try StartFixture(before: { check.wait() })
+        let server = ChannelListener(fixture.router, gate: requests)
+        defer { server.listener.invalidate() }
+        let client = NSXPCConnection(listenerEndpoint: server.listener.endpoint)
+        client.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCChannelService.self)
+        client.resume()
+        defer { client.invalidate() }
+        // A descriptor that is refused, so that no engine keeps the helper.
+        let ends = try Ends(SOCK_DGRAM), started = Answers()
+        let proxy = try #require(client.remoteObjectProxyWithErrorHandler { started.add(nil, $0 as NSError) } as? PrivilegedIPCChannelService)
+        proxy.perform(try startFrame(fixture.lease, attempt(1)), channel: ends.runner) { started.add($0, $1) }
+        let isChecked = await eventually(timeout: .seconds(50)) { check.hasWaiter }
+        let (wasFree, wasIdle) = (isFree(requests), fixture.engines.supervisor.isIdle)
+        check.open()
+        #expect(isChecked && !wasFree && !wasIdle)
+        #expect(await eventually(timeout: .seconds(50)) { started.count == 1 })
+        #expect(started.code == .invalidArgument)
+        #expect(await eventually(timeout: .seconds(50)) { isFree(requests) && fixture.engines.supervisor.isIdle })
+    }
+
+    /// The router refuses the start, but the check itself cannot be ended.
+    @Test("a check that hangs after its app is gone still keeps the helper from ending")
+    func aHangingCheckWithoutItsApp() async throws {
+        let check = Gate()
+        let fixture = try StartFixture(before: { check.wait() })
+        let answers = try fixture.start(Ends(SOCK_DGRAM))
+        #expect(await eventually { check.hasWaiter })
+        fixture.router.connectionInvalidated()
+        #expect(await eventually { answers.count == 1 })
+        let wasIdle = fixture.engines.supervisor.isIdle
+        check.open()
+        #expect(!wasIdle)
+        #expect(await eventually { fixture.engines.supervisor.isIdle })
     }
 }

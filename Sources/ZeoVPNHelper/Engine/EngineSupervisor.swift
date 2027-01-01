@@ -52,6 +52,8 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Leases whose journaled engine from before this helper started is
     /// not cleared yet. Unheld generations are removed once it is empty.
     private var previousHelperEngines: Set<LeaseID> = []
+    /// Releases of staged generations under way, no longer in the two above.
+    private var releasingGenerations = 0
     private var unrecordedReport: UnrecordedResolverReport?
     /// M3 D2c-2: each attempt's DNS driver, from DNS start until its
     /// lifecycle is confirmed clear.
@@ -569,8 +571,10 @@ final class EngineSupervisor: @unchecked Sendable {
         let (parked, previousCleared) = lock.withLock {
             let parked = parkedGenerations.removeValue(forKey: leaseID)
             let removed = previousHelperEngines.remove(leaseID) != nil
+            releasingGenerations += 1
             return (parked, removed && previousHelperEngines.isEmpty)
         }
+        defer { lock.withLock { releasingGenerations -= 1 } }
         if let parked { environment.releaseStagedRunner(at: parked) }
         if previousCleared { environment.removeUnreferencedGenerations() }
     }
@@ -673,6 +677,27 @@ final class EngineSupervisor: @unchecked Sendable {
     /// tests.
     var hasActiveEngines: Bool {
         lock.withLock { !recovering.isEmpty || engines.values.contains { !$0.isExited } }
+    }
+
+    /// Whether the helper could end without losing work of an engine: none
+    /// runs, is torn down or waits for its cleanup. An engine that has exited
+    /// stays in `engines` until its lease is removed, and does not count.
+    ///
+    /// An engine of an earlier helper that is never cleared keeps this at
+    /// false for good. That is intended: an old helper that runs on is safer
+    /// than one that ends with something left over.
+    ///
+    /// The periodic look at routes and protections needs no mark of its own: it
+    /// writes only inside the network section and for an engine that is not
+    /// over, and a teardown enters that section before its engine has exited.
+    var isIdle: Bool {
+        lock.withLock {
+            guard recovering.isEmpty, engines.values.allSatisfy(\.isExited), routeSliceEngines.isEmpty,
+                  previousHelperEngines.isEmpty, parkedGenerations.isEmpty, releasingGenerations == 0 else { return false }
+            // A start of names can come to its turn after its engine is gone,
+            // and the check of a descriptor comes before there is an engine.
+            return dnsDrivers.isEmpty && namesStarts.isEmpty && !checksChannel
+        }
     }
 
     private func requestStop(_ engine: SupervisedEngine, reason: EngineExitReason?) {
@@ -2337,9 +2362,12 @@ final class EngineSupervisor: @unchecked Sendable {
               ledger.clearEngine(leaseID: leaseID, attemptID: attemptID, quarantining: swept ? nil : reservation.uid)
         else { return }
         releaseRouteSliceEngine(leaseID: leaseID, attemptID: attemptID)
-        if let parked = lock.withLock({ parkedGenerations.removeValue(forKey: leaseID) }) {
-            environment.releaseStagedRunner(at: parked)
+        let parked = lock.withLock {
+            releasingGenerations += 1
+            return parkedGenerations.removeValue(forKey: leaseID)
         }
+        defer { lock.withLock { releasingGenerations -= 1 } }
+        if let parked { environment.releaseStagedRunner(at: parked) }
     }
 
     /// Drops the engine's ownership and releases its protection routes in

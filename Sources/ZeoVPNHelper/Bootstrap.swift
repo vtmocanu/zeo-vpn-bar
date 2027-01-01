@@ -26,9 +26,13 @@ public enum ZeoVPNHelperBootstrap {
 private final class LiveHelperListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     // Stored state is an immutable listener and the one lease coordinator, which
     // serializes its own state; each accepted connection gets its own router.
+    // `updateExit` is set once, before the listener resumes.
     static let shared = LiveHelperListener()
 
     private let listener = NSXPCListener(machServiceName: PeerCodeSigningRequirements.machServiceName)
+    // Before the coordinator, whose start can take a while.
+    private let update = HelperUpdateWatch.isEnabled ? HelperUpdateWatch(path: BundledRunnerLocation.currentHelperExecutable()) : nil
+    private var updateExit: ReplacedHelperExit?
     // Built, and its journal reconciled, before the listener resumes.
     private let coordinator = HelperServiceFactory.makeLeaseCoordinator()
 
@@ -43,6 +47,10 @@ private final class LiveHelperListener: NSObject, NSXPCListenerDelegate, @unchec
         }
         listener.setConnectionCodeSigningRequirement(requirement.value)
         listener.delegate = self
+        if let update, let check = ReplacementBundleCheck(helperPath: update.path, client: requirement) {
+            updateExit = update.makeExit(check: check, coordinator: coordinator)
+            updateExit?.startLooking()
+        }
         listener.resume()
     }
 
@@ -50,7 +58,8 @@ private final class LiveHelperListener: NSObject, NSXPCListenerDelegate, @unchec
         _ listener: NSXPCListener,
         shouldAcceptNewConnection connection: NSXPCConnection
     ) -> Bool {
-        HelperConnectionBinding.bind(connection, router: HelperServiceFactory.makeRouter(sharing: coordinator, clientUID: connection.effectiveUserIdentifier))
+        let router = HelperServiceFactory.makeRouter(sharing: coordinator, clientUID: connection.effectiveUserIdentifier)
+        HelperConnectionBinding.bind(connection, router: router, gate: update?.gate)
         return true
     }
 }

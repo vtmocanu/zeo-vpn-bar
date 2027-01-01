@@ -54,6 +54,17 @@ public enum PeerCodeSigningRequirements {
         try validateExpandedClientRequirement(infoValue(authorizedClientInfoKey, in: bundle))
     }
 
+    /// The requirement on a helper of the same team as `client`, which the
+    /// helper itself has no Info.plist value for.
+    public static func authorizedHelper(
+        forTeamOf client: ValidatedPeerCodeSigningRequirement
+    ) throws -> ValidatedPeerCodeSigningRequirement {
+        // Both texts differ only in the identifier, and a validated one starts
+        // with the clause and holds no quote inside the identifier.
+        let rest = client.value.dropFirst(identifierClause.count).drop { $0 != "\"" }
+        return try validateExpandedRequirement(identifierClause + helperIdentifier + rest, template: authorizedHelperTemplate)
+    }
+
     /// The helper's requirement on the app. The app's identifier belongs to the
     /// Apple account that builds it, so it is read from the helper's signed
     /// Info.plist like the Team ID. It is checked byte by byte, so it cannot hold
