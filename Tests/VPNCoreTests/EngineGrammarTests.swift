@@ -234,8 +234,8 @@ struct EngineValueGrammarTests {
     @Test
     func diagnosticLines() {
         #expect(EngineDiagnosticLine(rawValue: "tls handshake complete") != nil)
-        #expect(EngineDiagnosticLine(rawValue: String(repeating: "x", count: 256)) != nil)
-        for bad in ["", String(repeating: "x", count: 257), "line\n", "tab\t", "caf\u{E9}"] {
+        #expect(EngineDiagnosticLine(rawValue: String(repeating: "x", count: EngineDiagnosticLine.maximumBytes)) != nil)
+        for bad in ["", String(repeating: "x", count: EngineDiagnosticLine.maximumBytes + 1), "line\n", "tab\t", "caf\u{E9}"] {
             #expect(EngineDiagnosticLine(rawValue: bad) == nil)
         }
     }
