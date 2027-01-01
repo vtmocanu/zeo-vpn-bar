@@ -70,8 +70,8 @@ let fakeStagedOpenVPNRunner = "/staged-openvpn/io.github.vtmocanu.zeo-vpn-bar.op
 
 final class FakeStaging: RunnerStaging, @unchecked Sendable {
     let lock = NSLock()
-    var failure = false
-    var gate: Gate?
+    @Guarded var failure = false
+    @Guarded var gate: Gate? = nil
     // `failure`, `gate`, `holders` and `pruneCount` are written only inside
     // `lock.withLock`.
     private var holders = 0
@@ -216,9 +216,9 @@ final class FakeInterfaces: TunnelInterfaceProvider, @unchecked Sendable {
 final class FakeAddressTable: InterfaceAddressTable, @unchecked Sendable {
     let lock = NSLock()
     /// Nil reads as a failed `getifaddrs`. Written only inside `lock`.
-    var addresses: Set<IPAddressLiteral>? = []
+    @Guarded var addresses: Set<IPAddressLiteral>? = []
     /// The first read blocks on this gate, when set. Written only inside `lock`.
-    var firstReadGate: Gate?
+    @Guarded var firstReadGate: Gate? = nil
 
     func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral>? {
         let gate: Gate? = lock.withLock {
@@ -233,8 +233,8 @@ final class FakeAddressTable: InterfaceAddressTable, @unchecked Sendable {
 final class FakeNetworkServices: NetworkServiceReader, @unchecked Sendable {
     let lock = NSLock()
     /// Written only inside `lock`.
-    var addressSet: Set<IPAddressLiteral> = []
-    var failure: NetworkServiceAddresses.Unreadable?
+    @Guarded var addressSet: Set<IPAddressLiteral> = []
+    @Guarded var failure: NetworkServiceAddresses.Unreadable? = nil
 
     func addresses() throws(NetworkServiceAddresses.Unreadable) -> Set<IPAddressLiteral> {
         let (addresses, failure) = lock.withLock { (addressSet, self.failure) }
@@ -245,7 +245,7 @@ final class FakeNetworkServices: NetworkServiceReader, @unchecked Sendable {
 
 final class FakeDirectory: EngineIdentityDirectory, @unchecked Sendable {
     let lock = NSLock()
-    var answers: [UInt32: IdentityRecordLookup] = [:]
+    @Guarded var answers: [UInt32: IdentityRecordLookup] = [:]
 
     func lookup(_ identity: UInt32) -> IdentityRecordLookup {
         lock.withLock { answers[identity] ?? .noRecord }
@@ -773,7 +773,7 @@ func metadata(
 final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendable {
     let lock = NSLock()
     private var rule: @Sendable (String) -> InterfacePresence = { _ in .absent }
-    private(set) var observed: [String] = []
+    @Guarded private(set) var observed: [String] = []
     func answer(_ rule: @escaping @Sendable (String) -> InterfacePresence) { lock.withLock { self.rule = rule } }
     func observe(_ name: String) -> InterfacePresence {
         lock.withLock { observed.append(name); return rule(name) }
@@ -802,12 +802,12 @@ final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendabl
 /// change the world between checkpoints.
 final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
     let lock = NSLock()
-    var lans: [IPPrefix]? = []
-    var resolvers: [IPAddressLiteral]? = []
-    var onRead: (@Sendable (Int) -> Void)?
-    private(set) var reads = 0
+    @Guarded var lans: [IPPrefix]? = []
+    @Guarded var resolvers: [IPAddressLiteral]? = []
+    @Guarded var onRead: (@Sendable (Int) -> Void)? = nil
+    @Guarded private(set) var reads = 0
     /// Documentation ranges stand for private ones.
-    var yielding: @Sendable (IPPrefix) -> Bool = { $0.length >= 16 }
+    @Guarded var yielding: @Sendable (IPPrefix) -> Bool = { $0.length >= 16 }
     func yields(_ network: IPPrefix) -> Bool { lock.withLock { yielding }(network) }
     func attachedSubnets() -> [IPPrefix]? {
         let (count, hook, value) = lock.withLock { reads += 1; return (reads, onRead, lans) }
@@ -816,7 +816,7 @@ final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
     }
     /// The same networks, on interface 5.
     /// Runs once, after the next answer of `attachedNetworks` was taken.
-    var afterAttachedRead: (@Sendable () -> Void)?
+    @Guarded var afterAttachedRead: (@Sendable () -> Void)? = nil
     func attachedNetworks() -> [LocalNetwork]? {
         let (answer, then) = lock.withLock {
             defer { afterAttachedRead = nil }
@@ -826,6 +826,6 @@ final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
         return answer
     }
     /// Set: what a read finds that comes after the plan's.
-    var attached: [LocalNetwork]?
+    @Guarded var attached: [LocalNetwork]? = nil
     func systemResolvers() -> [IPAddressLiteral]? { lock.withLock { resolvers } }
 }

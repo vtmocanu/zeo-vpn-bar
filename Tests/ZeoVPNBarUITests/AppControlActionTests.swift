@@ -128,11 +128,21 @@ struct AppControlActionTests {
         #expect(await eventually { h.model.runtimeStates[a.id]?.attemptID != nil })
         let attempt = try #require(h.model.runtimeStates[a.id]?.attemptID)
         #expect(await eventually { h.engine.session(attempt) != nil })
-        let secondFrames = await Self.drain(second)
-        #expect(Self.result(secondFrames)?.outcome == .refused)
+        // Each runs in a task of its own, so either can come first.
+        var frames: [[ControlResponse]] = [[], []]
+        func outcomes(atLeast count: Int) async -> [ControlActionOutcome] {
+            let limit = Date(timeIntervalSinceNow: 60)
+            while frames.compactMap({ Self.result($0) }).count < count, Date() < limit {
+                for (index, answer) in [first, second].enumerated() where Self.result(frames[index]) == nil {
+                    frames[index] += await Self.drain(answer, timeout: 0.1)
+                }
+            }
+            return frames.compactMap { Self.result($0)?.outcome }
+        }
+        #expect(await outcomes(atLeast: 1) == [.refused])
         try Self.bringUp(try #require(h.engine.session(attempt)))
-        let firstFrames = await Self.drain(first)
-        #expect(Self.result(firstFrames)?.outcome == .reached)
+        let both = await outcomes(atLeast: 2)
+        #expect(both == [.refused, .reached] || both == [.reached, .refused])
         await h.model.disconnect(a.id)
     }
 

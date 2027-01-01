@@ -14,31 +14,31 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
     /// Read under the lock: the helper's own checks use the table meanwhile.
     var rows: [KernelRoute] { lock.withLock { table } }
     var operations: [Operation] { lock.withLock { log } }
-    var failures: [Operation: RouteTableError] = [:]
+    @Guarded var failures: [Operation: RouteTableError] = [:]
     /// Adds that write their row and then fail, as when a reply is lost.
-    var writtenThenTimedOut: Set<RouteRequest> = []
+    @Guarded var writtenThenTimedOut: Set<RouteRequest> = []
     struct Selection: Hashable { let prefix: IPPrefix; let scope: UInt32? }
     /// The route a GET for (prefix, scope) selects; absent means none.
-    var selections: [Selection: KernelRoute] = [:]
+    @Guarded var selections: [Selection: KernelRoute] = [:]
     /// When set, an unscoped GET with no entry in `selections` selects the
     /// longest matching unscoped row, as the kernel does, over this table's
     /// rows and the ones given here (for example the guards').
-    var longestPrefixWith: (@Sendable () -> [KernelRoute])?
+    @Guarded var longestPrefixWith: (@Sendable () -> [KernelRoute])? = nil
     /// Runs inside every add, before it takes effect, outside the lock: a
     /// test can block, stop or race the caller there.
-    var onAdd: (@Sendable (RouteRequest) -> Void)?
+    @Guarded var onAdd: (@Sendable (RouteRequest) -> Void)? = nil
     /// Runs inside every get, before it answers, outside the lock.
-    var onGet: (@Sendable (IPPrefix) -> Void)?
+    @Guarded var onGet: (@Sendable (IPPrefix) -> Void)? = nil
     /// Runs before every dump, outside the lock.
-    var onRoutes: (@Sendable () -> Void)?
+    @Guarded var onRoutes: (@Sendable () -> Void)? = nil
     /// Runs inside every change, before it takes effect, outside the lock.
-    var onChange: (@Sendable (RouteRequest) -> Void)?
+    @Guarded var onChange: (@Sendable (RouteRequest) -> Void)? = nil
 
     /// The next N dumps fail.
     private var failDumps = 0
     func failNextDumps(_ count: Int) { lock.withLock { failDumps = count } }
     /// Runs inside every delete, before it takes effect, outside the lock.
-    var onDelete: (@Sendable (RouteRequest) -> Void)?
+    @Guarded var onDelete: (@Sendable (RouteRequest) -> Void)? = nil
 
     init(rows: [KernelRoute] = []) { table = rows }
 

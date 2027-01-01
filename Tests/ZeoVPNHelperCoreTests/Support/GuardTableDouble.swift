@@ -13,24 +13,24 @@ final class GuardTableDouble: ResolverGuardTable, @unchecked Sendable {
     private var storage: [KernelRoute] = []
     private var counts = (installs: 0, removes: 0)
     /// The next N dumps fail.
-    var failDumps = 0
+    @Guarded var failDumps = 0
     /// Dumps with these 1-based call numbers fail.
-    var failDumpNumbers: Set<Int> = []
+    @Guarded var failDumpNumbers: Set<Int> = []
     private var dumpCount = 0
     /// The next install of this route fails with the error, without adding.
-    var failInstall: [GuardRoute: GuardTableError] = [:]
+    @Guarded var failInstall: [GuardRoute: GuardTableError] = [:]
     /// Every install fails with this, without writing (any route).
-    var failEveryInstall: GuardTableError?
+    @Guarded var failEveryInstall: GuardTableError? = nil
     /// Runs before every dump, outside the lock.
-    var onDump: (@Sendable () -> Void)?
+    @Guarded var onDump: (@Sendable () -> Void)? = nil
     /// Runs before every install or remove, outside the lock.
-    var onWrite: (@Sendable () -> Void)?
+    @Guarded var onWrite: (@Sendable () -> Void)? = nil
     /// The next install of this route adds a row with these flags instead.
-    var installFlags: [GuardRoute: UInt32] = [:]
+    @Guarded var installFlags: [GuardRoute: UInt32] = [:]
     /// The next remove of this route fails with the error, without removing.
-    var failRemove: [GuardRoute: GuardTableError] = [:]
+    @Guarded var failRemove: [GuardRoute: GuardTableError] = [:]
     /// Right before the next install of this route, another writer adds this row.
-    var raceBeforeInstall: [GuardRoute: KernelRoute] = [:]
+    @Guarded var raceBeforeInstall: [GuardRoute: KernelRoute] = [:]
 
     var rows: [KernelRoute] { lock.withLock { storage } }
     var installs: Int { lock.withLock { counts.installs } }
