@@ -297,6 +297,7 @@ struct EngineNetworkMetadataTests {
         #expect(EngineNetworkMetadata.wireKeys.count == 14)
         #expect(EngineNetworkMetadata.plainWireKeys.count == 12)
         #expect(EngineNetworkMetadata.maximumUnusedSearchDomains == 32)
+        #expect(EngineNetworkMetadata.maximumUnusedSearchDomainBytes == 1_024)
         #expect(EngineNetworkMetadata.ipv4Keys == ["address", "netmask"])
         #expect(EngineNetworkMetadata.ipv6Keys == ["address", "prefixLength"])
         #expect(EngineNetworkMetadata.maximumDNSServers == 3)
@@ -318,7 +319,7 @@ struct EngineNetworkMetadataTests {
         #expect(record.mtu == 1_280)
     }
 
-    @Test("unused search names: each once, none that is used, at most 32, and the mark only beside a full list")
+    @Test("unused search names: each once, none that is used, at most 32 and 1,024 bytes, and the mark only beside a full list")
     func unusedSearchNames() throws {
         func make(_ unused: [String], more: Bool = false) throws -> EngineNetworkMetadata {
             try EngineNetworkMetadata(
@@ -335,6 +336,13 @@ struct EngineNetworkMetadataTests {
         }
         #expect(throws: EngineNetworkMetadataError.invalidUnusedSearchDomains) { try make(["a.example"], more: true) }
         #expect(throws: EngineNetworkMetadataError.tooManyEntries) { try make(full + ["one.example"]) }
+        // 64 bytes each: sixteen fill the list, and with the mark it may lack room for the longest name only.
+        let long = (0..<17).map { String(format: "n%02d", $0) + String(repeating: "c", count: 53) + ".example" }
+        #expect(long.allSatisfy { $0.utf8.count == 64 })
+        #expect(try make(Array(long.prefix(16)), more: true).unusedSearchDomains.count == 16)
+        #expect(throws: EngineNetworkMetadataError.tooManyEntries) { try make(long) }
+        #expect(try make(Array(long.prefix(13)), more: true).moreUnusedSearchDomains)
+        #expect(throws: EngineNetworkMetadataError.invalidUnusedSearchDomains) { try make(Array(long.prefix(12)), more: true) }
     }
 
     @Test

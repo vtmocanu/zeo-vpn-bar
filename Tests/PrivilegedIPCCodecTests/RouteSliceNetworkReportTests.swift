@@ -592,11 +592,11 @@ struct RouteSliceNetworkReportTests {
         let label = String(repeating: "a", count: 63)
         let longDomain = try #require(DNSDomain(rawValue: "\(label).\(label).\(label).\(String(repeating: "b", count: 56)).test"))
         let domains = (0..<EngineNetworkMetadata.maximumSplitDNSDomains).map { index in
-            DNSDomain(rawValue: "d\(index)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test")!
+            DNSDomain(rawValue: "d\(index + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 56)).test")!
         }
         // M4: as many names as a profile adds, at their longest too.
         let own = (0..<NetworkPolicy.maximumExtraDomains).map { index in
-            DNSDomain(rawValue: "u\(index + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test")!
+            DNSDomain(rawValue: "u\(index + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 56)).test")!
         }
         let metadata = try EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")),
@@ -606,8 +606,11 @@ struct RouteSliceNetworkReportTests {
             ipv4SplitInclude: v4, ipv4SplitExclude: v4, ipv6SplitInclude: v6, ipv6SplitExclude: v6,
             gatewayAddress: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"), overflow: .known,
             unusedSearchDomains: (0..<EngineNetworkMetadata.maximumUnusedSearchDomains).map { index in
-                DNSDomain(rawValue: "s\(index + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test")!
+                // 32 bytes each: every name and every byte that the list may have.
+                DNSDomain(rawValue: "s\(index + 10)\(String(repeating: "c", count: 24)).test")!
             }, moreUnusedSearchDomains: true)
+        #expect((domains + [longDomain] + own).allSatisfy { $0.rawValue.utf8.count == DNSDomain.maximumBytes })
+        #expect(metadata.unusedSearchDomains.reduce(0) { $0 + $1.rawValue.utf8.count } == EngineNetworkMetadata.maximumUnusedSearchDomainBytes)
         let diagnostics = (0..<EngineWireLimits.diagnosticsMaximumLines).map { _ in EngineDiagnosticLine(rawValue: String(repeating: "\"", count: 256))! } // twice as long in JSON
         // Owner skips are the largest entries.
         let owned = (0..<EngineNetworkReport.maximumSkipped).map {
@@ -644,16 +647,18 @@ struct RouteSliceNetworkReportTests {
         let result = try EngineStatusResult(engineState: .exited, interfaceName: TunnelInterfaceName(rawValue: "utun1023"), metadata: metadata,
                                             exitReason: .engineExited, diagnostics: diagnostics,
                                             diagnosticsAppended: EngineWireLimits.diagnosticsMaximumCount, network: network)
-        let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
-        let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: slice, operation: .engineStatus,
-                                                          body: .success(PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)))
         #expect(network.dnsSkippedDomains.count == EngineNetworkReport.maximumDNSDomains)
-        print("Maximal engine.status frame: \(frame.count) bytes, \(nodes(PayloadEncoders.engineStatusResultPayload(result, routeSlice: true))) nodes")
-        #expect(frame.count <= PrivilegedIPCWireContract.maximumFrameBytes)
-        let payload = PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)
-        #expect(nodes(payload) < PrivilegedIPCWireContract.maximumTotalNodes)
-        let decoded = try WireEnvelopeCodec.decodeResponseFrame(frame)
-        guard case .success(let value) = decoded.body else { Issue.record("not success"); return }
-        #expect(try ResultPayloadDecoders.decodeEngineStatus(value, routeSlice: true) == result)
+        for (version, openVPN) in [(PrivilegedIPCWireContract.routeSliceProtocolVersion, false), (PrivilegedIPCWireContract.openVPNProtocolVersion, true)] {
+            let payload = PayloadEncoders.engineStatusResultPayload(result, routeSlice: true, openVPN: openVPN)
+            let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: version, operation: .engineStatus, body: .success(payload))
+            print("Maximal engine.status frame of \(String(version, radix: 16)): \(frame.count) bytes, \(nodes(payload)) nodes")
+            // The addresses here are for documentation, and some real ones are
+            // a few bytes longer, so the largest real frame needs some room.
+            #expect(frame.count + 1_024 <= PrivilegedIPCWireContract.maximumFrameBytes)
+            #expect(nodes(payload) < PrivilegedIPCWireContract.maximumTotalNodes)
+            let decoded = try WireEnvelopeCodec.decodeResponseFrame(frame)
+            guard case .success(let value) = decoded.body else { Issue.record("not success"); return }
+            #expect(try ResultPayloadDecoders.decodeEngineStatus(value, routeSlice: true, openVPN: openVPN) == result)
+        }
     }
 }
