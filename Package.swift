@@ -82,6 +82,16 @@ let package = Package(
             ],
             path: "Tests/AccessibilityLane"
         ),
+        // The app's side of the OpenVPN root case (PRD #125). Never in a product;
+        // Scripts/build-openvpn-lane.sh puts it into a copy of a signed app.
+        .executableTarget(
+            name: "ZeoVPNOpenVPNLane",
+            dependencies: [
+                "ZeoVPNBarUI", "VPNCore", "VPNRuntime", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport",
+                "HelperClient", "OpenVPNImport", "PrivilegedIPC", "RunnerTrust",
+            ],
+            path: "Tests/OpenVPNLane"
+        ),
         // The app's certificate check run, for ProfileStoreTests.
         .executableTarget(name: "certificate-check-fixture", dependencies: ["ProfileStore"], path: "Tests/CertificateCheckFixture"),
         .target(name: "VPNCore"),
