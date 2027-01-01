@@ -111,6 +111,15 @@ func rootRouteSliceRouterChange(_ lane: RootRouteSliceMulti, cancellation: LaneC
                 }
             }
         }
+        /// The helper writes `applied` after it has read the new route back, so
+        /// the route can be there first. `requireBoth` then decides.
+        func awaitJournal() throws {
+            _ = try wait(.seconds(2)) {
+                try RootRouteSliceEvidence.journal(lane.root).snapshot.leases.compactMap(\.engine).allSatisfy { engine in
+                    (engine.network?.protectionRoutes ?? []).allSatisfy { $0.phase == .applied }
+                }
+            }
+        }
         try requireBoth()
 
         test.step = "router-changed"
@@ -129,6 +138,7 @@ func rootRouteSliceRouterChange(_ lane: RootRouteSliceMulti, cancellation: LaneC
         }
         window.stop()
         try window.record(test.name + "-window")
+        try awaitJournal()
         try requireBoth()
 
         test.step = "network-left"
@@ -157,6 +167,7 @@ func rootRouteSliceRouterChange(_ lane: RootRouteSliceMulti, cancellation: LaneC
         let last = LaneWayOut.via("198.51.100.2", feths[1].index, to: host)
         guard try wait(.seconds(15), { try observe(last) == .matching }) else { throw test.end(.caseFailed, "protection-did-not-come-back") }
         guard try test.selected(address) == feths[1].index else { throw test.end(.caseFailed, "kernel-does-not-use-the-protection") }
+        try awaitJournal()
         try requireBoth()
 
         test.step = "left"
