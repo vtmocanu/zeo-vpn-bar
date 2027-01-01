@@ -22,7 +22,8 @@ struct CleanupHold: Equatable, Sendable {
 
     static let title = "Cleanup not finished"
     /// For the VPN whose own cleanup is open.
-    static let own = "Wait a few seconds. If this does not go away, choose Retry Cleanup. Then you can connect again."
+    static let own = "This VPN's last connection is not cleaned up yet. Wait a few seconds. If nothing changes, choose Retry Cleanup on this VPN's page. "
+        + "Once the cleanup has succeeded, you can try to connect again."
 
     /// For every other VPN and the Helper page.
     static func text(_ names: [String]) -> String {

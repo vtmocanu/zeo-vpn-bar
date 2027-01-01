@@ -62,7 +62,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
         + "They may then use another VPN, or your normal network outside any VPN, or have no route at all."
 
     static let addedBeside = "Routes to use beside the ones the VPN reports."
-    static let addedAlone = "Only these routes are used."
+    static let addedAlone = "Only added routes are requested."
     static let addedLimits = "A route that is off, or that the VPN excludes, still wins. "
         + "The VPN's server decides what it lets through. A route to one of the VPN's DNS servers can make names work that you already approved."
 
@@ -125,7 +125,8 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
         }
         switchMeaning = usesGatewayRoutes && !rows.isEmpty ? Self.meaning : nil
         addedMeaning = usesGatewayRoutes ? Self.addedBeside : Self.addedAlone
-        routesInfo = !usesGatewayRoutes ? [Self.gatewayRoutesOff] : reported == nil ? [Self.meaning, Self.untilConnected] : [Self.meaning]
+        routesInfo = (!usesGatewayRoutes ? [Self.gatewayRoutesOff] : reported == nil ? [Self.meaning, Self.untilConnected] : [Self.meaning])
+            + (isAvailable ? [Self.localNetworks] : [])
         source = if !isAvailable {
             "This version of the app cannot change routes. What is set here is kept, and has no effect."
         } else if !usesGatewayRoutes {

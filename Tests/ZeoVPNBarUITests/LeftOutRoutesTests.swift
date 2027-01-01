@@ -105,8 +105,8 @@ struct LeftOutRoutesTests {
         let nested = LeftOutRoutesDisplay(reported: reported, shown: one, leftOut: routes("198.51.100.64/26"), usesGatewayRoutes: false, isAvailable: true)
         #expect(nested.rows.map(\.isOn) == [true, false])
         #expect(nested.rows.map(\.note) == ["Not asked for: the routes this VPN reports are not used", "Also left out of the routes you add"])
-        #expect(alone.addedMeaning == "Only these routes are used." && alone.routesInfo == [LeftOutRoutesDisplay.gatewayRoutesOff])
-        #expect(display(reported).addedMeaning == "Routes to use beside the ones the VPN reports." && display(reported).routesInfo == [LeftOutRoutesDisplay.meaning])
+        #expect(alone.addedMeaning == "Only added routes are requested." && alone.routesInfo == [LeftOutRoutesDisplay.gatewayRoutesOff, LeftOutRoutesDisplay.localNetworks])
+        #expect(display(reported).addedMeaning == "Routes to use beside the ones the VPN reports." && display(reported).routesInfo == [LeftOutRoutesDisplay.meaning, LeftOutRoutesDisplay.localNetworks])
     }
 
     @Test("the user's own DNS servers are known without a connection, and routes that are off count together")
@@ -361,6 +361,40 @@ struct LeftOutRoutesTests {
         editor.typedDomain = "one.more.example"
         editor.addTypedDomain()
         #expect(editor.fieldErrors == [.newName: .tooManyAddedNames] && editor.addedNames.count == NetworkPolicy.maximumExtraDomains)
+    }
+
+    @Test("the hints about a DNS approval come with a change since the last save that it may not cover, and go with it")
+    func approvalHints() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let first = try #require(IPAddressLiteral(rawValue: "198.51.100.53")), second = try #require(IPAddressLiteral(rawValue: "198.51.100.54"))
+        let name = try #require(DNSDomain(rawValue: "lab.example")), other = try #require(DNSDomain(rawValue: "b.example"))
+        let setup = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(!setup.hasNewNames && !setup.hasChangedServers && !setup.leavesOutNamesNewly)
+        setup.draft.addedNames = [name]
+        setup.draft.dnsServers = [first, second]
+        #expect(setup.hasNewNames && setup.hasChangedServers)
+        #expect(await setup.save())
+
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(!editor.hasNewNames && !editor.hasChangedServers)
+        editor.removeAddedName(name)
+        #expect(!editor.hasNewNames)
+        editor.draft.addedNames = [name, other]
+        #expect(editor.hasNewNames)
+        editor.removeAddedName(other)
+        // An approval does not know an order of servers.
+        editor.draft.dnsServers = [second, first]
+        #expect(!editor.hasNewNames && !editor.hasChangedServers)
+        // Without own servers the VPN's count again, which may need a yes too.
+        editor.removeServer(first)
+        editor.removeServer(second)
+        #expect(editor.draft.dnsServers.isEmpty && editor.hasChangedServers)
+        editor.usesGatewayNames = false
+        #expect(editor.leavesOutNamesNewly)
+        editor.removeAddedName(name)
+        #expect(!editor.leavesOutNamesNewly)
     }
 
     @Test("DNS servers of the user's own keep their order, are saved, and one that cannot be used says why")

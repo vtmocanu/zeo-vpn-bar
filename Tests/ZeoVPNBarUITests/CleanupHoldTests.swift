@@ -38,7 +38,11 @@ struct CleanupHoldTests {
 
         let own = StatusCardDisplay(state: Self.owed(), control: h.model.connectControl(for: a))
         #expect(own.title == "Cleanup not finished")
-        #expect(own.body.last == "Wait a few seconds. If this does not go away, choose Retry Cleanup. Then you can connect again.")
+        #expect(own.body == [
+            "A route or a DNS setting of this VPN may still be in place.",
+            "This VPN's last connection is not cleaned up yet. Wait a few seconds. If nothing changes, choose Retry Cleanup on this VPN's page. "
+                + "Once the cleanup has succeeded, you can try to connect again.",
+        ])
         #expect(own.actions.isEmpty)
 
         let text = "The helper accepts no new connections now. The likely reason: the last connection of Work VPN is not cleaned up yet. "

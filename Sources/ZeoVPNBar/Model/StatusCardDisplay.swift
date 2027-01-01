@@ -182,7 +182,7 @@ struct StatusCardDisplay: Equatable, Sendable {
             case .leaseRelease:
                 return Content(
                     tone: .needsUser, title: CleanupHold.title,
-                    body: ["The last connection did not end completely. A route or a DNS setting of this VPN may still be in place."]
+                    body: ["A route or a DNS setting of this VPN may still be in place."]
                         + (control == .connect ? [CleanupHold.own] : reason(control)),
                     actions: ordinary(control)
                 )

@@ -14,8 +14,8 @@ struct AddedNamesSection: View {
         + "The other names use your normal DNS or another VPN's, so internal ones may not be found."
     static let beside = "Names to look up through this VPN, beside the ones it reports."
     static let alone = "Only these names are looked up through this VPN."
-    static let newNames = "The new names wait for your approval. This VPN's page asks for it while it is connected."
-    static let switchedOff = "Your DNS approval may not fit any more. Then this VPN answers no names until you approve again on its page."
+    static let newNames = "If your DNS approval does not have the new names, this VPN's page asks you to approve them while it is connected."
+    static let switchedOff = "Your DNS approval may not fit any more. Then this VPN answers no names until you approve on its page."
     static let noName = "You added no name, so this VPN answers none."
 
     @Bindable var editor: ProfileEditor
@@ -60,7 +60,7 @@ struct OwnServersSection: View {
         + "a server that your normal network or another VPN uses, too, may still not work."
     static let approval = "If the servers differ from the ones in this VPN's DNS approval, it needs a new one, which this VPN's page asks for while it is connected. Until then this VPN answers no names at all."
     static let short = "Up to 3 IPv4 addresses, used in place of all that this VPN sends."
-    static let changed = "You changed the servers. If your DNS approval does not have them, this VPN answers no names until you approve again on its page."
+    static let changed = "You changed the servers. If your DNS approval does not fit them, this VPN answers no names until you approve on its page."
     static let unavailable = "This version of the app cannot set DNS servers. What is set here is kept, and has no effect."
 
     let editor: ProfileEditor
