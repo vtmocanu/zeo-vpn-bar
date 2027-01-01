@@ -38,8 +38,10 @@ enum SilentDNSJudge {
     /// What a name that is not the VPN's showed: no answer in time is wrong,
     /// while an answer whose question nobody saw proves nothing.
     static func otherName(_ outcome: NetworkSpikeLookupOutcome, isQuick: Bool, hasLeft: Bool) -> Verdict {
-        // The other name exists nowhere, and for such a name the system's lookup says "no data": an answer
-        // that came back. A server that says nothing ends as a temporary failure, after seconds.
+        // The other name exists nowhere, and for such a name the system's own handle says "no data": an answer
+        // that came back. Measured as the user, with a resolver file naming a loopback answerer: an answer with no
+        // record is "no data"; SERVFAIL, REFUSED, a closed port and silence are a temporary failure, the last two
+        // after seconds.
         guard isAnswered(outcome) || outcome == .noAnswer, isQuick else { return .wrong("other-name-without-a-quick-answer") }
         return hasLeft ? .asExpected : .notShown("other-name-question-not-seen-outside-the-tunnel")
     }
