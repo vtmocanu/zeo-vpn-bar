@@ -494,6 +494,28 @@ final class SupervisedEngine: @unchecked Sendable {
         try? sent.using(dnsServersOf: ownDNSServers, gatewayRoutes: usesGatewayRoutes, gatewayNames: usesGatewayNames)
     }
 
+    enum OfferOutcome: Equatable {
+        case replaced
+        /// A stop is asked for, or the attempt is over.
+        case notNow
+        /// Something else than the offers differs from what the gateway sent.
+        case different
+    }
+
+    /// Another offer of all traffic without a reconnect. Nothing else moves: no
+    /// stage, applied address, route, DNS or report.
+    func replaceOffers(with sent: EngineNetworkMetadata) -> OfferOutcome {
+        let used = used(sent)
+        return lock.withLock {
+            guard !stopRequested, decided == nil, stage != .exited else { return .notNow }
+            guard let previous = sentMetadata, previous.withoutOffers() == sent.withoutOffers(), let used else { return .different }
+            metadata = used
+            sentMetadata = sent
+            if networkMetadataValue != nil { networkMetadataValue = used }
+            return .replaced
+        }
+    }
+
     /// The wire status. Never waits.
     func status() -> EngineStatusResult? {
         lock.withLock {

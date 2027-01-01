@@ -402,8 +402,8 @@ struct VoiceTests {
     }
 
     /// A message of the server can change the offer while the connection stays
-    /// up. The helper takes settings only in a repair, and only so many.
-    @Test func anOfferWithoutAReconnectIsToldAsARepair() throws {
+    /// up. That is told as it is, without a repair, and only when it differs.
+    @Test func anOfferWithoutAReconnectIsToldAlone() throws {
         var ends: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
         var mine = ends
@@ -428,15 +428,16 @@ struct VoiceTests {
         // The same again is nothing to tell.
         voice.say(.offer(without))
         voice.say(.connected)
-        for round in 0..<(Voice.maximumOfferRepairs + 2) {
+        for round in 0..<3 {
             voice.say(.offer(round.isMultiple(of: 2) ? with : without))
             voice.say(.connected)
         }
         shutdown(ends[1], SHUT_WR)
         let events = try listener.all()
-        #expect(events.count { $0 == .reconnecting } == Voice.maximumOfferRepairs)
-        let sent = events.compactMap { if case .metadata(let value) = $0 { value.allTrafficIPv4 } else { nil } }
-        #expect(sent == [.explicit, .none, .explicit, .none])
+        #expect(!events.contains(.reconnecting))
+        let sent = events.compactMap { if case .metadata(let value) = $0 { value } else { nil } }
+        #expect(sent.map(\.allTrafficIPv4) == [.explicit, .none, .explicit])
+        #expect(sent.allSatisfy { $0.withoutOffers() == without.metadata.withoutOffers() })
     }
 }
 

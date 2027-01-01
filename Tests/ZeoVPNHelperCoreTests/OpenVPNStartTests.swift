@@ -1,4 +1,5 @@
 import Darwin
+import EngineRunnerProtocol
 import Foundation
 import PrivilegedIPC
 @testable import PrivilegedIPCCodec
@@ -828,5 +829,69 @@ struct OpenVPNStartConnectionTests {
         // The app closes its own copy after the answer; the helper has none.
         try ends.runner.close()
         #expect(await eventually(timeout: .seconds(50)) { ends.isOver })
+    }
+}
+
+@Suite("Helper: another offer of all traffic without a reconnect")
+struct OfferUpdateTests {
+    private func offering(_ offer: AllTrafficOffer) throws -> EngineNetworkMetadata {
+        try metadata().offering(ipv4: offer, ipv6: .none)
+    }
+
+    @Test
+    func anOpenVPNOfferIsTakenWhileUpAndAnythingElseIsNot() async throws {
+        let fixture = try StartFixture()
+        let ends = try Ends()
+        let (runner, _) = try await fixture.startedRunner(ends)
+        runner.push(.tlsConnected)
+        runner.push(.up(try offering(.none)))
+        #expect(await eventually { fixture.status()?.engineState == .up })
+        runner.push(.metadata(try offering(.explicit)))
+        #expect(await eventually { fixture.status()?.metadata?.allTrafficIPv4 == .explicit })
+        #expect(fixture.status()?.engineState == .up)
+        runner.push(.metadata(try metadata(dns: ["198.51.100.54"])))
+        #expect(await eventually { fixture.status()?.engineState == .exited })
+        #expect(fixture.status()?.exitReason == .engineCrashed)
+    }
+
+    @Test
+    func aboveItsBudgetAnOfferIsUnclearAndReconnectsAreNotUsedUp() throws {
+        let clock = TestClock()
+        var stream = TunnelStreamState(now: { clock.now })
+        _ = stream.accept(.tlsConnected)
+        _ = stream.accept(.up(try offering(.none)))
+        let offered = try offering(.explicit)
+        for _ in 0..<EngineRunnerProtocolContract.offerUpdateBurst {
+            #expect(stream.accept(.metadata(offered)) == .offered(offered))
+        }
+        #expect(stream.accept(.metadata(offered)) == .offered(offered.offering(ipv4: .unclear, ipv6: .unclear)))
+        clock.advance(by: .seconds(1))
+        #expect(stream.accept(.metadata(offered)) == .offered(offered))
+        // In a reconnect it is the answer to the repair, as before.
+        for _ in 0..<EngineRunnerProtocolContract.maximumReconnectCyclesPerWindow {
+            #expect(stream.accept(.reconnecting) == .reconnecting)
+            #expect(stream.accept(.metadata(offered)) == .reconnected(offered))
+        }
+    }
+
+    @Test
+    func onlyTheOffersMayDifferFromWhatTheGatewaySent() throws {
+        let fixture = try EngineFixture()
+        let lease = try fixture.lease(profileA, 1)
+        let own = try #require(IPAddressLiteral(rawValue: "198.51.100.99"))
+        let engine = SupervisedEngine(
+            leaseID: lease.leaseID, profileID: profileA, attemptID: attempt(1), connection: EngineConnectionToken(),
+            gatewayAddress: fixtureGateway, handoff: EngineStartHandoff(try startRequest(lease, profile: profileA, attempt: attempt(1))),
+            ownDNSServers: [own], usesGatewayNames: false, usesGatewayRoutes: false)
+        let sent = try offering(.none)
+        engine.markUp(metadata: try #require(engine.used(sent)), sent: sent)
+        #expect(engine.replaceOffers(with: try offering(.explicit)) == .replaced)
+        #expect(engine.currentMetadata?.allTrafficIPv4 == .explicit && engine.currentMetadata?.dnsServers == [own])
+        #expect(engine.replaceOffers(with: try metadata(dns: ["198.51.100.54"])) == .different)
+        engine.markReconnecting()
+        #expect(engine.replaceOffers(with: sent) == .replaced)
+        _ = engine.requestStop(nil)
+        #expect(engine.replaceOffers(with: try offering(.explicit)) == .notNow)
+        #expect(engine.currentMetadata?.allTrafficIPv4 == AllTrafficOffer.none)
     }
 }

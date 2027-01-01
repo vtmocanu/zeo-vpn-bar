@@ -36,6 +36,12 @@ public enum EngineRunnerProtocolContract {
     /// length prefix is read; exceeding it is a protocol violation.
     public static let streamFramesPerSecond = 32
     public static let streamFrameBurst = 64
+    /// The one addition to the frozen tunnel stream: an OpenVPN runner may send
+    /// `metadata` after `up` without a `reconnecting`, when only the offer of
+    /// all traffic differs from what it sent last. The helper takes this many
+    /// at once and then one a second; above that both offers count as unclear.
+    public static let offerUpdatesPerSecond = 1
+    public static let offerUpdateBurst = 4
     /// A further `reconnecting` inside any window is a protocol violation.
     public static let maximumReconnectCyclesPerWindow = 16
     public static let reconnectWindowSeconds = 600

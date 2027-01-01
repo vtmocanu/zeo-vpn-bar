@@ -7,6 +7,9 @@ import VPNCore
 /// `reconnecting` + `metadata` cycles, at most 16 within any ten minutes;
 /// `requestedReconnect` at any time after `up` (the engine compares it with
 /// what was asked for);
+/// `metadata` while up, without a `reconnecting`: another offer of all traffic
+/// (OpenVPN only, which the supervisor checks, as it checks that nothing else
+/// differs);
 /// `diagnostic` at any time, dropped above the diagnostic rate; `exited`
 /// ends the stream. Anything else is a violation.
 struct TunnelStreamState {
@@ -17,6 +20,9 @@ struct TunnelStreamState {
         case requestedReconnect(deadline: UInt64)
         /// The record after a reconnect, to compare with the applied one.
         case reconnected(EngineNetworkMetadata)
+        /// Another offer of all traffic, while up. Above its budget both offers
+        /// are unclear, so that one that was withdrawn does not stay.
+        case offered(EngineNetworkMetadata)
         case diagnostic(EngineDiagnosticLine)
         case exited(TunnelExitCode)
         /// A diagnostic above the rate, dropped.
@@ -34,6 +40,7 @@ struct TunnelStreamState {
     private var phase = Phase.awaitingTLS
     private var reconnects: [ContinuousClock.Instant] = []
     private var diagnosticBudget: RunnerStreamBudget
+    private var offerBudget: RunnerStreamBudget
     private let now: @Sendable () -> ContinuousClock.Instant
 
     init(now: @escaping @Sendable () -> ContinuousClock.Instant) {
@@ -41,6 +48,11 @@ struct TunnelStreamState {
         diagnosticBudget = RunnerStreamBudget(
             framesPerSecond: EngineRunnerProtocolContract.diagnosticFramesPerSecond,
             burst: EngineRunnerProtocolContract.diagnosticBurst,
+            now: now
+        )
+        offerBudget = RunnerStreamBudget(
+            framesPerSecond: EngineRunnerProtocolContract.offerUpdatesPerSecond,
+            burst: EngineRunnerProtocolContract.offerUpdateBurst,
             now: now
         )
     }
@@ -77,6 +89,13 @@ struct TunnelStreamState {
         case (.metadata(let metadata), .awaitingMetadata):
             phase = .up
             return .reconnected(metadata)
+        case (.metadata(let metadata), .up):
+            do {
+                try offerBudget.charge()
+                return .offered(metadata)
+            } catch {
+                return .offered(metadata.offering(ipv4: .unclear, ipv6: .unclear))
+            }
         default:
             return .violation
         }

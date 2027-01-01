@@ -299,6 +299,14 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         return used
     }
 
+    /// The same settings with other offers. An offer needs an address of its
+    /// family, so take them from settings with the same addresses.
+    public func offering(ipv4: AllTrafficOffer, ipv6: AllTrafficOffer) -> Self {
+        var value = self
+        (value.allTrafficIPv4, value.allTrafficIPv6) = (ipv4, ipv6)
+        return value
+    }
+
     /// For comparisons: another offer alone is no other setting.
     public func withoutOffers() -> Self {
         var value = self
