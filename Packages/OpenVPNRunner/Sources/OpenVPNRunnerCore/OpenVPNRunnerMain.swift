@@ -196,8 +196,16 @@ final class Voice {
 
     private let socket: Int32
     private let brake: Brake
+    /// New settings without a reconnect of the library are told as a repair,
+    /// the only way the helper takes them. It counts repairs and ends a
+    /// connection that has too many, so only this many in a run are made up.
+    static let maximumOfferRepairs = 4
+
     private var phase = Phase.comingUp
     private var metadata: EngineNetworkMetadata?
+    /// What the helper has.
+    private var told: EngineNetworkMetadata?
+    private var offerRepairs = 0
     private var noted: Set<OpenVPNNote> = []
 
     var wasUp: Bool { phase != .comingUp }
@@ -241,8 +249,14 @@ final class Voice {
                 try HelperLine.write(.tlsConnected, to: socket)
                 try HelperLine.write(.up(metadata), to: socket)
             case .reconnecting: try HelperLine.write(.metadata(metadata), to: socket)
-            case .up: return
+            case .up:
+                // A later message of the server brought another offer.
+                guard metadata != told, offerRepairs < Self.maximumOfferRepairs else { return }
+                offerRepairs += 1
+                try HelperLine.write(.reconnecting, to: socket)
+                try HelperLine.write(.metadata(metadata), to: socket)
             }
+            told = metadata
             phase = .up
         case .reconnecting:
             // Several tries are one repair for the helper.

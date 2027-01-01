@@ -387,6 +387,57 @@ struct VoiceTests {
         #expect(events.contains(.up(first.metadata)) && events.last == .metadata(second.metadata))
         #expect(first.metadata.allTrafficIPv4 == .explicit && second.metadata.allTrafficIPv4 == .none)
     }
+
+    @Test func aWishForAllTrafficIsOnlyAnotherOffer() throws {
+        func report(redirects: Bool) throws -> OpenVPNNetworkReport {
+            var collector = NetworkCollector(gateway: try #require(IPAddressLiteral(rawValue: "192.0.2.1")))
+            let taken = collector.address("198.51.100.6", prefix: 24, isIPv6: false)
+            try #require(taken)
+            if redirects { collector.defaultRoute(ipv4: true, ipv6: false) }
+            return try collector.report()
+        }
+        let (without, with) = (try report(redirects: false), try report(redirects: true))
+        #expect(!without.hasWideRoute && with.hasWideRoute)
+        #expect(without.hasSameSettings(as: with) && with.hasSameSettings(as: without))
+    }
+
+    /// A message of the server can change the offer while the connection stays
+    /// up. The helper takes settings only in a repair, and only so many.
+    @Test func anOfferWithoutAReconnectIsToldAsARepair() throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        var mine = ends
+        defer { for end in mine { close(end) } }
+        var limit = timeval(tv_sec: 5, tv_usec: 0)
+        let size = socklen_t(MemoryLayout<timeval>.size)
+        try #require(setsockopt(ends[0], SOL_SOCKET, SO_RCVTIMEO, &limit, size) == 0)
+        try #require(setsockopt(ends[1], SOL_SOCKET, SO_SNDTIMEO, &limit, size) == 0)
+        let voice = Voice(socket: ends[1], brake: Brake(channel: -1, watchers: DispatchGroup()))
+        func report(redirects: Bool) throws -> OpenVPNNetworkReport {
+            var collector = NetworkCollector(gateway: try #require(IPAddressLiteral(rawValue: "192.0.2.1")))
+            let taken = collector.address("198.51.100.6", prefix: 24, isIPv6: false)
+            try #require(taken)
+            if redirects { collector.defaultRoute(ipv4: true, ipv6: false) }
+            return try collector.report()
+        }
+        let (without, with) = (try report(redirects: false), try report(redirects: true))
+        let listener = Listener(ends[0])
+        mine = [ends[1]]
+        voice.say(.network(without, OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false)))
+        voice.say(.connected)
+        // The same again is nothing to tell.
+        voice.say(.offer(without.metadata))
+        voice.say(.connected)
+        for round in 0..<(Voice.maximumOfferRepairs + 2) {
+            voice.say(.offer(round.isMultiple(of: 2) ? with.metadata : without.metadata))
+            voice.say(.connected)
+        }
+        shutdown(ends[1], SHUT_WR)
+        let events = try listener.all()
+        #expect(events.count { $0 == .reconnecting } == Voice.maximumOfferRepairs)
+        let sent = events.compactMap { if case .metadata(let value) = $0 { value.allTrafficIPv4 } else { nil } }
+        #expect(sent == [.explicit, .none, .explicit, .none])
+    }
 }
 
 @Suite("The runner program with a server", .serialized, .enabled(if: TestServer.program != nil, "needs TestServer/build.sh"),
