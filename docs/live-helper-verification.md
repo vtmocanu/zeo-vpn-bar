@@ -398,6 +398,30 @@ with the run's files. The case measures the time from the signal that asks the
 agent for the yes. It reads the system's state and does not
 show that a program's lookup was answered.
 
+### Silent DNS server lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases network-silent-dns`
+runs one case alone (PRD #4, acceptance example 6), with one stand-in gateway.
+Its DNS server inside the tunnel answers, is silent, and answers again, each
+time when the case says so. Another service in the same tunnel works all the
+time.
+
+While the server is silent, the app's own question and its own judgement must
+lead to the warning and not to a reconnect; the first answer must end the
+warning. The case shortens the app's limits of 90 and 180 seconds to 6 and 12.
+Names of the VPN must get no address and no "no such host", and the questions
+must have come to the silent server. No such question may leave the Mac outside
+the tunnel: every interface is watched, and a control before and after shows
+that the watch works. A name that is not the VPN's must still get an answer
+within 5 seconds, if it did so before. In each phase the resolver entry, the
+guard, the routes, the tunnel, the process and the gateway's connection must be
+the same.
+
+What is only measured: the result of `getaddrinfo` in the silence, which has one
+error for a missing answer and for "no such host", and how long each lookup
+took. The case does not show an encrypted question, the app's window or the
+output of `zeovpn`.
+
 ### Approved names lane case (not yet run)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases names-approved`

@@ -701,6 +701,8 @@ enum RouteSliceOptIn {
     case routerChange
     /// PRD #4 M6: a VPN whose gateway does not answer any more.
     case silentVPN
+    /// PRD #4, acceptance example 6: a VPN whose DNS server does not answer any more.
+    case silentDNS
     /// PRD #4: names that start while the VPN is connected.
     case namesWhileConnected
     /// PRD #4: an approval that later connections use, until it is taken back.
@@ -852,6 +854,21 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             }
             try cleanup()
             report("route-slice-cases", "pass", "network-silent-vpn-and-owned-resource-cleanup")
+            return
+        }
+        if case .silentDNS? = selection {
+            let name = "network-silent-dns"
+            try run(name) {
+                try rootRouteSliceNamesCase(name, owner: resources, cancellation: cancellation) { baseline in
+                    try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                        identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.silentDNS) { lane in
+                        try rootRouteSliceSilentDNS(lane, baseline: baseline, invoking: invoking, source: source, cancellation: cancellation)
+                    }
+                    report(name, "pass", rootRouteSliceSilentDNSReason)
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", name + "-and-owned-resource-cleanup")
             return
         }
         if case .namesWhileConnected? = selection {

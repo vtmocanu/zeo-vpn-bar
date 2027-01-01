@@ -83,6 +83,9 @@ struct GatewaySetup: Decodable {
     /// anew, leave that connection unanswered until the client gives it up,
     /// answer the next one, and report the marker the lane sends then.
     var freezes: Bool? = nil
+    /// Only `true`, only beside `fixtureDNS`, for one connection: answer from
+    /// inside the tunnel, and stop and go on as the lane says (`SilentDNSWord`).
+    var silencesDNS: Bool? = nil
     /// Only beside `fixtureDNS`: take this many connections one after the
     /// other, each with its own sign-in, the next one when the lane says so.
     var connections: Int? = nil
@@ -103,7 +106,7 @@ struct GatewaySetup: Decodable {
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress",
-                                             "fixtureDNS", "answerDNS", "longHold", "freezes", "connections", "answersCheck", "website"])
+                                             "fixtureDNS", "answerDNS", "longHold", "freezes", "silencesDNS", "connections", "answersCheck", "website"])
         else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
@@ -113,6 +116,8 @@ struct GatewaySetup: Decodable {
               setup.longHold == nil || setup.longHold == true && setup.fixtureDNS == true,
               setup.freezes == nil || setup.freezes == true && setup.splitIncludes != nil && setup.fixtureDNS == nil
                 && setup.certificateMode == nil,
+              setup.silencesDNS == nil || setup.silencesDNS == true && setup.fixtureDNS == true && setup.answerDNS == nil
+                && setup.connections == nil,
               setup.connections == nil || (2...4).contains(setup.connections ?? 0) && setup.fixtureDNS == true && setup.answerDNS == nil,
               setup.answersCheck == nil || setup.answersCheck == true && setup.splitIncludes?.contains(.secondDocumentation) == true
                 && setup.fixtureDNS == nil && setup.freezes == nil,
@@ -321,6 +326,59 @@ func serveFreeze(_ gateway: OpaquePointer, headers: String) throws {
     }
 }
 
+/// PRD #4's case for a DNS server that stops answering. Serves the one
+/// connection until the client leaves or the lane stops it; true when the
+/// lane's stop was read here. A client that connects anew is not served, so
+/// the lane's next word then gets no answer.
+func serveSilentDNS(_ gateway: OpaquePointer, address: String) throws -> Bool {
+    guard fake_gateway_data_phase(gateway) == 0, let dns = LiveSlotConfiguration.pushedDNS["A"],
+          let inside = FixtureSilentDNS(client: address, dns: dns) else { throw FixtureFailure.gateway }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(600))
+    var isStopped = false
+    func follow() -> Bool {
+        guard let message = try? LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(5))) else { return false }
+        if message.kind == .stop {
+            isStopped = true
+            return true
+        }
+        guard message.kind == .progress, let word = SilentDNSWord(message.body) else { return false }
+        switch word {
+        case .silent: inside.isSilent = true
+        case .answers: inside.isSilent = false
+        case .tell: break
+        }
+        return (try? LaneMessage(kind: .setup, body: JSONEncoder().encode(inside.told)).write(to: 3)) != nil
+    }
+    let end = inside.run(receive: { count in
+        var buffer = [UInt8](repeating: 0, count: count)
+        while ContinuousClock.now < deadline {
+            let result = fake_gateway_data_recv(gateway, &buffer, UInt32(count), 1_000, 3)
+            switch result {
+            case 1...Int32(count): return .bytes(Array(buffer[..<Int(result)]))
+            case 0, -EPROTO: return .closed
+            case -ETIMEDOUT: continue
+            // The lane spoke. Nothing of the tunnel was read by this call.
+            case -ECANCELED:
+                guard follow() else { return .failed }
+                if isStopped { return .stopped }
+            default: return .failed
+            }
+        }
+        return .timedOut
+    }, send: {
+        // Without the lane's channel: a word must not cut a frame in two.
+        fake_gateway_data_send(gateway, $0, UInt32($0.count), 5_000, -1) == 0
+    })
+    switch end {
+    case .stopped:
+        try LaneMessage.requireEnd(from: 3)
+        fake_gateway_close_connection(gateway)
+        return true
+    case .disconnected, .closed: return false
+    case .idle, .frameTimedOut, .invalidFrame, .receiveFailed, .sendFailed, .receiptFailed: throw FixtureFailure.gateway
+    }
+}
+
 func serve(_ setup: GatewaySetup) throws {
     var error: Int32 = 0
     guard let gateway = fake_gateway_new_rsa(&error) else { throw FixtureFailure.gateway }
@@ -402,6 +460,10 @@ func serve(_ setup: GatewaySetup) throws {
     if setup.answerDNS == true {
         try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue, dns: LiveSlotConfiguration.pushedDNS["A"])
         try stop()
+        return
+    }
+    if setup.silencesDNS == true {
+        if try !serveSilentDNS(gateway, address: setup.assignedAddress.rawValue) { try stop() }
         return
     }
     if let website = setup.website {
@@ -498,6 +560,15 @@ func selfTest() async throws {
     var answering = pushed
     answering["answerDNS"] = true
     guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: answering)).answerDNS == true else {
+        throw FixtureFailure.protocolViolation
+    }
+    // A DNS server that stops answering: only `true`, only beside fixtureDNS, for one connection.
+    for (extra, isValid) in [(["silencesDNS": true], true), (["silencesDNS": false], false), (["silencesDNS": true, "connections": 2], false),
+                             (["silencesDNS": true, "answerDNS": true], false)] as [([String: Any], Bool)] {
+        let decoded = try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: pushed.merging(extra) { $1 }))
+        guard (decoded?.silencesDNS == true) == isValid else { throw FixtureFailure.protocolViolation }
+    }
+    guard (try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: base.merging(["silencesDNS": true]) { $1 }))) == nil else {
         throw FixtureFailure.protocolViolation
     }
     // Several connections: two to four, only beside fixtureDNS, never beside answers.

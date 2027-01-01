@@ -28,6 +28,11 @@ struct RootRouteSliceMember {
     /// Its gateway pushes slot A's DNS and stays for this many connections,
     /// so that an approval for it also holds for a later one.
     var connections: Int? = nil
+    /// Its gateway pushes slot A's DNS, answers it from inside the tunnel, and
+    /// stops and goes on answering when the lane says so.
+    var silencesDNS = false
+    /// Its gateway pushes names, so an approval in the app decides about them.
+    var pushesNames: Bool { connections != nil || silencesDNS }
     /// Its gateway answers `FixtureCheckQuestion` from inside the tunnel.
     var answersCheck = false
     /// The servers behind its gateway, for each of its connections in turn.
@@ -111,6 +116,7 @@ final class RootRouteSliceMulti {
             var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": false,
                                                "splitIncludes": member.includes, "tunnelAddress": member.tunnelAddress]
             if member.freezes { gatewaySetup["freezes"] = true }
+            if member.silencesDNS { gatewaySetup["fixtureDNS"] = true; gatewaySetup["silencesDNS"] = true }
             if member.answersCheck { gatewaySetup["answersCheck"] = true }
             participant.website = member.websites.indices.contains(participant.connectionCount) ? member.websites[participant.connectionCount] : nil
             if let website = participant.website { gatewaySetup["website"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(website)) }
@@ -135,11 +141,11 @@ final class RootRouteSliceMulti {
         setup.profileSlot = member.slot
         if !member.leftOut.isEmpty { setup.leftOut = member.leftOut }
         if member.freezes { setup.longHold = true; setup.reconnectOnSignal = true }
-        if member.connections != nil { setup.longHold = true }
+        if member.pushesNames { setup.longHold = true }
         participant.adjustAgent(&setup)
         let recorder = participant.recorder
         // An approval belongs to a user, so the helper must know who asks.
-        let router = member.connections == nil ? HelperServiceFactory.makeRouter(sharing: helper)
+        let router = !member.pushesNames ? HelperServiceFactory.makeRouter(sharing: helper)
             : HelperServiceFactory.makeRouter(sharing: helper, clientUID: invoking.uid)
         let relay = RootAgentRelay(descriptor: agent.channel, router: router,
                                    observeReply: { try recorder.observe($0) })
@@ -242,7 +248,7 @@ func rootRouteSliceMultiJourney(
     let participants = try members.map { RootRouteSliceParticipant(member: $0, files: try owner.history.withholdingOnError { try RootLaneFiles(identity: invoking) }) }
     let helperFiles = participants[0].files
     let environment = RootRuntimeEnvironment(runner: runner, root: helperFiles.path, resources: resources,
-                                             extraResolvers: extraResolvers, fixtureDNS: members.contains { $0.connections != nil })
+                                             extraResolvers: extraResolvers, fixtureDNS: members.contains(where: \.pushesNames))
     var coordinator: LeaseCoordinator?
     func cleanUpOnce() throws {
         try resources.cleanUp(files: helperFiles, stopEngines: {}, enginesGone: {
