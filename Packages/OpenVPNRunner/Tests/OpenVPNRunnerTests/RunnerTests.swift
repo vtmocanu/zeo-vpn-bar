@@ -97,6 +97,16 @@ private final class Program: @unchecked Sendable {
         try #require(fcntl(runnerEnd, F_SETFL, flags) == 0)
     }
 
+    /// Closes the helper's end, as when its process is gone. After a shutdown
+    /// alone the runner could still write its last event. The number stays
+    /// taken until `finish()`.
+    func loseTheHelper() throws {
+        let nothing = open("/dev/null", O_RDWR)
+        try #require(nothing >= 0)
+        defer { close(nothing) }
+        try #require(dup2(nothing, helper) == helper)
+    }
+
     /// The runner's greeting is there, so it waits for the app's start now.
     var hasGreeted: Bool {
         var entry = pollfd(fd: app, events: Int16(POLLIN), revents: 0)
@@ -229,7 +239,7 @@ struct RunnerStartTests {
         defer { program.finish() }
         try program.tell(.openVPNStart(attempt.start()))
         try #require(program.hasGreeted)
-        shutdown(program.helper, SHUT_RDWR)
+        try program.loseTheHelper()
         #expect(program.exitCode() == OpenVPNRunnerMain.fault)
     }
 
