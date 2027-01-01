@@ -241,8 +241,8 @@ actor OpenVPNProof {
     /// Whether macOS lets this program use the group that holds the app's saved
     /// passwords. It asks for one made-up name and for no data, and a question
     /// to the user is forbidden. macOS answers "missing entitlement" to a
-    /// program that may not use the group and "not found" to one that may; only
-    /// the first one counts.
+    /// program that may not use the group and "not found" to one that may. Any
+    /// other answer, such as a locked Keychain, says nothing about it.
     private func keychain() -> Answer {
         guard let text = try? String(contentsOf: folder.appending(path: "keychain-group"), encoding: .utf8),
               case let group = text.trimmingCharacters(in: .newlines), let app = Bundle.main.bundleIdentifier, group.hasSuffix("." + app) else {
@@ -255,8 +255,12 @@ actor OpenVPNProof {
             kSecAttrAccessGroup: group, kSecAttrService: "openvpn-lane-check", kSecAttrAccount: UUID().uuidString,
             kSecMatchLimit: kSecMatchLimitOne, kSecReturnData: false, kSecUseAuthenticationContext: context,
         ]
-        let status = SecItemCopyMatching(query as CFDictionary, nil)
-        return status == errSecMissingEntitlement ? Answer(result: "kept-out") : Answer(result: "not-kept-out", reason: "macOS answered \(status)")
+        switch SecItemCopyMatching(query as CFDictionary, nil) {
+        case errSecMissingEntitlement: return Answer(result: "kept-out")
+        case let status where status == errSecItemNotFound || status == errSecSuccess:
+            return Answer(result: "not-kept-out", reason: "macOS answered \(status)")
+        case let status: return .blocked("macOS answered \(status)")
+        }
     }
 
     // MARK: Connections
