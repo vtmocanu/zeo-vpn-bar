@@ -32,6 +32,11 @@ private final class PacketBridge: @unchecked Sendable {
     init(_ server: LiveTunnelPages.Server) throws {
         pages = LiveTunnelPages(client: client, servers: [page: server])
         listener = socket(AF_INET, SOCK_STREAM, 0)
+        // Here, because the accepted connection inherits it. Once the product
+        // has hung up it can no longer be set, and the next write would end
+        // the whole test process.
+        var on: Int32 = 1
+        let isSafe = setsockopt(listener, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0
         var address = sockaddr_in(), length = socklen_t(MemoryLayout<sockaddr_in>.size)
         (address.sin_len, address.sin_family, address.sin_addr.s_addr) = (UInt8(length), sa_family_t(AF_INET), INADDR_LOOPBACK.bigEndian)
         let descriptor = listener
@@ -40,7 +45,7 @@ private final class PacketBridge: @unchecked Sendable {
                 bind(descriptor, $0, length) == 0 && listen(descriptor, 1) == 0 && getsockname(descriptor, $0, &length) == 0
             }
         }
-        guard isReady else { close(listener); throw Failure() }
+        guard isSafe, isReady else { close(listener); throw Failure() }
         port = UInt16(bigEndian: address.sin_port)
         Thread.detachNewThread { self.work() }
     }
@@ -64,8 +69,6 @@ private final class PacketBridge: @unchecked Sendable {
         let peer = accept(listener, nil, nil)
         guard peer >= 0 else { return fault("accept") }
         defer { close(peer) }
-        var on: Int32 = 1
-        setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         var sequence: UInt32 = 77, acknowledged: UInt32 = 0
         /// Sends one packet and takes everything that follows from it.
         func give(_ flags: UInt8, _ payload: [UInt8] = []) {
