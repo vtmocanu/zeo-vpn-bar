@@ -117,11 +117,13 @@ struct UnusedNamesTests {
         let profile = try UIFixtures.profile("Profile A")
         let h = try await M8UIHarness.make(profiles: [profile])
         defer { try? FileManager.default.removeItem(at: h.rig.paths.baseDirectory) }
-        let editor = try #require(h.model.editor(for: profile.id, adding: try #require(DNSDomain(rawValue: "second.example"))))
+        let name = try #require(DNSDomain(rawValue: "second.example"))
+        let editor = try #require(h.model.editor(for: profile.id, adding: name))
         #expect(editor.opensAt == .routes && editor.addedNames.map(\.rawValue) == ["second.example"] && editor.typedDomain.isEmpty)
         #expect(editor.hasUnsavedChanges)
         #expect(h.model.profiles.first?.networkPolicyExtension?.extraDomains.isEmpty ?? true)
-        let refused = try #require(h.model.editor(for: profile.id, adding: try #require(DNSDomain(rawValue: "corp"))))
+        let short = try #require(DNSDomain(rawValue: "corp"))
+        let refused = try #require(h.model.editor(for: profile.id, adding: short))
         #expect(refused.addedNames.isEmpty && refused.typedDomain == "corp" && refused.fieldErrors[.newName] == .unsupportedName)
         #expect(h.model.editor(for: profile.id)?.opensAt == .general)
     }

@@ -442,7 +442,7 @@ struct EngineMetadataCodecTests {
     /// routes, without and with OpenVPN.
     @Test
     func statusWithRoutesNamesEveryKindAndTheUnusedNames() throws {
-        let names = [domain("z.example.com"), domain("a.example.com")]
+        let names = try [domain("z.example.com"), domain("a.example.com")]
         let all = EngineNetworkOverflow.wireTokens.map(\.kind) + [[], .known]
         for openVPN in [false, true] {
             for overflow in all {
