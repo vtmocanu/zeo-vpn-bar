@@ -4,8 +4,9 @@ import VPNCore
 /// back to it (PRD #5, M2c): test first, then move, then test again.
 ///
 /// It only decides. The caller does what it returns and reports the answer
-/// with the step's number, so that a late answer changes nothing. Nothing
-/// calls it yet: the switch is offered to nobody.
+/// with the step's number, so that a late answer changes nothing. Nothing new
+/// is asked of the helper before it has proven that what was asked before is
+/// taken back. Nothing calls this yet: the switch is offered to nobody.
 struct InternetSwitch: Equatable, Sendable {
     struct Connection: Equatable, Sendable {
         let profileID: ProfileID
@@ -31,6 +32,10 @@ struct InternetSwitch: Equatable, Sendable {
         case taking
         case testingSecond
         case through
+        /// Asked to take back; not proven yet.
+        case givingBack
+        /// Something may be left. Nothing else is asked until it is gone.
+        case cleanupPending
         /// Chosen and connected, and left on the normal connection until the
         /// user chooses again or the VPN connects anew.
         case stopped(Stop)
@@ -39,91 +44,160 @@ struct InternetSwitch: Equatable, Sendable {
     enum Effect: Equatable, Sendable {
         /// The route that lets the test use the tunnel before anything moves.
         case prepare(Connection, step: Int)
-        case testThroughTunnel(Connection, step: Int)
+        /// The caller looks the page's name up once and reports the address
+        /// that answered rightly.
+        case testThroughTunnel(Connection, InternetTestPage, step: Int)
         case take(Connection, step: Int)
-        case testOrdinaryWay(Connection, step: Int)
-        case giveBack(Connection)
+        /// The same page at the same address, without a second lookup, asked
+        /// in the ordinary way. It counts only if it went through the tunnel.
+        case testOrdinaryWay(Connection, InternetTestPage, IPAddressLiteral, step: Int)
+        case giveBack(Connection, step: Int)
         /// The traffic is on the VPN again after it had dropped.
         case sayReturned(ProfileID)
     }
 
+    /// The page for the next switch; one that runs keeps its own.
+    var page = InternetTestPage.apple
     private(set) var chosen: ProfileID?
     private(set) var phase = Phase.normal
+    /// The chosen VPN's connection, if it has one.
     private var connection: Connection?
+    /// The connection something was asked of the helper for.
+    private var held: Connection?
+    /// Attempts that ended or were replaced: a late word of one counts nothing.
+    private var gone: Set<AttemptID> = []
     private var step = 0
-    /// The traffic was on the chosen VPN and its connection ended.
+    private var switchPage = InternetTestPage.off
+    private var address: IPAddressLiteral?
+    /// The helper has said that the traffic moved.
+    private var moved = false
+    /// It had moved when the connection ended.
     private var dropped = false
-    var tests = true
+    /// Why it is being taken back.
+    private var why: Stop?
+
+    private var isAsking: Bool {
+        switch phase {
+        case .preparing, .testingFirst, .taking, .testingSecond, .through: true
+        case .normal, .waiting, .givingBack, .cleanupPending, .stopped: false
+        }
+    }
+
+    private var isTakingBack: Bool { phase == .givingBack || phase == .cleanupPending }
 
     /// Nil takes the traffic back. Another VPN while one is in use changes
     /// nothing: the user goes back to the normal connection first.
     mutating func choose(_ profileID: ProfileID?, connected attemptID: AttemptID?) -> [Effect] {
-        guard let profileID else { return reset() }
-        switch phase {
-        case .normal, .waiting, .stopped: break
-        case .preparing, .testingFirst, .taking, .testingSecond, .through: return []
-        }
-        chosen = profileID
-        dropped = false
-        guard let attemptID else {
+        if profileID != nil, isAsking { return [] }
+        (chosen, why, dropped) = (profileID, nil, false)
+        guard let profileID else {
             connection = nil
-            phase = .waiting
+            if isAsking { return takeBack() }
+            if !isTakingBack { phase = .normal }
             return []
         }
-        return begin(Connection(profileID: profileID, attemptID: attemptID))
+        connection = attemptID.flatMap { gone.contains($0) ? nil : Connection(profileID: profileID, attemptID: $0) }
+        if isTakingBack { return [] }
+        return beginIfConnected()
     }
 
     mutating func connected(_ profileID: ProfileID, _ attemptID: AttemptID) -> [Effect] {
-        let new = Connection(profileID: profileID, attemptID: attemptID)
-        guard profileID == chosen, new != connection else { return [] }
-        return begin(new)
+        guard profileID == chosen, !gone.contains(attemptID), connection?.attemptID != attemptID else { return [] }
+        if let old = connection { _ = ended(old.profileID, old.attemptID) }
+        connection = Connection(profileID: profileID, attemptID: attemptID)
+        switch phase {
+        case .waiting, .stopped: return beginIfConnected()
+        case .normal, .preparing, .testingFirst, .taking, .testingSecond, .through, .givingBack, .cleanupPending: return []
+        }
     }
 
     mutating func ended(_ profileID: ProfileID, _ attemptID: AttemptID) -> [Effect] {
+        gone.insert(attemptID)
         guard connection == Connection(profileID: profileID, attemptID: attemptID) else { return [] }
-        if phase == .through { dropped = true }
         connection = nil
+        if moved { (moved, dropped) = (false, true) }
+        // A clean-up that runs is still to be proven.
+        if isTakingBack { return [] }
         step += 1
+        held = nil
         phase = .waiting
         return []
     }
 
-    /// The answer to the step with this number: whether it worked.
+    /// The answer of the helper, or of the second test: whether it worked.
     mutating func answered(step answeredStep: Int, worked: Bool) -> [Effect] {
         guard answeredStep == step, let connection else { return [] }
         switch phase {
         case .preparing:
-            guard worked else { return stop(.refused, connection) }
-            return next(.testingFirst) { .testThroughTunnel(connection, step: $0) }
-        case .testingFirst:
-            guard worked else { return stop(.firstTestFailed, connection) }
-            return next(.taking) { .take(connection, step: $0) }
+            guard worked else { return takeBack(because: .refused) }
+            return next(.testingFirst) { .testThroughTunnel(connection, switchPage, step: $0) }
         case .taking:
-            guard worked else { return stop(.refused, connection) }
-            guard tests else { return arrived(connection) }
-            return next(.testingSecond) { .testOrdinaryWay(connection, step: $0) }
+            guard worked else { return takeBack(because: .refused) }
+            moved = true
+            guard switchPage != .off, let address else { return arrived(connection) }
+            return next(.testingSecond) { .testOrdinaryWay(connection, switchPage, address, step: $0) }
         case .testingSecond:
-            guard worked else { return stop(.secondTestFailed, connection) }
+            guard worked else { return takeBack(because: .secondTestFailed) }
             return arrived(connection)
-        case .normal, .waiting, .through, .stopped:
+        case .normal, .waiting, .testingFirst, .through, .givingBack, .cleanupPending, .stopped:
             return []
         }
     }
 
-    /// "Use anyway", offered when the VPN may block only the test page.
+    /// The first test's answer: the address that answered rightly, or none.
+    mutating func testedThroughTunnel(step answeredStep: Int, answeredFrom found: IPAddressLiteral?) -> [Effect] {
+        guard answeredStep == step, phase == .testingFirst, let connection else { return [] }
+        guard let found else { return takeBack(because: .firstTestFailed) }
+        address = found
+        return next(.taking) { .take(connection, step: $0) }
+    }
+
+    /// Whether the helper has proven that nothing of what was asked is left.
+    mutating func gaveBack(step answeredStep: Int, proven: Bool) -> [Effect] {
+        guard answeredStep == step, phase == .givingBack else { return [] }
+        guard proven else {
+            phase = .cleanupPending
+            return []
+        }
+        held = nil
+        if chosen == nil {
+            phase = .normal
+            return []
+        }
+        if let why, connection != nil {
+            phase = .stopped(why)
+            return []
+        }
+        return beginIfConnected()
+    }
+
+    mutating func retryGiveBack() -> [Effect] {
+        guard phase == .cleanupPending else { return [] }
+        return takeBack(because: why)
+    }
+
+    /// "Use anyway", offered when the VPN may block only the test page: this
+    /// one switch is not tested at all.
     mutating func useAnyway() -> [Effect] {
         guard phase == .stopped(.firstTestFailed), let connection else { return [] }
+        why = nil
+        (switchPage, address, held) = (.off, nil, connection)
         return next(.taking) { .take(connection, step: $0) }
     }
 
     /// The chosen profile was deleted, or profiles were restored.
-    mutating func forget() -> [Effect] { reset() }
+    mutating func forget() -> [Effect] { choose(nil, connected: nil) }
 
-    private mutating func begin(_ new: Connection) -> [Effect] {
-        connection = new
+    private mutating func beginIfConnected() -> [Effect] {
+        why = nil
+        guard let connection else {
+            phase = .waiting
+            return []
+        }
+        (switchPage, address, held) = (page, nil, connection)
         // Without a test there is nothing to prepare for.
-        guard tests else { return next(.taking) { .take(new, step: $0) } }
-        return next(.preparing) { .prepare(new, step: $0) }
+        guard switchPage != .off else { return next(.taking) { .take(connection, step: $0) } }
+        return next(.preparing) { .prepare(connection, step: $0) }
     }
 
     private mutating func next(_ phase: Phase, _ effect: (Int) -> Effect) -> [Effect] {
@@ -139,20 +213,10 @@ struct InternetSwitch: Equatable, Sendable {
         return dropped ? [.sayReturned(connection.profileID)] : []
     }
 
-    /// Whatever was asked of the helper is taken back.
-    private mutating func stop(_ why: Stop, _ connection: Connection) -> [Effect] {
-        step += 1
-        phase = .stopped(why)
-        return [.giveBack(connection)]
-    }
-
-    private mutating func reset() -> [Effect] {
-        let asked: Connection? = switch phase {
-        case .preparing, .testingFirst, .taking, .testingSecond, .through: connection
-        case .normal, .waiting, .stopped: nil
-        }
-        step += 1
-        (chosen, connection, dropped, phase) = (nil, nil, false, .normal)
-        return asked.map { [.giveBack($0)] } ?? []
+    private mutating func takeBack(because reason: Stop? = nil) -> [Effect] {
+        guard let held else { return [] }
+        why = reason
+        moved = false
+        return next(.givingBack) { .giveBack(held, step: $0) }
     }
 }
