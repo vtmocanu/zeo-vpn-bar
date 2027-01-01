@@ -9,7 +9,10 @@
 # a message on a branch HEAD cannot reach, an author identity, a committer
 # identity, a merge resolution, a file whose name holds control characters,
 # and a non-ASCII literal in its other case are each found at the right SHA,
-# including with one commit per git grep batch; the output never contains a
+# including with one commit per git grep batch; so are one in the target of a
+# link and one in a message that the repository's settings would convert; a
+# missing or damaged file fails the check by its name, and an unfinished merge
+# fails it, too; the output never contains a
 # matched literal or a control character; and a scan whose git grep or
 # message search silently matches nothing, or that stops ignoring case,
 # fails its own control instead of passing.
@@ -229,6 +232,95 @@ for batch in 100 1; do
     [ "$(grep -c '^pattern ' "$temp_dir/out")" -eq 8 ] \
         || fail "planted repository (batch $batch): expected exactly 8 findings"
 done
+
+# What git grep leaves out or cannot do: a link's target in a commit that a
+# later one undoes, and a message that the repository's own setting would
+# convert before the search.
+fixture="$temp_dir/left-out"
+mkdir "$fixture"
+fx init -q
+commit_file README.md 'An example project.' 'Add readme'
+commit_file notes.txt 'Nothing private here.' 'Add notes'
+clean_commit="$(fx rev-parse HEAD)"
+fx checkout -q -b linked
+ln -s 'target-zq-planted-echo' "$fixture/link"
+fx add -- link
+fx commit -q -m 'Add a link'
+sha_link="$(fx rev-parse HEAD)"
+fx rm -q -- link
+fx commit -q -m "Remove it, $non_ascii_lower"
+sha_converted="$(fx rev-parse HEAD)"
+fx config i18n.logOutputEncoding ISO-8859-1
+
+expect_left_out() {
+    run_scan env ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$@" "$fixture"
+    [ "$status" -eq 1 ] || fail "link and setting ($*): expected exit 1, got $status"
+    expect_line "pattern 5: link $sha_link"
+    expect_line "pattern 7: message $sha_converted"
+    [ "$(grep -c '^pattern ' "$temp_dir/out")" -eq 2 ] || fail "link and setting ($*): expected exactly 2 findings"
+}
+expect_left_out
+
+# A file that git cannot read counts for git grep as one without a match.
+unread="$temp_dir/unread"
+mkdir "$temp_dir/packs"
+fx clone -q --no-local --single-branch --branch main "$fixture" "$unread"
+mv "$unread"/.git/objects/pack/* "$temp_dir/packs/"
+for pack in "$temp_dir"/packs/*.pack; do
+    git -C "$unread" unpack-objects -q <"$pack"
+done
+object_file() {
+    local object
+    object="$(git -C "$unread" rev-parse "$1")"
+    printf '%s/.git/objects/%s/%s' "$unread" "${object:0:2}" "${object:2}"
+}
+expect_unread() {
+    local label="$1" place="$2"
+    shift 2
+    expect_closed "$label" "git could not read the file notes.txt in $place" \
+        env ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$@" "$unread"
+}
+notes_object="$(object_file HEAD:notes.txt)"
+mv "$notes_object" "$temp_dir/notes-object"
+expect_unread 'missing file' "commit $clean_commit"
+printf 'damaged' >"$notes_object"
+expect_unread 'damaged file' "commit $clean_commit"
+rm "$notes_object"
+mv "$temp_dir/notes-object" "$notes_object"
+# A file name that looks like a link's record after a newline is only a name.
+fx checkout -q -b odd-name main
+odd_name="$(printf 'odd\n120000 blob 0123456789012345678901234567890123456789\tname')"
+printf 'harmless\n' >"$fixture/$odd_name"
+fx add -- "$odd_name"
+fx commit -q -m 'Add an oddly named file'
+expect_left_out
+fx checkout -q linked
+fx branch -q -D odd-name
+# git grep leaves the staged files of an unfinished merge out.
+{
+    printf '100644 %s 2\tconflict.txt\n' "$(printf 'zq-planted-golf\n' | git -C "$unread" hash-object -w --stdin)"
+    printf '100644 %s 3\tconflict.txt\n' "$(printf 'harmless\n' | git -C "$unread" hash-object -w --stdin)"
+} | git -C "$unread" update-index --index-info
+expect_closed 'unfinished merge' 'unfinished merge' \
+    env ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$unread"
+git -C "$unread" reset -q --hard
+# The same as above for a file that is only staged.
+printf 'staged only\n' >"$unread/notes.txt"
+git -C "$unread" add -- notes.txt
+staged_object="$(object_file :notes.txt)"
+mv "$staged_object" "$temp_dir/staged-object"
+expect_unread 'missing staged file' 'the index'
+mv "$temp_dir/staged-object" "$staged_object"
+git -C "$unread" reset -q --hard
+# A file named like another file's object is not taken for that file.
+hash_name="$(git -C "$unread" rev-parse HEAD:README.md).txt"
+printf 'named like an object\n' >"$unread/$hash_name"
+git -C "$unread" add -- "$hash_name"
+staged_object="$(object_file ":$hash_name")"
+rm -f "$staged_object"
+expect_closed 'missing file named like an object' "git could not read the file $hash_name in the index" \
+    env ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$unread"
+git -C "$unread" reset -q --hard
 
 # A scan that silently matches nothing must fail its control, never pass.
 real_git="$(command -v git)"
