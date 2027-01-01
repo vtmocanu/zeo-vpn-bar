@@ -11,7 +11,20 @@ import VPNRuntime
 actor OpenVPNSession: EngineSession {
     /// The helper ends a start that is not connected after this time.
     private static let startLimit = Duration.seconds(60)
-    private static let lookupLimit = Duration.seconds(10)
+
+    /// How long one name may take. With several servers the others may still
+    /// have time.
+    struct LookupLimits {
+        var oneServer = Duration.seconds(30)
+        var severalServers = Duration.seconds(10)
+    }
+
+    /// How the server's question comes out of the channel. Tests hold it up.
+    struct QuestionReading {
+        /// For the reading, and for a stop that waits until it is over.
+        var limit = Duration.seconds(5)
+        var read: @Sendable (RunnerChannel, Duration) async -> OpenVPNQuestion? = { await $0.question(within: $1) }
+    }
 
     /// How many questions of the server one attempt shows.
     private static let maximumQuestions: UInt32 = 8
@@ -52,18 +65,25 @@ actor OpenVPNSession: EngineSession {
     private var lease: EngineLeaseHandle
     private let profiles: ProfileStore
     private let credentials: CredentialStore
-    private let lookUp: @Sendable (String) async -> [IPAddressLiteral]
+    /// Nil when it was cancelled before there was an answer.
+    private let lookUp: @Sendable (String) async -> [IPAddressLiteral]?
+    private let lookupLimits: LookupLimits
+    private let questionReading: QuestionReading
     private let shuffle: @Sendable ([OpenVPNSettings.Server]) -> [OpenVPNSettings.Server]
 
     private var isStopping = false
     private var hasStarted = false
     private var startEnded = false
     private var startWaiters: [CheckedContinuation<Void, Never>] = []
-    private var lookup: Task<[IPAddressLiteral], Never>?
+    private var lookup: Task<[IPAddressLiteral]?, Never>?
+    /// The lookup of some name took too long.
+    private var hadSilentLookup = false
     private var channel: RunnerChannel?
     /// With the keys, until a runner has been started for it. A stop drops it,
     /// however long the helper takes to answer.
     private var unsent: StartHolder?
+    /// The one that the channel got last. It is empty once it was sent.
+    private var handedOver: StartHolder?
     private var turns = ServerTurns([])
     private var target: Target?
     /// What the user entered, as long as another start may need it. The answer
@@ -74,6 +94,15 @@ actor OpenVPNSession: EngineSession {
     /// while it is open.
     private var prompt: ChallengePromptID?
     private var questions: UInt32 = 0
+    /// A question is being read, or was read and is not dealt with yet.
+    private var isReadingQuestion = false
+    private var readingWaiters: [CheckedContinuation<Void, Never>] = []
+    /// For tests: something of a question may be in memory.
+    var mayHoldQuestion: Bool { isReadingQuestion || signIn.cookie != nil || signIn.question != nil || unsent != nil || isSendingStart }
+    /// For tests: the thread that sends has a start.
+    var isSendingStart: Bool { handedOver?.isInUse == true }
+    /// For tests: a stop has come as far as waiting for the reading.
+    var isStopWaitingForReading: Bool { !readingWaiters.isEmpty }
     /// The helper has an engine for this attempt, or may have one because its
     /// answer was lost.
     private var mayHaveEngine = false
@@ -93,7 +122,9 @@ actor OpenVPNSession: EngineSession {
 
     init(
         profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle, profiles: ProfileStore, credentials: CredentialStore,
-        lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral] = NameLookup.addresses(of:),
+        lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral]?,
+        lookupLimits: LookupLimits = LookupLimits(),
+        questionReading: QuestionReading = QuestionReading(),
         shuffle: @escaping @Sendable ([OpenVPNSettings.Server]) -> [OpenVPNSettings.Server] = { $0.shuffled() }
     ) {
         self.profile = profile
@@ -102,6 +133,8 @@ actor OpenVPNSession: EngineSession {
         self.profiles = profiles
         self.credentials = credentials
         self.lookUp = lookUp
+        self.lookupLimits = lookupLimits
+        self.questionReading = questionReading
         self.shuffle = shuffle
         (events, output) = AsyncStream.makeStream(of: EngineEvent.self)
     }
@@ -130,7 +163,7 @@ actor OpenVPNSession: EngineSession {
         turns = ServerTurns(record.settings.shufflesServers ? shuffle(servers) : servers)
         guard let (server, address) = await nextServer() else {
             guard !isStopping else { return }
-            throw Failure(reason: .gatewayUnreachable)
+            throw Failure(reason: hadSilentLookup ? .nameNotAnswered : .gatewayUnreachable)
         }
         let target = Target(server: server, address: address, trust: trust, binding: credentials.binding, importID: record.importID,
             hasPassword: record.settings.asksForPassword)
@@ -149,17 +182,16 @@ actor OpenVPNSession: EngineSession {
             switch step {
             case .connect(let server, let address): return (server, address)
             case .lookUp(let host):
-                let lookup = Task { [lookUp] in await lookUp(host).filter { $0.family == .ipv4 } }
+                let lookup = Task { [lookUp] in await lookUp(host)?.filter { $0.family == .ipv4 } }
                 self.lookup = lookup
-                // The other servers may still have time.
-                let limit = Task { [isLimited = turns.hasSeveralServers] in
-                    guard isLimited else { return }
-                    try await Task.sleep(for: Self.lookupLimit)
+                let limit = Task { [time = turns.hasSeveralServers ? lookupLimits.severalServers : lookupLimits.oneServer] in
+                    try await Task.sleep(for: time)
                     lookup.cancel()
                 }
                 let addresses = await lookup.value
                 limit.cancel()
-                turns.found(addresses, for: host)
+                if addresses == nil { hadSilentLookup = true }
+                turns.found(addresses ?? [], for: host)
             }
         }
         return nil
@@ -205,6 +237,7 @@ actor OpenVPNSession: EngineSession {
     /// Has the helper start a runner and gives it the settings and `signIn`.
     private func launch(_ record: OpenVPNRecord, _ target: Target) async throws {
         let (server, address, trust) = (target.server, target.address, target.trust)
+        handedOver = nil
         unsent = try await startHolder(record, server)
         guard !isStopping else { return unsent = nil }
         guard let (channel, runnerEnd) = RunnerChannel.pair() else { throw Failure(reason: .launchFailed) }
@@ -237,6 +270,7 @@ actor OpenVPNSession: EngineSession {
         }
         guard !isStopping, let start = unsent else { return }
         unsent = nil
+        handedOver = start
         polling = Task { await self.poll() }
         guard let greeting = OpenVPNGreeting(lease: lease.leaseID, attempt: lease.attemptID, number: number) else {
             throw Failure(reason: .engineCrashed)
@@ -272,7 +306,9 @@ actor OpenVPNSession: EngineSession {
             let message = try OpenVPNStartMessage(
                 record, server: server, clientKey: clientKey, controlKey: controlKey,
                 password: Self.copy(ofEntry: signIn.password), code: Self.copy(ofEntry: signIn.code),
-                keyPassphrase: Self.copy(ofEntry: signIn.keyPassphrase), question: Self.copy(ofEntry: signIn.question))
+                keyPassphrase: Self.copy(ofEntry: signIn.keyPassphrase), question: Self.copy(ofEntry: signIn.question),
+                // The helper gets the same policy in `launch`.
+                usesServerRoutes: profile.networkPolicyExtension?.usesGatewayRoutes ?? true)
             // Nothing is sent a second time unless there is another server that
             // may need it. A question still needs the passphrase.
             if questions > 0 || !turns.mayHaveMore {
@@ -344,8 +380,16 @@ actor OpenVPNSession: EngineSession {
         // It had its turn, and the answer goes without it.
         signIn.password = nil
         signIn.code = nil
+        isReadingQuestion = true
+        await readQuestion()
+        // What was read is kept for the answer now, or dropped.
+        isReadingQuestion = false
+        resumeReadingWaiters()
+    }
+
+    private func readQuestion() async {
         guard let channel, target?.hasPassword == true, questions < Self.maximumQuestions,
-              let id = ChallengePromptID(rawValue: questions + 1), let question = await channel.question(within: .seconds(5)),
+              let id = ChallengePromptID(rawValue: questions + 1), let question = await questionReading.read(channel, questionReading.limit),
               let form = try? Self.form(question, id: id)
         else { return fail(.unsupportedForm) }
         guard !isStopping else { return }
@@ -355,6 +399,24 @@ actor OpenVPNSession: EngineSession {
         prompt = id
         signIn.cookie = question.takeCookie()
         emit(.authenticationChallenge(form))
+    }
+
+    /// For a stop, which has hung up, so the reading ends at once. The limit is
+    /// for one that does not: what it still brings is dropped when it comes.
+    private func waitForReading() async {
+        guard isReadingQuestion else { return }
+        let limit = Task { [questionReading] in
+            do { try await Task.sleep(for: questionReading.limit) } catch { return }
+            resumeReadingWaiters()
+        }
+        await withCheckedContinuation { readingWaiters.append($0) }
+        limit.cancel()
+    }
+
+    private func resumeReadingWaiters() {
+        let waiters = readingWaiters
+        readingWaiters = []
+        for waiter in waiters { waiter.resume() }
     }
 
     static func form(_ question: borrowing OpenVPNQuestion, id: ChallengePromptID) throws -> GatewayAuthForm {
@@ -428,6 +490,8 @@ actor OpenVPNSession: EngineSession {
         polling?.cancel()
         await waitForStart()
         await stopEngine()
+        // Last, so that it holds up nothing of the clean-up.
+        await waitForReading()
         output.finish()
     }
 

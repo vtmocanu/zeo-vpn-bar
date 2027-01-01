@@ -30,6 +30,8 @@ struct RootRouteSliceMember {
     var connections: Int? = nil
     /// Its gateway answers `FixtureCheckQuestion` from inside the tunnel.
     var answersCheck = false
+    /// The servers behind its gateway, for each of its connections in turn.
+    var websites: [WebsiteCheckServers] = []
 
     var profileID: ProfileID { AuthAgentSetup.profiles[slot]!.id }
 }
@@ -53,6 +55,8 @@ final class RootRouteSliceParticipant {
     var adjustAgent: (inout AuthAgentSetup) -> Void = { _ in }
     fileprivate var ready: RootGatewayReady?
     fileprivate var connectionCount = 0
+    /// What the present connection's gateway serves.
+    fileprivate(set) var website: WebsiteCheckServers?
     var gateway: (child: LaneChild, channel: Int32)?
     var agent: (child: LaneChild, channel: Int32)?
     var relay: RootAgentRelay?
@@ -108,6 +112,8 @@ final class RootRouteSliceMulti {
                                                "splitIncludes": member.includes, "tunnelAddress": member.tunnelAddress]
             if member.freezes { gatewaySetup["freezes"] = true }
             if member.answersCheck { gatewaySetup["answersCheck"] = true }
+            participant.website = member.websites.indices.contains(participant.connectionCount) ? member.websites[participant.connectionCount] : nil
+            if let website = participant.website { gatewaySetup["website"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(website)) }
             if let connections = member.connections { gatewaySetup["fixtureDNS"] = true; gatewaySetup["connections"] = connections }
             try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gateway.channel)
             let readyMessage = try LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(15)))

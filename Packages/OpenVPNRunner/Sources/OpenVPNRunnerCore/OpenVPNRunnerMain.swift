@@ -71,11 +71,12 @@ public enum OpenVPNRunnerMain {
         guard message.isFor(start.server, transport: start.transport, trustDigest: start.trustDigest) else { return nil }
         brake.watchApp()
 
+        let usesServerRoutes = message.usesServerRoutes
         let request = try OpenVPNStart(message, address: start.gatewayAddress)
         let voice = Voice(socket: socket, brake: brake)
         guard let connection = OpenVPNConnection(
             gateway: start.gatewayAddress, host: start.server.host, allowsCBC: request.allowsCBC, allowsCompression: request.compression?.needsConsent == true,
-            tunnel: tunnel, onEvent: voice.say) else { return .other }
+            usesServerRoutes: usesServerRoutes, tunnel: tunnel, onEvent: voice.say) else { return .other }
         brake.attach(connection)
         defer { brake.detach() }
         let end = connection.run(request).inRun(hadAnswer: voice.hadAnswer, wasUp: voice.wasUp)

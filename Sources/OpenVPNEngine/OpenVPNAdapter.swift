@@ -9,10 +9,16 @@ public struct OpenVPNAdapter: EngineAdapter {
     public let backend: VPNBackend = .openVPN
     private let profiles: ProfileStore
     private let credentials: CredentialStore
+    private let lookUp: @Sendable (String) async -> [IPAddressLiteral]?
 
-    public init(profiles: ProfileStore, credentials: CredentialStore) {
+    /// `lookUp` finds the IPv4 addresses of a server's name. It ends at once when
+    /// its task is cancelled, and is nil when there was no answer until then.
+    public init(
+        profiles: ProfileStore, credentials: CredentialStore, lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral]?
+    ) {
         self.profiles = profiles
         self.credentials = credentials
+        self.lookUp = lookUp
     }
 
     static let password = slot("login-password"), code = slot("one-time-code"), keyPassphrase = slot("key-passphrase")
@@ -83,6 +89,6 @@ public struct OpenVPNAdapter: EngineAdapter {
     }
 
     public func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
-        OpenVPNSession(profile: profile, attemptID: attemptID, lease: lease, profiles: profiles, credentials: credentials)
+        OpenVPNSession(profile: profile, attemptID: attemptID, lease: lease, profiles: profiles, credentials: credentials, lookUp: lookUp)
     }
 }

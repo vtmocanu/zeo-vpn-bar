@@ -57,6 +57,7 @@ final class SystemHostLookup: HostLookup, @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "zeo.check.lookup")
     private let name: String
+    private let asked: [IPAddressLiteral.Family]
     private var families: [Family] = []
     private var addresses: [IPAddressLiteral] = []
     private var waiter: Waiter?
@@ -67,7 +68,10 @@ final class SystemHostLookup: HostLookup, @unchecked Sendable {
     /// Itself while callbacks can arrive, so they never find it gone.
     private var whileRunning: SystemHostLookup?
 
-    init(_ name: String) { self.name = name }
+    init(_ name: String, families asked: [IPAddressLiteral.Family] = [.ipv4, .ipv6]) {
+        self.name = name
+        self.asked = asked
+    }
 
     func progress(beyond count: Int) async -> LookupProgress {
         await withTaskCancellationHandler {
@@ -100,7 +104,8 @@ final class SystemHostLookup: HostLookup, @unchecked Sendable {
         guard !hasStarted, final == nil else { return }
         hasStarted = true
         whileRunning = self
-        for version in [kDNSServiceProtocol_IPv4, kDNSServiceProtocol_IPv6] {
+        for version in asked {
+            let version = version == .ipv4 ? kDNSServiceProtocol_IPv4 : kDNSServiceProtocol_IPv6
             let family = Family(self)
             families.append(family)
             // Unretained: `end` stops the callbacks before a family goes away.

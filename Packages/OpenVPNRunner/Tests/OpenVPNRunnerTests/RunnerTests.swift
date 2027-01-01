@@ -22,7 +22,8 @@ private final class Program: @unchecked Sendable {
     /// When it ended. To be read only after `exitCode()`.
     private(set) var ended: ContinuousClock.Instant?
 
-    init(patience: Duration = .seconds(20)) throws {
+    /// With `isFull`, nothing that the runner says to the helper gets through.
+    init(patience: Duration = .seconds(20), isFull: Bool = false) throws {
         func pair(_ type: Int32) throws -> [Int32] {
             var ends: [Int32] = [-1, -1]
             try #require(socketpair(AF_UNIX, type, 0, &ends) == 0)
@@ -35,6 +36,15 @@ private final class Program: @unchecked Sendable {
         ends = control + tunnel + channel
         var limit = timeval(tv_sec: 40, tv_usec: 0)
         setsockopt(helper, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        // Before the runner starts: a read of it would fail on a descriptor
+        // that does not wait for this moment.
+        if isFull {
+            do { try Self.fill(runnerEnd) } catch {
+                // No runner uses them, and nobody can call `finish()`.
+                for end in ends { close(end) }
+                throw error
+            }
+        }
         let thread = Thread { [self] in
             code = OpenVPNRunnerMain.run(
                 arguments: ["runner", EngineRunnerProtocolContract.tunnelModeArgument], socket: control[1], tunnel: tunnel[1],
@@ -86,8 +96,7 @@ private final class Program: @unchecked Sendable {
         return try #require(event)
     }
 
-    /// After this, nothing that the runner says to the helper gets through.
-    func fillTheHelper() throws {
+    private static func fill(_ runnerEnd: Int32) throws {
         let bytes = [UInt8](repeating: 0, count: 1_024), flags = fcntl(runnerEnd, F_GETFL)
         // MSG_DONTWAIT does not work for sending.
         try #require(fcntl(runnerEnd, F_SETFL, flags | O_NONBLOCK) == 0)
@@ -150,9 +159,9 @@ private struct Attempt {
     }
 
     /// The app's part.
-    func send(to program: Program, key: [UInt8]?) throws {
+    func send(to program: Program, key: [UInt8]?, usesServerRoutes: Bool = true) throws {
         let message = try OpenVPNStartMessage(record, server: server, clientKey: key.map { SecretBytes(copying: $0) }, controlKey: nil,
-            password: password.map { SecretBytes(copying: Array($0.utf8)) })
+            password: password.map { SecretBytes(copying: Array($0.utf8)) }, usesServerRoutes: usesServerRoutes)
         try OpenVPNChannel.start(
             message, on: program.app, expecting: #require(OpenVPNGreeting(lease: lease, attempt: id, number: number)),
             until: .now + .seconds(20), isCurrent: { true })
@@ -441,10 +450,15 @@ final class RunnerConnectionTests {
     @Test func aHelperThatDoesNotReadCannotHoldIt() throws {
         let server = try TestServer(keys)
         defer { server.stop() }
-        let program = try Program()
+        let program = try Program(isFull: true)
         defer { program.finish() }
-        try program.fillTheHelper()
-        try connect(program, attempt(server))
+        do { try connect(program, attempt(server)) } catch {
+            // Until here the runner has said nothing to the helper, so a
+            // helper that does not read cannot be what holds it.
+            let state = program.isRunning ? "still runs" : "has ended with \(program.exitCode() ?? -1)"
+            Issue.record("the start failed with \(error), and the runner \(state)")
+            return
+        }
         // The server has sent its settings, so the runner has something to say.
         // The time is from before the look that finds them, so a pause of this
         // test cannot make the wait look shorter.
@@ -475,6 +489,22 @@ final class RunnerConnectionTests {
         #expect(try program.event() == .exited(.invalidMetadata))
         #expect(program.exitCode() == 0)
         #expect(try OpenVPNChannel.receiveRange(from: program.app, until: .now + .seconds(20)) == "a.invalid")
+    }
+
+    /// The app says that the server's routes are not used: it stays connected.
+    @Test func withoutTheServersRoutesTheExclusionIsAWarning() throws {
+        let server = try TestServer(keys, options: [
+            "push \"route 203.0.113.0 255.255.255.0\"", "push \"route a.invalid 255.255.255.255 net_gateway\"",
+        ])
+        defer { server.stop() }
+        let program = try Program()
+        defer { program.finish() }
+        let attempt = try attempt(server)
+        try program.tell(.openVPNStart(attempt.start()))
+        try attempt.send(to: program, key: keys.bytes("client.key"), usesServerRoutes: false)
+        #expect(try program.event() == note(.unreadableRoute))
+        #expect(try program.event() == .tlsConnected)
+        guard case .up = try program.event() else { Issue.record("not up"); return }
     }
 
     /// The server itself, by its name in the settings or by its address with a

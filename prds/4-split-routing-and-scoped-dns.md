@@ -1031,6 +1031,14 @@ The user's own search domains, with their control in the editor. They came here 
 they can be written: `explicit-search` in
 [the measurements](../docs/network-measurement-spike.md), which has not run yet.
 
+Nothing is written for them before that measurement. macOS already searches a
+VPN's match domains by itself when `SearchDomains` is left out (measurement 3).
+So a short name below a name that the user adds to the VPN should resolve as
+well. That is a conclusion from measurement 3, not measured for an added name.
+If the measurement shows no need for more, leaving search domains out is a
+decision to record here, because it changes the criteria below. The measurement
+runs before the first release, in a session in which the VPNs are off anyway.
+
 - [ ] The measurement has run, and its result is recorded with the decision that follows.
 - [ ] Search domains change the applied plan as specified, within the policy's bounds, and survive a round trip.
 - [ ] The Routes and DNS tab has a control for them in its DNS group, as in the mock `editor-routing.html`. The pull request has side-by-side pictures, and lists a larger deviation under `Mock deviations` with its reason; an absent list claims parity.
@@ -1064,7 +1072,9 @@ Built with automated tests, without a root case or a run with a real gateway
 that has passed: the user's own routes and DNS servers, the switches for what the
 gateway reports (M4), the approval in the app, names that start while the VPN
 is connected (M3), and protection routes that follow the Mac to another router
-(M5, root case `network-router-change`; see "Network monitor (helper)").
+(M5, root case `network-router-change`; see "Network monitor (helper)"). The
+root case `names-approved` covers the user's own route, name and DNS server and
+both switches in its last connection; it has not run yet.
 
 Still to do:
 

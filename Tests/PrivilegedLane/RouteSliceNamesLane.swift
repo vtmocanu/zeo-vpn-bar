@@ -40,20 +40,44 @@ enum NamesCaseOutcome {
         for (network, isFree) in [("192.0.2.0/26", false), ("192.0.2.48/28", false), ("192.0.2.56/29", false), ("192.0.2.64/26", true)] {
             guard let network = IPPrefix(rawValue: network), RootPilotBaseline.isRangeFree([network]) == isFree else { throw GuardFailure.executableUnsafe }
         }
+        // The rendered resolver of the profile's own name and server.
+        guard let server = IPAddressLiteral(rawValue: AuthAgentSetup.ownServer), let name = DNSDomain(rawValue: AuthAgentSetup.ownName) else {
+            throw GuardFailure.executableUnsafe
+        }
+        let expected = try ResolverEntry(servers: [server], matchDomains: [name], interfaceName: nil)
+        typealias Block = (domain: String, servers: [String])
+        let own: Block = (AuthAgentSetup.ownName, [AuthAgentSetup.ownServer]), gateway: Block = (RootDNSFixture.domain, [RootDNSFixture.server])
+        let cases: [(blocks: [Block], isRight: Bool)] = [
+            ([own], true), ([], false), ([gateway], false), ([own, gateway], false), ([own, own], false),
+            ([(own.domain, gateway.servers)], false), ([(own.domain, own.servers + gateway.servers)], false),
+            ([own, ("other.test", gateway.servers)], false), ([own, ("other.test", own.servers)], false),
+        ]
+        for (blocks, isRight) in cases {
+            var text = "DNS configuration\n"
+            let other: Block = ("example.test", ["198.51.100.1"])
+            for (index, block) in ([other] + blocks).enumerated() {
+                text += "\nresolver #\(index + 1)\n  domain   : \(block.domain)\n"
+                for (place, address) in block.servers.enumerated() { text += "  nameserver[\(place)] : \(address)\n" }
+                text += "  flags    : Supplemental, Request A records\n  reach    : 0x00000002 (Reachable)\n"
+            }
+            guard case .success(let dump) = ResolverDump.parse(Array(text.utf8)),
+                  RootPilotBaseline.isOwnRendered(.success(dump), expected, tunnel: 9) == isRight else { throw GuardFailure.executableUnsafe }
+        }
+        guard !RootPilotBaseline.isOwnRendered(.failure(.timedOut), expected, tunnel: 9) else { throw GuardFailure.executableUnsafe }
         func ends(_ error: any Error, clean: Bool = true, left: Bool = false, interrupted: Bool = false) -> String {
             laneFailureLabel(ending(error, isClean: clean, look: { if left { throw RootDNSFailure.residue } }, isInterrupted: { interrupted }))
         }
-        let own = RootDNSFailure.notConfigured, stop = RootRunFailure.interrupted
-        guard ends(own) == "RouteSliceMultiFailure.caseFailed", ends(RootDNSFailure.store) == "RouteSliceMultiFailure.inconclusive",
-              ends(stop) == "RootRunFailure.interrupted", ends(own, interrupted: true) == "RootRunFailure.interrupted",
-              ends(own, clean: false) == "RootDNSFailure.notConfigured", ends(own, clean: false, interrupted: true) == "RootDNSFailure.notConfigured",
-              ends(stop, clean: false) == "RootDNSFailure.residue", ends(own, left: true) == "RootDNSFailure.residue",
-              ends(stop, left: true) == "RootDNSFailure.residue", ends(own, left: true, interrupted: true) == "RootDNSFailure.residue",
+        let failed = RootDNSFailure.notConfigured, stop = RootRunFailure.interrupted
+        guard ends(failed) == "RouteSliceMultiFailure.caseFailed", ends(RootDNSFailure.store) == "RouteSliceMultiFailure.inconclusive",
+              ends(stop) == "RootRunFailure.interrupted", ends(failed, interrupted: true) == "RootRunFailure.interrupted",
+              ends(failed, clean: false) == "RootDNSFailure.notConfigured", ends(failed, clean: false, interrupted: true) == "RootDNSFailure.notConfigured",
+              ends(stop, clean: false) == "RootDNSFailure.residue", ends(failed, left: true) == "RootDNSFailure.residue",
+              ends(stop, left: true) == "RootDNSFailure.residue", ends(failed, left: true, interrupted: true) == "RootDNSFailure.residue",
               routeSliceCleanEnding(RootDNSFailure.residue) == nil else { throw GuardFailure.executableUnsafe }
         // One that is graded already, with an unproven clean-up or from the look itself.
         for graded in [RouteSliceMultiFailure.caseFailed, .inconclusive, .exposed] {
             for ended in [ending(graded, isClean: false, look: {}, isInterrupted: { false }),
-                          ending(own, isClean: true, look: { throw graded }, isInterrupted: { false })] {
+                          ending(failed, isClean: true, look: { throw graded }, isInterrupted: { false })] {
                 guard laneFailureLabel(ended) == "RootDNSFailure.residue", routeSliceCleanEnding(ended) == nil else { throw GuardFailure.executableUnsafe }
             }
         }
@@ -108,16 +132,16 @@ extension RootPilotBaseline {
     }
 
     /// Connected, with names that wait for the user's yes and nothing of them
-    /// in place. Returns what the yes is to name. `ownRouteOnly`: the profile
-    /// leaves out the gateway's routes and has one of its own.
-    func requireHeld(_ recorder: RouteSliceStatusRecorder, interface: String, ownRouteOnly: Bool = false) throws -> DNSProposalDigest {
+    /// in place. Returns what the yes is to name. `ownOnly`: the profile leaves
+    /// out the gateway's routes and has a route and a DNS server of its own.
+    func requireHeld(_ recorder: RouteSliceStatusRecorder, interface: String, ownOnly: Bool = false) throws -> DNSProposalDigest {
         guard let held = recorder.report(for: interface, until: .now.advanced(by: .seconds(30)), where: { $0.dnsProposal != nil }),
               held.dns == .publicationHeld, held.dnsHold == .notApproved, let proposal = held.dnsProposal else {
             report("dns-step", "observed", recorder.diagnosis(for: interface))
             throw rootDNSFailure(.proposal)
         }
         try requireNothingPublished()
-        if ownRouteOnly { try requireOwnRoute(held, interface: interface) } else { try RootDNSEvidence.requireTunnelRoute(interface) }
+        if ownOnly { try requireOwnRouteAndServer(held, interface: interface) } else { try RootDNSEvidence.requireTunnelRoute(interface) }
         return proposal
     }
 
@@ -132,22 +156,23 @@ extension RootPilotBaseline {
         }
     }
 
-    /// The report says that the gateway's routes are not used and which one the
-    /// profile has, and the kernel has only that one.
-    func requireOwnRoute(_ report: EngineNetworkReport, interface: String) throws {
-        guard !report.usesGatewayRoutes, report.addedRoutes == [RootDNSEvidence.ownRoute] else { throw rootDNSFailure(.wrongReason) }
+    /// The report says that the gateway's routes are not used and which route
+    /// and DNS server the profile has, and the kernel has only that route.
+    func requireOwnRouteAndServer(_ report: EngineNetworkReport, interface: String) throws {
+        guard !report.usesGatewayRoutes, report.addedRoutes == [RootDNSEvidence.ownRoute],
+              report.ownDNSServers.map(\.rawValue) == [AuthAgentSetup.ownServer] else { throw rootDNSFailure(.wrongReason) }
         try RootDNSEvidence.requireOwnRouteAlone(interface)
     }
 
-    /// Configured with exactly the profile's own name, at the gateway's DNS
-    /// server, with the guard and both host routes on the tunnel, and with the
-    /// profile's own route still the only one.
-    func requireOwnName(_ recorder: RouteSliceStatusRecorder, interface: String, tunnel: UInt32) throws {
+    /// Configured with exactly the profile's own name, at its own DNS server
+    /// and not the gateway's, with the guard and both host routes on the
+    /// tunnel, and with the profile's own route still the only one.
+    func requireOwnNameAndServer(_ recorder: RouteSliceStatusRecorder, interface: String, tunnel: UInt32) throws {
         guard let configured = recorder.report(for: interface, until: .now.advanced(by: .seconds(60)), where: { $0.dns == .configured }) else {
             report("dns-step", "observed", recorder.diagnosis(for: interface))
             throw rootDNSFailure(.notConfigured)
         }
-        guard let server = IPAddressLiteral(rawValue: RootDNSFixture.server), let name = DNSDomain(rawValue: AuthAgentSetup.ownName) else {
+        guard let server = IPAddressLiteral(rawValue: AuthAgentSetup.ownServer), let name = DNSDomain(rawValue: AuthAgentSetup.ownName) else {
             throw rootDNSFailure(.activation)
         }
         let expected = try ResolverEntry(servers: [server], matchDomains: [name], interfaceName: nil), keys = try evidence.helperKeys()
@@ -157,8 +182,27 @@ extension RootPilotBaseline {
         guard (try RootRouteSliceEvidence.routes()).contains(where: { $0.prefix == RootDNSEvidence.guardPrefix }) else { throw rootDNSFailure(.guardMismatch) }
         guard RootPilotEvidence.standing(tunnel) else { throw rootDNSFailure(.hostRoute) }
         guard !configured.usesGatewayNames else { throw rootDNSFailure(.wrongReason) }
+        // What macOS made of the entry, which may trail the store briefly.
+        // One reader for the whole wait, so that no child of it is lost.
+        let reader = ResolverRenderingReader.production(), deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        var isRendered = false
+        repeat {
+            isRendered = Self.isOwnRendered(reader.read(until: deadline), expected, tunnel: tunnel)
+            if !isRendered { Thread.sleep(forTimeInterval: 0.25) }
+        } while !isRendered && ContinuousClock.now < deadline
+        let isReaped = RootDNSEvidence.reap(reader)
+        guard isRendered else { throw rootDNSFailure(.publication) }
+        guard isReaped else { throw rootDNSFailure(.residue) }
         // Again: the names may not have brought the gateway's route along.
-        try requireOwnRoute(configured, interface: interface)
+        try requireOwnRouteAndServer(configured, interface: interface)
+    }
+
+    /// macOS has one resolver for the profile's own name, with its own server
+    /// alone, and none that names the gateway's domain or server.
+    static func isOwnRendered(_ read: Result<ResolverDump, ResolverRenderingReader.Failure>, _ expected: ResolverEntry, tunnel: UInt32) -> Bool {
+        guard case .success(let dump) = read else { return false }
+        return RootPilotWakeWatch.rendered(read, tunnel: tunnel, expected: expected) == .exact
+            && !RootDNSEvidence.names(dump, RootDNSFixture.domain, or: RootDNSFixture.server)
     }
 }
 
@@ -166,7 +210,7 @@ extension RootRouteSliceMultiCases {
     static let namesApproved = [RootRouteSliceMember(slot: 1, includes: [RootDNSFixture.include], tunnelAddress: "192.0.2.10", connections: 4)]
 }
 
-let rootRouteSliceNamesApprovedReason = "stored-yes-used-by-the-next-connection-taken-back-while-connected-not-used-after-it-and-own-name-and-route-used-alone"
+let rootRouteSliceNamesApprovedReason = "stored-yes-used-by-the-next-connection-taken-back-while-connected-not-used-after-it-and-own-name-route-and-server-used-alone"
 
 /// `names-approved`: four connections, one after the other, through one helper
 /// and one gateway. After each, its entry, guard, routes and tunnel must be
@@ -177,8 +221,9 @@ let rootRouteSliceNamesApprovedReason = "stored-yes-used-by-the-next-connection-
 ///    takes the approval back: the names go and stay away, the VPN stays.
 /// 3. Nothing is published, and the VPN asks again.
 /// 4. The profile leaves out the gateway's names and routes and has one of each
-///    of its own: only its route is on the tunnel, before and after the yes, and
-///    after the yes only its name is published.
+///    of its own, and a DNS server of its own: only its route is on the tunnel,
+///    before and after the yes, and after the yes only its name is published,
+///    at its server and not at the gateway's.
 ///
 /// It reads the system's state, not whether a program's lookup was answered.
 /// The helper is the same one throughout, so a restart of it is not shown.
@@ -240,10 +285,12 @@ func rootRouteSliceNamesApproved(_ lane: RootRouteSliceMulti, baseline: RootPilo
     } while ContinuousClock.now < deadline
     try leave(third)
 
-    let fourth = try connect("own-name-and-route") { $0.approveOnSignal = true; $0.ownNameOnly = true; $0.ownRouteOnly = true }
-    let own = try baseline.requireHeld(fourth.recorder, interface: fourth.interface, ownRouteOnly: true)
+    let fourth = try connect("own-name-route-and-server") {
+        $0.approveOnSignal = true; $0.ownNameOnly = true; $0.ownRouteOnly = true; $0.ownServerOnly = true
+    }
+    let own = try baseline.requireHeld(fourth.recorder, interface: fourth.interface, ownOnly: true)
     try fourth.agent.requestApproval()
-    try baseline.requireOwnName(fourth.recorder, interface: fourth.interface, tunnel: fourth.tunnel)
+    try baseline.requireOwnNameAndServer(fourth.recorder, interface: fourth.interface, tunnel: fourth.tunnel)
     try baseline.requireStarted(fourth.recorder, interface: fourth.interface, by: own)
     try leave(fourth)
 }

@@ -28,7 +28,7 @@ struct PopoverDisplayTests {
         .gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .runnerUntrusted, .interfaceUnavailable, .identityUnavailable,
         .identityFileFailed, .certificatePassphrase, .launchFailed, .engineCrashed, .engineExited, .helperStopped, .invalidMetadata,
         .ipChangedOnReconnect, .sessionRejected, .invalidAuthResult, .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld,
-        .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .serverNotAnswering, .serverLost,
+        .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .nameNotAnswered, .serverNotAnswering, .serverLost,
         .handshakeFailed, .serverEnded, .networkSettingsChanged,
         .exclusionUnreadable(range: "a.example.com"),
     ]

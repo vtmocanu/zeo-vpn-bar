@@ -270,7 +270,7 @@ let package = Package(
         .testTarget(
             name: "LiveFixtureGatewayTests",
             dependencies: [
-                "TestFolders",
+                "TestFolders", "LocalChecks",
                 "OpenConnectRunnerCore", "EngineRunnerProtocol", "VPNCore", "COpenConnect",
                 .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
                 .product(name: "LiveFixtureGateway", package: "FakeGateway"),

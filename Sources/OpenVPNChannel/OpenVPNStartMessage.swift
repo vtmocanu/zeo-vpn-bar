@@ -23,6 +23,9 @@ public struct OpenVPNStartMessage: ~Copyable, Sendable {
     /// The cookie of an ``OpenVPNQuestion`` that an earlier runner of this
     /// attempt brought. It takes the place of the password.
     public let question: SecretBytes?
+    /// Whether the helper applies the routes that the server sends. Without them
+    /// an exclusion that cannot be read takes nothing out of the VPN.
+    public let usesServerRoutes: Bool
 
     /// `server` is the one whose address the helper got. Throws `notSendable`
     /// when the parts do not belong together, or are not exactly those that the
@@ -30,7 +33,7 @@ public struct OpenVPNStartMessage: ~Copyable, Sendable {
     public init(
         _ record: OpenVPNRecord, server: OpenVPNSettings.Server, clientKey: consuming SecretBytes?, controlKey: consuming SecretBytes?,
         password: consuming SecretBytes? = nil, code: consuming SecretBytes? = nil, keyPassphrase: consuming SecretBytes? = nil,
-        question: consuming SecretBytes? = nil
+        question: consuming SecretBytes? = nil, usesServerRoutes: Bool = true
     ) throws(OpenVPNChannelError) {
         guard record.settings.servers.contains(server) else { throw .notSendable }
         var settings = record.settings
@@ -38,7 +41,7 @@ public struct OpenVPNStartMessage: ~Copyable, Sendable {
         try self.init(
             OpenVPNRecord(importID: record.importID, settings: settings, clientKeyNeedsPassphrase: record.clientKeyNeedsPassphrase),
             clientKey: clientKey, controlKey: controlKey, password: password, code: code, keyPassphrase: keyPassphrase,
-            question: question)
+            question: question, usesServerRoutes: usesServerRoutes)
     }
 
     /// Whether these are the settings that the helper started this runner for:
@@ -52,7 +55,7 @@ public struct OpenVPNStartMessage: ~Copyable, Sendable {
     init(
         _ record: OpenVPNRecord, clientKey: consuming SecretBytes?, controlKey: consuming SecretBytes?,
         password: consuming SecretBytes?, code: consuming SecretBytes?, keyPassphrase: consuming SecretBytes?,
-        question: consuming SecretBytes?
+        question: consuming SecretBytes?, usesServerRoutes: Bool
     ) throws(OpenVPNChannelError) {
         let settings = record.settings
         let sizes = (clientKey.byteCount(), controlKey.byteCount())
@@ -74,12 +77,13 @@ public struct OpenVPNStartMessage: ~Copyable, Sendable {
         self.code = code
         self.keyPassphrase = keyPassphrase
         self.question = question
+        self.usesServerRoutes = usesServerRoutes
     }
 }
 
-/// The lengths of the parts, which follow in this order.
+/// The lengths of the parts, which follow in this order, and one yes or no.
 struct OpenVPNStartHeader: Equatable {
-    static let byteCount = 32
+    static let byteCount = 36
 
     let record: Int
     let clientKey: Int
@@ -88,12 +92,15 @@ struct OpenVPNStartHeader: Equatable {
     let code: Int
     let keyPassphrase: Int
     let question: Int
+    let usesServerRoutes: Bool
 
     init(
-        record: Int, clientKey: Int, controlKey: Int, password: Int = 0, code: Int = 0, keyPassphrase: Int = 0, question: Int = 0
+        record: Int, clientKey: Int, controlKey: Int, password: Int = 0, code: Int = 0, keyPassphrase: Int = 0, question: Int = 0,
+        usesServerRoutes: Bool = true
     ) {
         (self.record, self.clientKey, self.controlKey) = (record, clientKey, controlKey)
         (self.password, self.code, self.keyPassphrase, self.question) = (password, code, keyPassphrase, question)
+        self.usesServerRoutes = usesServerRoutes
     }
 
     /// Checks every length and their sum before anything is reserved for them.
@@ -103,8 +110,9 @@ struct OpenVPNStartHeader: Equatable {
             bytes[start..<start + 4].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
         }
         guard words[0] == OpenVPNChannel.version else { throw .otherVersion }
+        guard words[8] <= 1 else { throw .malformed }
         self.init(record: Int(words[1]), clientKey: Int(words[2]), controlKey: Int(words[3]),
-            password: Int(words[4]), code: Int(words[5]), keyPassphrase: Int(words[6]), question: Int(words[7]))
+            password: Int(words[4]), code: Int(words[5]), keyPassphrase: Int(words[6]), question: Int(words[7]), usesServerRoutes: words[8] == 1)
         guard (1...OpenVPNRecordCoding.maximumBytes).contains(record), clientKey <= OpenVPNStartMessage.maximumKeyBytes,
               controlKey <= OpenVPNStartMessage.maximumKeyBytes - clientKey,
               max(password, code, keyPassphrase) <= OpenVPNStartMessage.maximumEntryBytes,
@@ -112,7 +120,7 @@ struct OpenVPNStartHeader: Equatable {
     }
 
     var bytes: [UInt8] {
-        OpenVPNChannel.version.bytes + [record, clientKey, controlKey, password, code, keyPassphrase, question].flatMap { UInt32($0).bytes }
+        OpenVPNChannel.version.bytes + [record, clientKey, controlKey, password, code, keyPassphrase, question, usesServerRoutes ? 1 : 0].flatMap { UInt32($0).bytes }
     }
 }
 

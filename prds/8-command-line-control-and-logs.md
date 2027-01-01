@@ -47,7 +47,7 @@ Blocked by: none.
 The control endpoint (transport chosen and recorded) plus `zeovpn status [--json]` and `zeovpn logs [--follow] [PROFILE]`, in both the unsigned Development and the signed live builds, with docs (`docs/usage.md`) and the tests above. Acceptance: examples 1, 3 and 4.
 
 - [x] Implementation: control endpoint (Unix socket, decision below), `zeovpn status [--json]`, `zeovpn logs [--follow] [--json] [PROFILE]`, Xcode tool target embedded at `Contents/Helpers/zeovpn`, bundle and signed verifiers, docs and tests (d8a5c0d). Gate green on the committed tree.
-- Live check against the installed signed app: tracked in #10. Exact helper-line follow is a follow-up (#11): done for builds with split routing, whose helper sends a count of its lines. An ordinary build keeps the best-effort way.
+- Live check against the installed signed app: tracked in #10. Exact helper-line follow is a follow-up (#11): every current build can follow them by the helper's count of its lines. Without that count, or once it has reached its highest value, following is best-effort as before. Not tried yet in an installed build.
 
 ### M2: Connect and disconnect
 Blocked by: M1.

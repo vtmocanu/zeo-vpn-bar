@@ -348,6 +348,7 @@ extension AppModel {
         case .helperTooOld: return "helperTooOld"
         case .serverCertificate: return "serverCertificate"
         case .clientCertificate: return "clientCertificate"
+        case .nameNotAnswered: return "nameNotAnswered"
         case .serverNotAnswering: return "serverNotAnswering"
         case .serverLost: return "serverLost"
         case .noCommonCipher: return "noCommonCipher"
