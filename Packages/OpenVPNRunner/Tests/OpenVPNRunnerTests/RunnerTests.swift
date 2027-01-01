@@ -22,7 +22,8 @@ private final class Program: @unchecked Sendable {
     /// When it ended. To be read only after `exitCode()`.
     private(set) var ended: ContinuousClock.Instant?
 
-    init(patience: Duration = .seconds(20)) throws {
+    /// With `isFull`, nothing that the runner says to the helper gets through.
+    init(patience: Duration = .seconds(20), isFull: Bool = false) throws {
         func pair(_ type: Int32) throws -> [Int32] {
             var ends: [Int32] = [-1, -1]
             try #require(socketpair(AF_UNIX, type, 0, &ends) == 0)
@@ -35,6 +36,9 @@ private final class Program: @unchecked Sendable {
         ends = control + tunnel + channel
         var limit = timeval(tv_sec: 40, tv_usec: 0)
         setsockopt(helper, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        // Before the runner starts: a read of it would fail on a descriptor
+        // that does not wait for this moment.
+        if isFull { try Self.fill(runnerEnd) }
         let thread = Thread { [self] in
             code = OpenVPNRunnerMain.run(
                 arguments: ["runner", EngineRunnerProtocolContract.tunnelModeArgument], socket: control[1], tunnel: tunnel[1],
@@ -86,8 +90,7 @@ private final class Program: @unchecked Sendable {
         return try #require(event)
     }
 
-    /// After this, nothing that the runner says to the helper gets through.
-    func fillTheHelper() throws {
+    private static func fill(_ runnerEnd: Int32) throws {
         let bytes = [UInt8](repeating: 0, count: 1_024), flags = fcntl(runnerEnd, F_GETFL)
         // MSG_DONTWAIT does not work for sending.
         try #require(fcntl(runnerEnd, F_SETFL, flags | O_NONBLOCK) == 0)
@@ -441,9 +444,8 @@ final class RunnerConnectionTests {
     @Test func aHelperThatDoesNotReadCannotHoldIt() throws {
         let server = try TestServer(keys)
         defer { server.stop() }
-        let program = try Program()
+        let program = try Program(isFull: true)
         defer { program.finish() }
-        try program.fillTheHelper()
         try connect(program, attempt(server))
         // The server has sent its settings, so the runner has something to say.
         // The time is from before the look that finds them, so a pause of this
