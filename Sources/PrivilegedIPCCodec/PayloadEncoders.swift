@@ -146,7 +146,7 @@ public enum PayloadEncoders {
             "engineState": .string(result.engineState.rawValue),
             "exitReason": result.exitReason.map { .string($0.rawValue) } ?? .null,
             "interfaceName": result.interfaceName.map { .string($0.rawValue) } ?? .null,
-            "metadata": result.metadata.map { EngineMetadataCodec.payload($0, overflow: .aggregate) } ?? .null,
+            "metadata": result.metadata.map { EngineMetadataCodec.payload($0, overflow: routeSlice || openVPN ? .kinds : .aggregate) } ?? .null,
         ]
         if routeSlice {
             members["network"] = result.network.map(EngineNetworkReportCodec.payload) ?? .null

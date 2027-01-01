@@ -210,9 +210,12 @@ public struct EngineConnectURL: RawRepresentable, Hashable, Sendable {
     }
 }
 
-/// One redacted engine diagnostic line: 1...256 bytes of 0x20...0x7E.
+/// One redacted engine diagnostic line: 1...128 bytes of 0x20...0x7E.
 public struct EngineDiagnosticLine: RawRepresentable, Hashable, Sendable {
-    public static let maximumBytes = 256
+    /// Every line is a fixed text of Zeo's own, the longest 126 bytes. A longer
+    /// text would be dropped without a word, so each source has a test. The
+    /// largest `engine.status` holds 16 lines and depends on this number.
+    public static let maximumBytes = 128
 
     public let rawValue: String
 

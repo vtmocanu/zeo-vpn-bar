@@ -29,6 +29,7 @@ enum RouteSlicePilotBatch: String, CaseIterable {
         try RootPilotWakeWatch.selfTest()
         try RootConfigurationDaemon.selfTest()
         try NamesCaseOutcome.selfTest()
+        try SilentDNSJudge.selfTest()
     }
 }
 

@@ -17,6 +17,16 @@ extension AppModel {
         renaming.contains(id) ? nil : ProfileEditor(model: self, mode: .edit(id))
     }
 
+    /// The same with `name` typed and added, as the user would do it: nothing
+    /// is saved, and a name that is refused stays in the field with the reason.
+    func editor(for id: ProfileID, adding name: DNSDomain) -> ProfileEditor? {
+        guard let editor = editor(for: id) else { return nil }
+        editor.opensAt = .routes
+        editor.typedDomain = name.rawValue
+        editor.addTypedDomain()
+        return editor
+    }
+
     func controlRenameProfile(
         _ selector: String, to newName: String, stillWanted: @escaping @Sendable () -> Bool = { true }
     ) async -> ControlAnswer {

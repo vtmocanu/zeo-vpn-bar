@@ -110,15 +110,30 @@ struct RootRuntimeInterfaces: TunnelInterfaceProvider {
     }
 }
 
+/// The documentation resolvers of a case, which the case can change while its
+/// VPNs are connected.
+final class LaneResolvers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var addresses: [IPAddressLiteral]
+    init(_ addresses: [IPAddressLiteral]) { self.addresses = addresses }
+    var current: [IPAddressLiteral] { lock.withLock { addresses } }
+    func set(_ addresses: [IPAddressLiteral]) { lock.withLock { self.addresses = addresses } }
+}
+
 /// The production snapshot, with lane-chosen resolvers first. Empty extras
 /// read exactly as the production reader.
 struct LaneResolverSnapshot: NetworkSnapshotReader {
-    let extra: [IPAddressLiteral]
+    let resolvers: LaneResolvers
+    init(extra: [IPAddressLiteral]) { resolvers = LaneResolvers(extra) }
+    init(_ resolvers: LaneResolvers) { self.resolvers = resolvers }
     private let system = SystemNetworkSnapshotReader()
     func attachedSubnets() -> [IPPrefix]? { system.attachedSubnets() }
     func yields(_ network: IPPrefix) -> Bool { LaterLocalNetwork.yields(network) }
     func attachedNetworks() -> [LocalNetwork]? { system.attachedNetworks() }
-    func systemResolvers() -> [IPAddressLiteral]? { system.systemResolvers().map { extra + $0.filter { !extra.contains($0) } } }
+    func systemResolvers() -> [IPAddressLiteral]? {
+        let extra = resolvers.current
+        return system.systemResolvers().map { extra + $0.filter { !extra.contains($0) } }
+    }
 }
 
 struct RootRuntimeEnvironment {
@@ -134,9 +149,10 @@ struct RootRuntimeEnvironment {
     /// treats as system resolvers ahead of the real ones, so a protection
     /// route can be exercised without touching the machine's DNS.
     /// `fixtureDNS` (M3 D3c cases only) adds the production resolver store
-    /// and guard table, as the root helper has.
+    /// and guard table, as the root helper has. `seams` is for a case that puts
+    /// one of its own in their place.
     init(runner: URL, root: String, resources: RootResources, extraResolvers: [IPAddressLiteral] = [],
-         fixtureDNS: Bool = false) {
+         fixtureDNS: Bool = false, seams: (inout EngineEnvironment) -> Void = { _ in }) {
         let processes = RootRuntimeProcesses(resources: resources, root: root)
         let channels = RootRuntimeChannels()
         self.processes = processes
@@ -148,6 +164,7 @@ struct RootRuntimeEnvironment {
             channels: channels, scheduler: ThreadEngineScheduler())
         environment.networkServices = SystemNetworkServiceReader()
         Self.addNetworkSeams(to: &environment, extraResolvers: extraResolvers, fixtureDNS: fixtureDNS)
+        seams(&environment)
         self.environment = environment
     }
 

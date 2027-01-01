@@ -158,7 +158,7 @@ extension AppModel {
             stateText: Self.controlStateText(state),
             failureCause: cause,
             cleanup: cleanup,
-            connection: connectionDetails[profile.id].flatMap(Self.controlConnection),
+            connection: connectionDetails[profile.id].flatMap { Self.controlConnection($0, dnsWarning: healthWarning(for: profile.id)) },
             reconnect: retry,
             reconnectStopped: retryStopped
         )
@@ -190,9 +190,10 @@ extension AppModel {
     }
 
     /// The details view's rows; nil when the current attempt has reported
-    /// no interface or settings.
-    static func controlConnection(_ details: RuntimeConnectionDetails) -> ControlConnection? {
-        let dns = controlDNS(details)
+    /// no interface or settings. `dnsWarning` is what the window says about
+    /// the DNS servers now.
+    static func controlConnection(_ details: RuntimeConnectionDetails, dnsWarning: String? = nil) -> ControlConnection? {
+        let dns = controlDNS(details, warning: dnsWarning)
         guard details.interfaceName != nil || details.metadata != nil || details.isReconnecting || dns != nil else { return nil }
         let display = ConnectionDetailsDisplay(details)
         func rows(_ group: String, _ rows: [ConnectionDisplayRow]) -> [ControlSettingRow] {
@@ -209,11 +210,11 @@ extension AppModel {
 
     /// The details view's DNS lines plus the helper's own tokens. Nil without
     /// a reported state.
-    private static func controlDNS(_ details: RuntimeConnectionDetails) -> ControlDNS? {
+    private static func controlDNS(_ details: RuntimeConnectionDetails, warning: String?) -> ControlDNS? {
         guard let report = details.network, let state = report.dns else { return nil }
         let display = RouteReportDisplay(report, ended: false)
         guard let text = display.dnsState else { return nil }
-        return ControlDNS(state: state.rawValue, hold: report.dnsHold?.rawValue, text: text, skipped: display.dnsSkipped)
+        return ControlDNS(state: state.rawValue, hold: report.dnsHold?.rawValue, text: text, skipped: display.dnsSkipped, warning: warning)
     }
 
     // MARK: Logs

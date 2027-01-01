@@ -17,13 +17,14 @@ private let defaultV6 = KernelRoute(prefix: prefix("::/0"), gateway: .address(ad
                                     flags: UInt32(RTF_UP | RTF_GATEWAY | RTF_STATIC))
 
 private func metadata(v4: [String] = [], v4Exclude: [String] = [], v6: [String] = [], v6Exclude: [String] = [], gateway: IPAddressLiteral = gateway,
-                      ipv6: Bool = true, overflow: EngineNetworkOverflow = []) throws -> EngineNetworkMetadata {
+                      ipv6: Bool = true, overflow: EngineNetworkOverflow = [],
+                      offers: (AllTrafficOffer, AllTrafficOffer) = (.unclear, .unclear)) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")),
         ipv6: ipv6 ? IPv6Assignment(address: address("2001:db8:9::2"), prefixLength: 64) : nil, mtu: 1_400,
         dnsServers: [address("198.51.100.53")], defaultDomain: nil, splitDNSDomains: [],
         ipv4SplitInclude: v4.map(prefix), ipv4SplitExclude: v4Exclude.map(prefix), ipv6SplitInclude: v6.map(prefix), ipv6SplitExclude: v6Exclude.map(prefix),
-        gatewayAddress: gateway, overflow: overflow)
+        gatewayAddress: gateway, overflow: overflow, allTrafficIPv4: offers.0, allTrafficIPv6: offers.1)
 }
 
 private func input(_ metadata: EngineNetworkMetadata, routes: [KernelRoute]? = [defaultV4, defaultV6], lans: [IPPrefix]? = [],
@@ -54,6 +55,18 @@ struct RouteSlicePlanTests {
         let plan = try RouteSlicePlan.make(input(try metadata(v6: ["2001:db8:5::/48"], gateway: address("2001:db8:5::50"))))
         #expect(plan.protections == [.init(destination: "2001:db8:5::50/128", gatewayKind: .address, gateway: "fe80::1", gatewayIndex: nil,
                                            gatewayScope: 4, interfaceIndex: 4, scoped: false, phase: .intent)])
+    }
+
+    /// M2a of PRD #5: what the server offers is only passed on.
+    @Test("an offer of all traffic changes no route plan", arguments: [[], ["0.0.0.0/0"], ["198.51.100.0/24", "0.0.0.0/1", "128.0.0.0/1"]])
+    func offers(includes: [String]) throws {
+        let plan = try RouteSlicePlan.make(input(try metadata(v4: includes)))
+        #expect(!plan.tunnelRoutes.contains { $0.prefix.length < 8 })
+        for ipv4 in AllTrafficOffer.allCases {
+            for ipv6 in AllTrafficOffer.allCases {
+                #expect(try RouteSlicePlan.make(input(try metadata(v4: includes, offers: (ipv4, ipv6)))) == plan)
+            }
+        }
     }
 
     @Test("no includes is distinct from every include being skipped")

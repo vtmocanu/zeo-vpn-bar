@@ -95,14 +95,17 @@ private func metadata() throws -> EngineNetworkMetadata {
         ipv6SplitInclude: [],
         ipv6SplitExclude: [],
         gatewayAddress: gateway(),
-        overflow: []
+        overflow: [],
+        unusedSearchDomains: [#require(DNSDomain(rawValue: "other.example.com"))],
+        allTrafficIPv4: .byProtocol,
+        allTrafficIPv6: .none
     )
 }
 
 private let metadataJSON = """
-{"defaultDomain":null,"dnsServers":["198.51.100.53"],"gatewayAddress":"203.0.113.1","ipv4":{"address":"198.51.100.2","netmask":"255.255.255.0"},\
-"ipv4SplitExclude":[],"ipv4SplitInclude":["192.0.2.0/24"],"ipv6":null,"ipv6SplitExclude":[],"ipv6SplitInclude":[],"mtu":1400,\
-"overflow":[],"splitDNSDomains":["example.com"]}
+{"allTrafficIPv4":"byProtocol","allTrafficIPv6":"none","defaultDomain":null,"dnsServers":["198.51.100.53"],"gatewayAddress":"203.0.113.1","ipv4":{"address":"198.51.100.2","netmask":"255.255.255.0"},\
+"ipv4SplitExclude":[],"ipv4SplitInclude":["192.0.2.0/24"],"ipv6":null,"ipv6SplitExclude":[],"ipv6SplitInclude":[],"moreUnusedSearchDomains":false,"mtu":1400,\
+"overflow":[],"splitDNSDomains":["example.com"],"unusedSearchDomains":["other.example.com"]}
 """
 
 /// Runs `body` over the frame's bytes.
@@ -157,7 +160,7 @@ private func decodeTunnelCommand(_ frame: String) throws -> TunnelRunnerCommand 
 }
 
 private func envelope(_ type: String, _ body: String) -> String {
-    "{\"body\":\(body),\"frameVersion\":2,\"type\":\"\(type)\"}"
+    "{\"body\":\(body),\"frameVersion\":4,\"type\":\"\(type)\"}"
 }
 
 @Suite("Runner protocol: frame codec golden bytes and round trips")
@@ -495,14 +498,17 @@ struct RunnerFrameCodecRejectionTests {
         #expect(tunnelCommandError("") == .frameLengthInvalid)
         #expect(tunnelCommandError(envelope("stop", "{\"x\":\"" + String(repeating: "a", count: 16_384) + "\"}")) == .frameLengthInvalid)
         #expect(tunnelCommandError("{") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2}") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2,\"type\":\"stop\",\"x\":1}") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2,\"type\":7}") == .malformedFrame)
-        // Version 1 carried a Boolean metadata overflow: refused, never read.
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":1,\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":4}") == .malformedFrame)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":4,\"type\":\"stop\",\"x\":1}") == .malformedFrame)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":4,\"type\":7}") == .malformedFrame)
+        // Version 1 carried a Boolean metadata overflow, version 2 no unused
+        // names, version 3 no offers: refused, never read.
         #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":3,\"type\":\"stop\"}") == .unsupportedFrameVersion)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":\"2\",\"type\":\"stop\"}") == .unsupportedFrameVersion)
-        #expect(tunnelCommandError("{\"body\":[],\"frameVersion\":2,\"type\":\"stop\"}") == .invalidBody)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2,\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":1,\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":5,\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":\"4\",\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":[],\"frameVersion\":4,\"type\":\"stop\"}") == .invalidBody)
         #expect(tunnelCommandError(envelope("stop", "{\"x\":1}")) == .invalidBody)
         #expect(tunnelCommandError(String(repeating: "[", count: 9) + String(repeating: "]", count: 9)) == .limitExceeded)
         // Positive control.
@@ -535,15 +541,18 @@ struct RunnerFrameCodecRejectionTests {
         let badMTU = metadataJSON.replacingOccurrences(of: "\"mtu\":1400", with: "\"mtu\":100")
         #expect(tunnelEventError(envelope("up", "{\"metadata\":\(badMTU)}")) == .invalidBody)
         #expect(tunnelEventError(envelope("up", "{\"metadata\":\(metadataJSON)}")) == nil)
+        // The sample without its offer, which a lost route may not stand beside.
+        let noOffer = metadataJSON.replacingOccurrences(of: "\"byProtocol\"", with: "\"unclear\"")
         // Overflow is a strictly sorted array of known kinds; the version 1
         // Boolean is refused rather than read as either value.
         for bad in ["false", "true", "[\"routePrefixes\",\"dnsServers\"]", "[\"dnsServers\",\"dnsServers\"]", "[\"other\"]", "[1]", "\"dnsServers\""] {
-            let mutated = metadataJSON.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":\(bad)")
+            let mutated = noOffer.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":\(bad)")
             #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(mutated)}")) == .invalidBody, "\(bad)")
         }
         // Every kind round-trips by name, in token order.
         for (kind, token) in EngineNetworkOverflow.wireTokens {
-            let mutated = metadataJSON.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"\(token)\"]")
+            let sample = kind == .routePrefixes ? noOffer : metadataJSON
+            let mutated = sample.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"\(token)\"]")
             let frame = envelope("metadata", "{\"metadata\":\(mutated)}")
             var decoded: TunnelRunnerEvent?
             try over(frame) { decoded = try RunnerFrameCodec.decodeTunnelEvent($0) }
@@ -552,7 +561,22 @@ struct RunnerFrameCodecRejectionTests {
             let encoded = try RunnerFrameCodec.encode(TunnelRunnerEvent.metadata(metadata))
             #expect(encoded.withUnsafeBytes { String(decoding: $0, as: UTF8.self) } == frame)
         }
-        let all = metadataJSON.replacingOccurrences(
+        // Either kind of offer, for either family alone: fine by itself, refused
+        // beside a lost route. IPv6 gets an address, without which its offer
+        // would be refused anyway.
+        let bothFamilies = noOffer
+            .replacingOccurrences(of: "\"allTrafficIPv6\":\"none\"", with: "\"allTrafficIPv6\":\"unclear\"")
+            .replacingOccurrences(of: "\"ipv6\":null", with: "\"ipv6\":{\"address\":\"2001:db8::2\",\"prefixLength\":64}")
+        for family in ["allTrafficIPv4", "allTrafficIPv6"] {
+            for offer in ["byProtocol", "explicit"] {
+                let offered = bothFamilies.replacingOccurrences(of: "\"\(family)\":\"unclear\"", with: "\"\(family)\":\"\(offer)\"")
+                #expect(offered != bothFamilies, "\(family)")
+                #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(offered)}")) == nil, "\(family) \(offer)")
+                let lost = offered.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"routePrefixes\"]")
+                #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(lost)}")) == .invalidBody, "\(family) \(offer)")
+            }
+        }
+        let all = noOffer.replacingOccurrences(
             of: "\"overflow\":[]", with: "\"overflow\":[\"dnsServers\",\"routePrefixes\",\"searchDomains\",\"splitDNSDomains\"]")
         var decodedAll: TunnelRunnerEvent?
         try over(envelope("up", "{\"metadata\":\(all)}")) { decodedAll = try RunnerFrameCodec.decodeTunnelEvent($0) }
@@ -713,7 +737,10 @@ struct RunnerFrameMaximalTests {
             ipv6SplitInclude: v6,
             ipv6SplitExclude: v6,
             gatewayAddress: #require(IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")),
-            overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains]
+            overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains],
+            // 32 bytes each: every name and every byte that the list may have.
+            unusedSearchDomains: (0..<32).map { try #require(DNSDomain(rawValue: String(format: "s%02d", $0) + String(repeating: "c", count: 24) + ".test")) },
+            moreUnusedSearchDomains: true
         )
         let frame = try RunnerFrameCodec.encode(TunnelRunnerEvent.metadata(record))
         #expect(frame.count <= RunnerStream.tunnelToHelper.maximumFrameBytes)

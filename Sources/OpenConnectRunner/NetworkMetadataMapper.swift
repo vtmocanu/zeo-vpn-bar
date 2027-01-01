@@ -44,13 +44,15 @@ enum NetworkMetadataMapper {
         var option = options
         var dnsCount = 0
         var scannedOptions = 0
+        var routeHeaders = RouteHeaders(areAllSeen: options != nil)
         while let current = option {
-            guard scannedOptions < 1_024 else { overflow.insert(.dnsServers); break }
+            guard scannedOptions < 1_024 else { overflow.insert(.dnsServers); routeHeaders.areAllSeen = false; break }
             scannedOptions += 1
             if let name = current.pointee.option,
                strcmp(name, "X-CSTP-DNS") == 0 || strcmp(name, "X-CSTP-DNS-IP6") == 0 {
                 dnsCount += 1
             }
+            if let name = current.pointee.option { routeHeaders.see(name) }
             option = current.pointee.next.map { UnsafePointer($0) }
         }
         if dnsCount > EngineNetworkMetadata.maximumDNSServers { overflow.insert(.dnsServers) }
@@ -58,24 +60,37 @@ enum NetworkMetadataMapper {
         let include = try prefixes(info.split_includes, overflow: &overflow)
         let exclude = try prefixes(info.split_excludes, overflow: &overflow)
         let defaultDomain: DNSDomain?
+        var unused: [DNSDomain] = [], moreUnused = false
         if let pushed = info.domain, engineProtocol == .globalProtect {
             // OpenConnect 9.21 gpst.c:509-518 joins search suffixes with spaces.
-            // A4 keeps the first, validates every extra, and reports the loss;
-            // search suffixes are not split DNS. Bound the source text before
+            // A4 uses the first, validates every extra, and reports the loss;
+            // search suffixes are not split DNS. The extras are only shown. Bound the source text before
             // creating Swift values. gpst.c:489-502 silently discards DNS
             // servers beyond three, which its public API cannot expose.
             let suffixes = try text(pushed, limit: 32_768).split(separator: " ")
             guard !suffixes.isEmpty else { throw EngineNetworkMetadataError.invalidDNSServer }
             var first: DNSDomain?
+            var seen = Set(domains)
             for suffix in suffixes {
                 guard let validated = DNSDomain(rawValue: String(suffix)) else {
                     throw EngineNetworkMetadataError.invalidDNSServer
                 }
                 if first == nil { first = validated }
+                // The first comes before the others, so it is never among them.
+                guard seen.insert(validated).inserted, validated != first else { continue }
+                let hasRoom = EngineNetworkMetadata.hasRoom(for: validated.rawValue.utf8.count, beside: unused)
+                if hasRoom { unused.append(validated) } else { moreUnused = true }
             }
             defaultDomain = first
-            if suffixes.count > 1 { overflow.insert(.searchDomains) }
+            // Not for one that is sent twice or is a split name too: nothing is left out then.
+            if !unused.isEmpty { overflow.insert(.searchDomains) }
         } else { defaultDomain = try info.domain.map { try domain($0) } }
+        func offer(_ family: IPAddressLiteral.Family, hasAddress: Bool) -> AllTrafficOffer {
+            guard hasAddress else { return .none }
+            guard engineProtocol == .anyConnect, !overflow.contains(.routePrefixes) else { return .unclear }
+            guard routeHeaders.includes == count(info.split_includes), routeHeaders.excludes == count(info.split_excludes) else { return .unclear }
+            return routeHeaders.offer(of: include, family)
+        }
         return try EngineNetworkMetadata(
             ipv4: ipv4, ipv6: ipv6, mtu: mtu, dnsServers: dns,
             defaultDomain: defaultDomain, splitDNSDomains: domains,
@@ -83,8 +98,60 @@ enum NetworkMetadataMapper {
             ipv4SplitExclude: exclude.filter { $0.address.family == .ipv4 },
             ipv6SplitInclude: include.filter { $0.address.family == .ipv6 },
             ipv6SplitExclude: exclude.filter { $0.address.family == .ipv6 },
-            gatewayAddress: gateway, overflow: overflow
+            gatewayAddress: gateway, overflow: overflow,
+            unusedSearchDomains: unused, moreUnusedSearchDomains: moreUnused,
+            allTrafficIPv4: offer(.ipv4, hasAddress: ipv4 != nil), allTrafficIPv6: offer(.ipv6, hasAddress: ipv6 != nil)
         )
+    }
+
+    /// What the headers of an AnyConnect server say about its route lists. The
+    /// library reads their names with exact letters (OpenConnect 9.21
+    /// cstp.c:621-641) and skips others without a word, so a list can be lost
+    /// that only the options still show. So can one entry, for lack of memory:
+    /// each header must have its entry. A name that does not begin with
+    /// `X-CSTP-` in these letters leaves no trace at all. A server or proxy
+    /// that changes the letters of all names brings no connection, as the
+    /// library then finds no MTU; one that changes only those of a route is
+    /// not noticed here. GlobalProtect has no such headers, and
+    /// the library repairs a configuration that was cut off (gpst.c:242), so
+    /// nothing tells there whether a list is whole.
+    private struct RouteHeaders {
+        private static let prefix = "X-CSTP-Split-", list = "X-CSTP-Split-Include"
+        var areAllSeen: Bool
+        private(set) var includes = 0
+        private(set) var excludes = 0
+        private var hasList = false
+        private var hasUnread = false
+
+        init(areAllSeen: Bool) { self.areAllSeen = areAllSeen }
+
+        mutating func see(_ name: UnsafePointer<CChar>) {
+            guard strncasecmp(name, Self.prefix, Self.prefix.utf8.count) == 0 else { return }
+            if strncasecmp(name, Self.list, Self.list.utf8.count) == 0 { hasList = true }
+            switch String(cString: name) {
+            case "X-CSTP-Split-Include", "X-CSTP-Split-Include-IP6": includes += 1
+            case "X-CSTP-Split-Exclude", "X-CSTP-Split-Exclude-IP6": excludes += 1
+            case "X-CSTP-Split-DNS": break
+            default: hasUnread = true
+            }
+        }
+
+        /// By the protocol (draft-mavrogiannopoulos-openconnect, 2.2.5) no
+        /// list at all means everything. It does not say what a list for only
+        /// the other family means.
+        func offer(of routes: [IPPrefix], _ family: IPAddressLiteral.Family) -> AllTrafficOffer {
+            guard areAllSeen, !hasUnread else { return .unclear }
+            if AllTrafficOffer.coversEverything(routes, family) { return .explicit }
+            if routes.contains(where: { $0.address.family == family }) { return .none }
+            return hasList || !routes.isEmpty ? .unclear : .byProtocol
+        }
+    }
+
+    /// As far as the scan of the options goes.
+    private static func count(_ first: UnsafeMutablePointer<oc_split_include>?) -> Int {
+        var (entry, count) = (first, 0)
+        while let current = entry, count <= 1_024 { (entry, count) = (current.pointee.next, count + 1) }
+        return count
     }
 
     private static func text(_ pointer: UnsafePointer<CChar>, limit: Int) throws -> String {
