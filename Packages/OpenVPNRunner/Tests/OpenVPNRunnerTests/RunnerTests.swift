@@ -446,7 +446,7 @@ final class RunnerConnectionTests {
         }
         try #require(server.logText.contains("PUSH_REPLY"))
         #expect(program.isRunning)
-        #expect(program.exitCode() == OpenVPNRunnerMain.fault)
+        try #require(program.exitCode() == OpenVPNRunnerMain.fault)
         // It waited in the write for its 5 seconds. A fault would end it at once.
         let ended = try #require(program.ended)
         #expect(ended - clock > .seconds(4))

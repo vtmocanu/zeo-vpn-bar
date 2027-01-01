@@ -106,7 +106,8 @@ import VPNCore
         ([], nil, .never), (["cipher AES-128-GCM"], .aes128GCM, .never), (["cipher aes-256-cbc"], .aes256CBC, .required),
         (["cipher AES-256-CBC", "data-ciphers AES-128-GCM:AES-256-CBC"], .aes256CBC, .fallback),
         (["cipher AES-256-CBC", "ncp-ciphers AES-256-GCM"], .aes256CBC, .fallback),
-        (["cipher AES-256-GCM", "data-ciphers AES-128-GCM"], .aes128GCM, .never),
+        (["cipher AES-256-GCM", "data-ciphers AES-128-GCM"], .aes256GCM, .never),
+        (["cipher AES-128-CBC", "data-ciphers AES-256-CBC"], .aes128CBC, .required),
         (["data-ciphers AES-256-GCM", "data-ciphers-fallback AES-256-CBC"], .aes256CBC, .fallback),
         (["data-ciphers AES-256-CBC"], .aes256CBC, .required), (["data-ciphers BF-CBC:AES-256-GCM"], nil, .never),
     ] as [([String], OpenVPN.Cipher?, OpenVPNSettings.CBCUse)])
