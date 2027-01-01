@@ -1673,6 +1673,23 @@ struct RouterChangeTests {
         await end(rig, [a], default: other)
     }
 
+    @Test("a removal whose last journal writes fail: a later look prunes the record without another delete, and the others follow the router")
+    func unwrittenRemoval() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        let old = hostProtection(resolver), new = hostProtection("198.51.100.54")
+        // Written: `intent` and `applied` of the new one, `removing` of the
+        // old one. Not written: that it is gone, twice.
+        rig.fixture.sandbox.fileSystem.inject(.rename, skip: 3, times: 2)
+        set(rig, resolvers: ["198.51.100.54"])
+        #expect(await eventually { rig.health == .quiescing && (try? rig.journaled(a)) == [record(new)] })
+        #expect(rig.deletes.filter { $0 == old }.count == 1 && !has(rig, old))
+        changeRouter(rig)
+        #expect(await eventually { (try? rig.journaled(a)) == [record(hostProtection("198.51.100.54", via: "192.0.2.254", index: 5))] })
+        #expect(rig.status(a)?.engineState == .up)
+        await end(rig, [a], default: other)
+    }
+
     @Test("an old protection that goes by itself during its removal is settled at once: the others follow the router and a new VPN starts")
     func removalOvertaken() async throws {
         let rig = try self.rig(), a = try rig.member(1, profileA), b = try rig.member(2, profileB)
