@@ -208,3 +208,38 @@ struct NetworkPolicyExtensionTests {
         #expect(try Data(contentsOf: files.paths.profilesFile) == before)
     }
 }
+
+@Suite("ProfileStore: own hostnames of a profile")
+struct HostEntryStorageTests {
+    private static func json(_ hosts: String) -> Data {
+        fileJSON(#"{"payload":{"dns":{"extraDomains":[],"servers":[],"usePushedDomains":true},"hosts":\#(hosts),"routes":{"exclude":[],"include":[],"usePushed":true}},"schemaVersion":5}"#)
+    }
+
+    @Test("they are version 5, in the order of their names, and read back")
+    func roundTrip() throws {
+        let entries = try [HostEntry(name: "web.example.com", address: "192.0.2.11"), HostEntry(name: "git.example.com", address: "192.0.2.10")]
+        var plain = try profile(leavingOut: [])
+        plain = try VPNProfile(
+            id: plain.id, displayName: plain.displayName, backend: plain.backend, endpoints: plain.endpoints,
+            networkPolicyExtension: NetworkPolicy(excludedRoutes: [], hostEntries: entries))
+        let catalog = try Fixtures.catalog(plain)
+        let data = try ProfilesCodec.encode(catalog)
+        #expect(data == Self.json(#"[{"address":"192.0.2.10","name":"git.example.com"},{"address":"192.0.2.11","name":"web.example.com"}]"#))
+        #expect(try ProfilesCodec.decodeStrict(data).get() == catalog)
+    }
+
+    @Test("an entry that is not in its one form, or no entry at all, refuses the profile", arguments: [
+        "[]", "null", #"["git.example.com"]"#, #"[{"address":"192.0.2.10","name":"Git.example.com"}]"#,
+        #"[{"address":"192.0.2.10","name":"git"}]"#, #"[{"address":"0.0.0.0","name":"git.example.com"}]"#,
+        #"[{"address":"192.0.2.10","name":"git.example.com"},{"address":"192.0.2.11","name":"git.example.com"}]"#,
+    ])
+    func refused(hosts: String) {
+        #expect(ProfilesCodec.decodeStrict(Self.json(hosts)).failureReason == .validationFailed(.invalidExtension))
+    }
+
+    @Test("a member of an entry that is not known refuses the profile")
+    func unknownMember() {
+        let hosts = #"[{"address":"192.0.2.10","name":"git.example.com","port":53}]"#
+        #expect(ProfilesCodec.decodeStrict(Self.json(hosts)).failureReason == .unknownKeys)
+    }
+}

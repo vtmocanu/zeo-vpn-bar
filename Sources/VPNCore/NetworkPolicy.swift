@@ -13,8 +13,10 @@ public struct NetworkPolicy: Equatable, Sendable {
     /// The stored version of a policy that does not use what the gateway
     /// reports.
     public static let schemaVersion: UInt16 = 4
+    /// The stored version of a policy with own hostnames (PRD #147).
+    public static let hostsSchemaVersion: UInt16 = 5
     /// Every version this app reads.
-    public static let schemaVersions = [leavingOutSchemaVersion, addingRoutesSchemaVersion, addingNamesSchemaVersion, schemaVersion]
+    public static let schemaVersions = [leavingOutSchemaVersion, addingRoutesSchemaVersion, addingNamesSchemaVersion, schemaVersion, hostsSchemaVersion]
     public static let maximumExcludedRoutes = 64
     public static let maximumIncludedRoutes = 64
     public static let maximumExtraDomains = 32
@@ -23,12 +25,13 @@ public struct NetworkPolicy: Equatable, Sendable {
 
     /// The members of the payload in a stored version.
     public static func payloadKeys(schemaVersion version: UInt16) -> [String] {
-        version >= addingNamesSchemaVersion ? ["dns", "routes"] : ["routes"]
+        if version >= hostsSchemaVersion { return ["dns", "hosts", "routes"] }
+        return version >= addingNamesSchemaVersion ? ["dns", "routes"] : ["routes"]
     }
 
     /// The members of `dns`, where a stored version has it.
     public static func dnsKeys(schemaVersion version: UInt16) -> [String] {
-        version == schemaVersion ? ["extraDomains", "servers", "usePushedDomains"] : ["extraDomains", "servers"]
+        version >= schemaVersion ? ["extraDomains", "servers", "usePushedDomains"] : ["extraDomains", "servers"]
     }
 
     /// The members of `routes` in a stored version, or nil for an unknown one.
@@ -36,7 +39,7 @@ public struct NetworkPolicy: Equatable, Sendable {
         switch version {
         case leavingOutSchemaVersion: ["exclude"]
         case addingRoutesSchemaVersion, addingNamesSchemaVersion: ["exclude", "include"]
-        case schemaVersion: ["exclude", "include", "usePushed"]
+        case schemaVersion, hostsSchemaVersion: ["exclude", "include", "usePushed"]
         default: nil
         }
     }
@@ -88,10 +91,16 @@ public struct NetworkPolicy: Equatable, Sendable {
     /// reports. If not, they answer only `extraDomains`.
     public let usesGatewayNames: Bool
 
+    /// The user's own hostnames for this VPN, in the order of their names.
+    /// Nothing publishes them yet.
+    public let hostEntries: [HostEntry]
+
     public init(excludedRoutes: [IPPrefix], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = [],
-                dnsServers: [IPAddressLiteral] = [], usesGatewayRoutes: Bool = true, usesGatewayNames: Bool = true) throws {
+                dnsServers: [IPAddressLiteral] = [], usesGatewayRoutes: Bool = true, usesGatewayNames: Bool = true,
+                hostEntries: [HostEntry] = []) throws {
         guard !excludedRoutes.isEmpty || !includedRoutes.isEmpty || !extraDomains.isEmpty || !dnsServers.isEmpty
-                || !usesGatewayRoutes || !usesGatewayNames else { throw ValidationError.nothingChanged }
+                || !usesGatewayRoutes || !usesGatewayNames || !hostEntries.isEmpty else { throw ValidationError.nothingChanged }
+        self.hostEntries = try HostEntryList(hostEntries).entries
         self.usesGatewayRoutes = usesGatewayRoutes
         self.usesGatewayNames = usesGatewayNames
         self.excludedRoutes = try Self.validated(excludedRoutes)
@@ -103,19 +112,20 @@ public struct NetworkPolicy: Equatable, Sendable {
 
     /// The version this policy is stored in: the oldest one that can hold it.
     public var storedSchemaVersion: UInt16 {
+        if !hostEntries.isEmpty { return Self.hostsSchemaVersion }
         if !usesGatewayRoutes || !usesGatewayNames { return Self.schemaVersion }
         if !extraDomains.isEmpty || !dnsServers.isEmpty { return Self.addingNamesSchemaVersion }
         return includedRoutes.isEmpty ? Self.leavingOutSchemaVersion : Self.addingRoutesSchemaVersion
     }
 
-    /// The policy that leaves out `routes`, adds `added` and `names` and uses
-    /// `servers`, with or without what the gateway reports, or nil when it
-    /// would change nothing.
+    /// The policy that leaves out `routes`, adds `added` and `names`, uses
+    /// `servers` and holds `hosts`, with or without what the gateway reports,
+    /// or nil when it would change nothing.
     public static func leavingOut(_ routes: [IPPrefix], adding added: [IPPrefix], names: [DNSDomain], servers: [IPAddressLiteral],
-                                  usesGatewayRoutes: Bool = true, usesGatewayNames: Bool = true) throws -> Self? {
-        routes.isEmpty && added.isEmpty && names.isEmpty && servers.isEmpty && usesGatewayRoutes && usesGatewayNames ? nil
+                                  usesGatewayRoutes: Bool = true, usesGatewayNames: Bool = true, hosts: [HostEntry] = []) throws -> Self? {
+        routes.isEmpty && added.isEmpty && names.isEmpty && servers.isEmpty && usesGatewayRoutes && usesGatewayNames && hosts.isEmpty ? nil
             : try Self(excludedRoutes: routes, includedRoutes: added, extraDomains: names, dnsServers: servers,
-                       usesGatewayRoutes: usesGatewayRoutes, usesGatewayNames: usesGatewayNames)
+                       usesGatewayRoutes: usesGatewayRoutes, usesGatewayNames: usesGatewayNames, hostEntries: hosts)
     }
 
     /// Link-local, multicast and broadcast ranges. The system keeps routes to
