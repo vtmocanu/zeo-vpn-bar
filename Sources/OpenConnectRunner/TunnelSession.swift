@@ -20,10 +20,10 @@ enum TunnelSession {
         _ start: borrowing TunnelStartCommand, descriptor: Int32,
         tunnelDescriptor: Int32, identityDescriptor: Int32, budget: RunnerStreamBudget,
         routeProbe: (VPNEndpoint) -> Bool, reconnectTimeout: Int32, reconnectInterval: Int32,
-        globalProtectTLSOnly: Bool, stallLimit: DispatchTimeInterval,
+        globalProtectTLSOnly: Bool, stallLimit: DispatchTimeInterval, goodbyeLimit: DispatchTimeInterval,
         trace: @escaping @Sendable (String) -> Void
     ) throws -> TunnelExitCode {
-        let control = try AuthControl(descriptor: descriptor, trace: trace)
+        let control = try AuthControl(descriptor: descriptor, goodbyeLimit: goodbyeLimit, newConnectionIsRepair: start.engineProtocol == .anyConnect, trace: trace)
         let context = try TunnelLibraryContext(start, control: control, tunnelDescriptor: tunnelDescriptor)
         let watchdog = StallWatchdog(limit: stallLimit, rescue: { control.pause(if: $0) }, interrupt: { control.interrupt() },
                                      report: { [ending = context.ending] in
@@ -135,7 +135,7 @@ enum TunnelSession {
     }
 
     private static let rejectForm: openconnect_process_auth_form_vfn = { opaque, _ in
-        context(opaque)?.failure = .sessionRejected
+        if let context = context(opaque), !context.control.hasBegunGoodbye { context.failure = .sessionRejected }
         return OC_FORM_RESULT_ERR
     }
 
@@ -185,7 +185,10 @@ enum TunnelSession {
     }
 
     private static let progressClass: copenconnect_progress_class_vfn = { opaque, code in
-        guard let context = context(opaque), !context.control.isCancelled else { return }
+        guard let context = context(opaque) else { return }
+        // Before the look at the cancel, which a stop can overtake.
+        if code == Int32(COPENCONNECT_RECONNECT_DUE.rawValue) { context.control.repairBegins() }
+        guard !context.control.isCancelled else { return }
         context.progress(code)
     }
 }
@@ -221,7 +224,10 @@ final class TunnelLibraryContext {
         passphrase = try start.withCertificatePassphraseBytes { try RunnerSecretCell(copying: $0) }
     }
 
-    func fail(_ code: TunnelExitCode) { failure = code; control.interrupt() }
+    func fail(_ code: TunnelExitCode) {
+        if !control.hasBegunGoodbye { failure = code }
+        control.interrupt()
+    }
 
     func progress(_ code: Int32) {
         control.recordTrace("tunnel.progress.class=\(code)")

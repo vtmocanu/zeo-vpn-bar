@@ -397,12 +397,12 @@ nonisolated(unsafe) private var dataPhaseHookMode = 0
     // again before the receive; a send that completes late or after the
     // stop fails. Each case is forced at its boundary by the test hook.
     dataPhaseHookStop = stop[1]
-    defer { fake_gateway_test_reset(); dataPhaseHookMode = 0 }
-    fake_gateway_test_set_hook { point in
+    defer { fake_gateway_test_reset(gateway.pointer); dataPhaseHookMode = 0 }
+    fake_gateway_test_set_hook(gateway.pointer) { hooked, point in
         guard point == dataPhaseHookPoint else { return }
         switch dataPhaseHookMode {
         case 1: var byte: UInt8 = 1; _ = write(dataPhaseHookStop, &byte, 1)
-        case 2: fake_gateway_test_advance_clock(10_000)
+        case 2: fake_gateway_test_advance_clock(hooked, 10_000)
         default: break
         }
     }
