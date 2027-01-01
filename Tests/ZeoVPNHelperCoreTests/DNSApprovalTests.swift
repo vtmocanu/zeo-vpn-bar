@@ -1,6 +1,8 @@
 import Darwin
 import FixtureDNSRecord
 import Foundation
+import PrivilegedIPC
+import PrivilegedIPCCodec
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
@@ -199,6 +201,65 @@ struct DNSApprovalTests {
         }
         let one = try long("x"), two = try long("y")
         #expect(try approval(one).encoded().count < DNSApproval.maximumBytes && approval(one).adding(yes(two)) == nil)
+    }
+
+    @Test("the app can read every record that a yes can lead to, beside the longest request that waits", arguments: [false, true])
+    func answerFits(longNames: Bool) throws {
+        // As long and as many as a profile and its gateway can have them.
+        let label = String(repeating: "a", count: 63)
+        let hosts = (10..<26).map { "h\($0)\(String(repeating: "c", count: 60)).\(String(repeating: "e", count: 11)).test" }
+        let keys = try ["A", "B", "C", "D"].map { try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: $0, count: 42) + "A=")) }
+        let most = try gateways(hosts, keys: keys)
+        func asked(_ list: Int, long: Bool, names count: Int = 64) throws -> DNSPilotSubject {
+            let names = try (10..<10 + count).map { index in
+                let name = long ? "x\(list)\(index)\(String(repeating: "c", count: 59)).\(label).\(label).\(String(repeating: "e", count: 53)).test" : "n\(list)-\(index).test"
+                return try #require(DNSDomain(rawValue: name))
+            }
+            let servers = try ["198.51.100.201", "198.51.100.202", "198.51.100.203"].map { try #require(IPAddressLiteral(rawValue: $0)) }
+            return try #require(DNSPilotSubject(profileID: profile, endpoint: most.endpoints[0], serverPin: keys[0], servers: servers,
+                                                domains: Array(names[..<32]), profileDomains: Array(names[32...])))
+        }
+        func waiting(_ subject: DNSPilotSubject) throws -> WaitingDNSProposal {
+            try #require(WaitingDNSProposal(subject: subject, gateways: most, isUnlisted: false, uid: 501, leaseID: LeaseID(), attemptID: AttemptID(),
+                                            isAnswered: false, at: .now))
+        }
+        func reads(_ approvals: DNSApprovals) throws -> Bool {
+            let next = try waiting(asked(9, long: true))
+            let result = DNSApprovalResult(
+                approvals: approvals.shown(profileID: profile, uid: 501, wanted: next.subject),
+                proposal: .init(digest: next.digest, names: try #require(next.subject.wireNames), gateways: most, reason: approvals.reason(for: next.subject), inUse: false))
+            let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: PrivilegedIPCWireContract.routeSliceProtocolVersion,
+                                                              operation: .dnsApproval, body: .success(PayloadEncoders.dnsApprovalResultPayload(result)))
+            guard case .success(let value)? = try? WireEnvelopeCodec.decodeResponseFrame(frame).body else { return false }
+            return try ResultPayloadDecoders.decodeDNSApproval(value) == result
+        }
+
+        var approvals = DNSApprovals(grant: .absent), kept = 0
+        for list in 1...DNSApproval.maximumYeses {
+            let next = try approvals.adding(waiting(asked(list, long: longNames && list == 1)), profileID: profile, at: now + Int64(list))
+            guard let approval = next.approval else {
+                // Said as what it is, and nothing is dropped for it.
+                #expect(next.isFull)
+                break
+            }
+            approvals.user = .decided(approval)
+            kept += 1
+            #expect(approval.yeses.count == kept)
+            #expect(try reads(approvals), "\(kept) lists")
+        }
+        #expect(kept == 6)
+        if !longNames, case .decided(let six) = approvals.user {
+            // Up to the last value: six full lists have 774, this one 106.
+            #expect(try six.adding(yes(asked(7, long: false, names: 42), most, at: now + 7)) == nil)
+            let full = try #require(try six.adding(yes(asked(7, long: false, names: 41), most, at: now + 7)))
+            #expect(full.yeses.count == 7)
+            #expect(try reads(DNSApprovals(user: .decided(full), grant: .absent)))
+        }
+        // A record with more, from before this limit, still counts.
+        let yeses = try (1...DNSApproval.maximumYeses).map { try yes(asked($0, long: false), most) }
+        let earlier = try #require(DNSApproval(uid: 501, profileID: profile, decidedAt: now, decision: .approved(yeses)))
+        #expect(DNSApproval.parse(try earlier.encoded(), uid: 501, profileID: profile) == earlier)
+        #expect(try earlier.extraDomains(for: asked(8, long: false)) != nil)
     }
 
     @Test("a server or key that the profile no longer lists is taken out for good; nothing is ever added")

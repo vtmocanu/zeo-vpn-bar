@@ -385,6 +385,23 @@ tunnel, is measured. With a way out again, the protection must name it within
 15 seconds, both VPNs must stay, and none is left at the end. It does not show
 a real change of network or of the default route.
 
+### Refused removal lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases network-removal-refused`
+runs one case alone (PRD #4, issue #144), with stand-in gateways and
+documentation addresses. Two VPNs cover two documentation resolvers, and each
+resolver has a protection route. Then one of the two is no longer a resolver
+of the Mac, and the test refuses the one removal that the helper asks for. The
+refusal is the only thing that is not real. The route must stay as it was and
+its record must say `removing`; the other protection must still follow the way
+out to another router within 15 seconds, and both VPNs must stay. A third VPN
+must be refused, and the helper must not write at the old route's address
+again. After the case has taken the route away, the record must go; the third
+VPN is still refused until the VPN that holds the record disconnects, and then
+it must connect, without a clean-up by hand. Before the VPNs, the case proves
+that such a route goes with its interface. It does not cover two removals that
+fail at once, nor why a real removal would fail.
+
 ### Names while connected lane case (not yet run)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases names-while-connected`
@@ -397,6 +414,33 @@ approval stays, as it should, in the run's own helper store, which is deleted
 with the run's files. The case measures the time from the signal that asks the
 agent for the yes. It reads the system's state and does not
 show that a program's lookup was answered.
+
+### Silent DNS server lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases network-silent-dns`
+runs one case alone (PRD #4, acceptance example 6), with one stand-in gateway.
+Its DNS server inside the tunnel answers, is silent, and answers again, each
+time when the case says so. Another service in the same tunnel works all the
+time.
+
+While the server is silent, the app's own question and its own judgement must
+lead to the warning and not to a reconnect; the first answer must end the
+warning. The case shortens the app's limits of 90 and 180 seconds to 8 and 16,
+and the warning may come neither before its time nor after it.
+Names of the VPN must get no address and no "no such host", and the questions
+must have come to the silent server. No such question may leave the Mac outside
+the tunnel: every interface is watched, and a control before and after shows
+that the watch works. A name that is not the VPN's must still get an answer
+within 5 seconds, and its question must be seen outside the tunnel and never in
+it. Which server gave the answer is not shown. Without such an answer before the silence, for example with encrypted questions, the case is inconclusive.
+In each phase the resolver entry, the guard, the routes, the tunnel, the process and the gateway's connection must be
+the same.
+
+What is only measured: the result of `getaddrinfo` in the silence, which has one
+error for a missing answer and for "no such host", and how long each lookup
+took. The case does not show an encrypted question, one over TCP that is cut in
+two packets, the app's window or the
+output of `zeovpn`.
 
 ### Approved names lane case (not yet run)
 

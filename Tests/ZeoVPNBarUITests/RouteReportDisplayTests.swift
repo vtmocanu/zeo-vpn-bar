@@ -50,6 +50,10 @@ struct RouteReportDisplayTests {
         details.network = try dnsReport(.configured, plan: plan, skippedDomains: [left])
         let configured = try #require(AppModel.controlConnection(details)?.dns)
         #expect(configured.text == "DNS configured: 192.0.2.53 · 1 domain" && configured.skipped == ["extra.example: over the domain limit"])
+        // The window's warning goes along as it is; the helper's words stay.
+        #expect(configured.warning == nil)
+        let warned = try #require(AppModel.controlConnection(details, dnsWarning: AppModel.silentServers)?.dns)
+        #expect(warned == .init(state: configured.state, text: configured.text, skipped: configured.skipped, warning: AppModel.silentServers))
         for hold in EngineNetworkReport.DNSHold.allCases {
             details.network = try EngineNetworkReport(
                 installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [],

@@ -13,6 +13,11 @@ import VPNCore
 public struct DNSApproval: Equatable, Sendable {
     public static let maximumBytes = 32 * 1024
     public static let maximumYeses = 8
+    /// Of all yeses together (`Yes.valueCount`). The app reads at most 1,024
+    /// values in one answer, which also has room for the longest request that
+    /// can wait: eight of the longest lists would be an answer it cannot read.
+    /// Only a new yes is refused for it: a record that has more already counts.
+    public static let maximumValues = 880
 
     /// One set of DNS servers and names, for all servers and keys that the
     /// profile listed when the user said yes; or, for a connection that was
@@ -38,6 +43,13 @@ public struct DNSApproval: Equatable, Sendable {
         private init(servers: [IPAddressLiteral], domains: [DNSDomain], profileDomains: [DNSDomain], gateways: ProfileGateways, isUnlisted: Bool, approvedAt: Int64) {
             self.servers = servers; self.domains = domains; self.profileDomains = profileDomains; self.gateways = gateways
             self.isUnlisted = isUnlisted; self.approvedAt = approvedAt
+        }
+
+        /// The values of this yes in the answer to the app: itself, whether
+        /// it is current, its two times, its three lists, `gateways` with two
+        /// more, and what the lists hold.
+        var valueCount: Int {
+            10 + domains.count + profileDomains.count + servers.count + 3 * gateways.endpoints.count + gateways.keys.count
         }
 
         /// Whether a new yes replaces this one: the same list, for what the
@@ -142,7 +154,8 @@ public struct DNSApproval: Equatable, Sendable {
     /// Nil when there is no room: none is ever dropped for it.
     public func adding(_ yes: Yes) -> DNSApproval? {
         let kept = yeses.filter { !$0.isReplaced(by: yes) }
-        guard let next = DNSApproval(uid: uid, profileID: profileID, decidedAt: yes.approvedAt, decision: .approved([yes] + kept)),
+        guard ([yes] + kept).reduce(0, { $0 + $1.valueCount }) <= Self.maximumValues,
+              let next = DNSApproval(uid: uid, profileID: profileID, decidedAt: yes.approvedAt, decision: .approved([yes] + kept)),
               let data = try? next.encoded(), data.count <= Self.maximumBytes else { return nil }
         return next
     }
