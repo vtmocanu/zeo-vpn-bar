@@ -366,7 +366,7 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 - Wire: golden tests for maximal `engine.start` and `engine.status`; negotiation tests updated for v3 and v2 refusal.
 - Privileged lane (root, outside `task gate`): documentation prefixes and `.test` domains only; baselines compared on helper-marked entries; a lane harness answers DNS on a tunnel descriptor it owns. Cases: `network-apply-remove`, `network-two-profiles`, `network-takeover`, `network-crash-recovery`, `network-lan-precedence`, `network-protection-routes`, `network-resolver-silent`, `network-ipv6`. Results are recorded separately from CI gates; manual roam and sleep results are recorded separately from lane results.
 - UI: details and editor views in `ZeoVPNBarUITests`, with accessibility identifiers.
-- Live: a user-owned `acceptance` issue with the two-profile, roam, sleep and migration checklist.
+- Live: a user-owned `acceptance` issue with the two-profile, roam, sleep and migration checklist. That issue is [#149](https://github.com/vtmocanu/zeo-vpn-bar/issues/149), section "Routes and DNS with real VPNs" (2027-01-01); no second one is filed.
 
 ## Milestones
 

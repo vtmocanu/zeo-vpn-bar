@@ -79,7 +79,9 @@ public final class LiveLoginExchange {
             }
             if index + 1 < slot.questions.count { return question(index + 1, of: login, now: now) }
         }
-        let token = Self.randomToken()
+        // Begins with a known word, so that a search can find the cookie of a
+        // test sign-in without being told the cookie.
+        let token = "zeofixturecookie" + Self.randomToken()
         sessions.insert(token)
         return .http(status: 200, body: Self.complete(token: token), setCookie: nil, event: .loginAccepted)
     }

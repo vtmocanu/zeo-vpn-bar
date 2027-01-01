@@ -282,6 +282,29 @@ struct CLITests {
         #expect(!CLIRender.json(status(ControlDNS(state: "configured", text: "DNS configured"))).contains("\"hold\""))
     }
 
+    @Test("a warning about silent DNS servers is a line of its own and a key of its own, and changes neither the state nor the exit status")
+    func silentDNSServers() {
+        func result(_ warning: String?, _ arguments: [String]) -> (CLIExit, String) {
+            let (exit, output) = run(arguments, FakeTransport(statusAnswer: ControlStatus(app: Fixture.app, profiles: [ControlProfileStatus(
+                id: "p-1", name: "Profile A", backend: "openConnect", state: "connected", stateText: "Connected",
+                connection: ControlConnection(
+                    interface: "utun7", reconnecting: false, settings: [], settingsOverflow: false,
+                    dns: ControlDNS(state: "configured", text: "DNS configured", warning: warning))
+            )])))
+            return (exit, output.outText)
+        }
+        let (exit, text) = result("The servers do not answer\u{1B}[2J", ["status"])
+        #expect(exit == .success)
+        #expect(text.contains("\nProfile A: Connected\n") && !text.contains("\u{1B}"))
+        #expect(text.contains("\n  DNS configured\n  The servers do not answer"))
+        let (jsonExit, json) = result("The servers do not answer", ["status", "--json"])
+        #expect(jsonExit == .success)
+        #expect(json.contains("\"warning\" : \"The servers do not answer\"") && json.contains("\"state\" : \"configured\""))
+        // Without a warning there is no line, and the key is absent, not null.
+        #expect(result(nil, ["status"]).1.hasSuffix("\n  DNS configured\n"))
+        #expect(!result(nil, ["status", "--json"]).1.contains("warning"))
+    }
+
     @Test("text status reports storage trouble and an empty catalog")
     func textStatusStorage() {
         let status = ControlStatus(app: ControlAppStatus(store: "recovery", helperText: "Helper ready"), profiles: [])

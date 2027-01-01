@@ -10,6 +10,10 @@ struct RouteReportDisplay: Equatable, Sendable {
     /// "Routes applied: …" while up; "Last attempt applied: …" once ended.
     let applied: String
     let skipped: [String]
+    /// One sentence for each address family whose route for all addresses was
+    /// left out. It says only that: not what the server offers, and not where
+    /// the traffic goes.
+    let allAddresses: [String]
     /// Only when the helper sent no DNS state: the metadata counts alone.
     let dnsNotApplied: String?
     let dnsState: String?
@@ -31,6 +35,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         }
         if report.skippedOverflow > 0 { skipped.append("and \(report.skippedOverflow) more skipped") }
         self.skipped = skipped
+        allAddresses = Self.allAddresses(report.skipped)
         let servers = Int(report.dnsServersNotApplied), domains = Int(report.dnsDomainsNotApplied)
         dnsNotApplied = report.dns != nil || servers + domains == 0 ? nil
             : "DNS not applied: " + Self.plural(servers, "server") + ", " + Self.plural(domains, "domain")
@@ -45,6 +50,41 @@ struct RouteReportDisplay: Equatable, Sendable {
     }
 
     static let maximumProfileNameCharacters = 64
+
+    /// A route for every address of a family comes as one prefix or as its two
+    /// halves. The report names a limited number of routes, so one can be missing.
+    private static func allAddresses(_ skipped: [EngineNetworkReport.Skipped]) -> [String] {
+        let wide = skipped.filter { $0.reason == .requiresFullTunnel }.map(\.prefix)
+        return [IPAddressLiteral.Family.ipv4, .ipv6].filter { AllTrafficOffer.coversEverything(wide, $0) }.map(reportedAll)
+    }
+
+    private static func name(_ family: IPAddressLiteral.Family) -> String { family == .ipv4 ? "IPv4" : "IPv6" }
+
+    private static func reportedAll(_ family: IPAddressLiteral.Family) -> String {
+        "This VPN reported a route for all \(name(family)) addresses. Zeo did not use it."
+    }
+
+    /// What the server offered. Nothing for a family without an offer or with
+    /// an unclear one. Without a list, routes of the user are the only ones:
+    /// who has none yet is told where to add them.
+    static func offers(_ metadata: EngineNetworkMetadata, hasAddedRoutes: Bool) -> [String] {
+        let offers = [(IPAddressLiteral.Family.ipv4, metadata.allTrafficIPv4), (.ipv6, metadata.allTrafficIPv6)]
+        let explicit = offers.filter { $0.1 == .explicit }.map { reportedAll($0.0) }
+        guard let traffic = allTraffic(ipv4: metadata.allTrafficIPv4 == .byProtocol, ipv6: metadata.allTrafficIPv6 == .byProtocol) else { return explicit }
+        return explicit + ["Zeo received no list of networks to include from this VPN. It would normally carry \(traffic), but Zeo does not do that yet."
+            + (hasAddedRoutes ? "" : " Add the networks you need under Routes and DNS in its settings.")]
+    }
+
+    /// "All your traffic" only for both families: the Mac can have IPv6 beside
+    /// a tunnel that has none.
+    static func allTraffic(ipv4: Bool, ipv6: Bool) -> String? {
+        switch (ipv4, ipv6) {
+        case (false, false): nil
+        case (true, false): "all your IPv4 traffic"
+        case (false, true): "all your IPv6 traffic"
+        case (true, true): "all your traffic"
+        }
+    }
 
     static let partlyLocal = "Part of this VPN may go outside it (local network with the same addresses)"
 
@@ -127,7 +167,7 @@ struct RouteReportDisplay: Equatable, Sendable {
 
     static func reason(_ reason: EngineNetworkReport.SkipReason) -> String {
         switch reason {
-        case .requiresFullTunnel: "needs a full tunnel"
+        case .requiresFullTunnel: "wider than Zeo can route"
         case .specialPurpose: "special-purpose range"
         case .excluded: "excluded by the gateway"
         case .localNetwork: "overlaps a local network"

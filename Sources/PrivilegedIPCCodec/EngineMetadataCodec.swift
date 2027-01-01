@@ -13,19 +13,21 @@ import VPNCore
 /// `overflow` has one form per boundary (see ``OverflowForm``).
 public enum EngineMetadataCodec {
     public enum OverflowForm: Sendable {
-        /// Runner frames (frame version 2 and later): a strictly sorted array
-        /// of ``EngineNetworkOverflow`` tokens; anything else is refused.
+        /// Runner frames and the `engine.status` of a session with routes: a
+        /// strictly sorted array of ``EngineNetworkOverflow`` tokens, and the
+        /// search names that are not used and the offers of all traffic;
+        /// anything else is refused.
         case kinds
-        /// `engine.status`: a Boolean, true when any kind is set, so an app
-        /// that reads only the aggregate decodes every helper reply. Decoding
-        /// cannot tell which kind it was: true becomes the conservative
+        /// The `engine.status` of a plain v2 session: a Boolean, true when any
+        /// kind is set, and no unused names or offers, so an app that reads only the
+        /// aggregate decodes every helper reply. Decoding cannot tell which kind it was: true becomes the conservative
         /// ``EngineNetworkOverflow/routePrefixes``, which no route or DNS
         /// plan accepts.
         case aggregate
     }
 
     public static func payload(_ metadata: EngineNetworkMetadata, overflow form: OverflowForm) -> JSONValue {
-        .object([
+        var members: [String: JSONValue] = [
             "defaultDomain": metadata.defaultDomain.map { .string($0.rawValue) } ?? .null,
             "dnsServers": .array(metadata.dnsServers.map { .string($0.rawValue) }),
             "gatewayAddress": .string(metadata.gatewayAddress.rawValue),
@@ -48,13 +50,20 @@ public enum EngineMetadataCodec {
             "mtu": CodecScalars.numberToken(metadata.mtu),
             "overflow": overflowPayload(metadata.overflow, form),
             "splitDNSDomains": .array(metadata.splitDNSDomains.map { .string($0.rawValue) }),
-        ])
+        ]
+        if form == .kinds {
+            members["unusedSearchDomains"] = .array(metadata.unusedSearchDomains.map { .string($0.rawValue) })
+            members["moreUnusedSearchDomains"] = .bool(metadata.moreUnusedSearchDomains)
+            members["allTrafficIPv4"] = .string(metadata.allTrafficIPv4.rawValue)
+            members["allTrafficIPv6"] = .string(metadata.allTrafficIPv6.rawValue)
+        }
+        return .object(members)
     }
 
     /// The metadata a wire value carries, or nil when any key, type, grammar or
     /// structural rule fails.
     public static func decode(_ value: JSONValue, overflow form: OverflowForm) -> EngineNetworkMetadata? {
-        guard value.objectKeys == Set(EngineNetworkMetadata.wireKeys),
+        guard value.objectKeys == Set(form == .kinds ? EngineNetworkMetadata.wireKeys : EngineNetworkMetadata.plainWireKeys),
               let gatewayAddress = value.member("gatewayAddress").flatMap(literal),
               let mtu = value.member("mtu").flatMap(CodecScalars.uint16(from:)),
               let overflow = value.member("overflow").flatMap({ decodeOverflow($0, form) }),
@@ -70,6 +79,14 @@ public enum EngineMetadataCodec {
         else {
             return nil
         }
+        var unused: [DNSDomain] = [], more = false, offers = (ipv4: AllTrafficOffer.unclear, ipv6: AllTrafficOffer.unclear)
+        if form == .kinds {
+            guard let names = value.member("unusedSearchDomains").flatMap({ list($0, domain) }),
+                  case .bool(let mark)? = value.member("moreUnusedSearchDomains"),
+                  let ipv4Offer = value.member("allTrafficIPv4").flatMap(offer),
+                  let ipv6Offer = value.member("allTrafficIPv6").flatMap(offer) else { return nil }
+            (unused, more, offers) = (names, mark, (ipv4Offer, ipv6Offer))
+        }
         return try? EngineNetworkMetadata(
             ipv4: ipv4,
             ipv6: ipv6,
@@ -82,8 +99,16 @@ public enum EngineMetadataCodec {
             ipv6SplitInclude: ipv6SplitInclude,
             ipv6SplitExclude: ipv6SplitExclude,
             gatewayAddress: gatewayAddress,
-            overflow: overflow
+            overflow: overflow,
+            unusedSearchDomains: unused,
+            moreUnusedSearchDomains: more,
+            allTrafficIPv4: offers.ipv4,
+            allTrafficIPv6: offers.ipv6
         )
+    }
+
+    private static func offer(_ value: JSONValue) -> AllTrafficOffer? {
+        CodecScalars.string(from: value).flatMap(AllTrafficOffer.init(rawValue:))
     }
 
     // MARK: Helpers

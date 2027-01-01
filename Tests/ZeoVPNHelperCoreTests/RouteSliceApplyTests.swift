@@ -20,12 +20,13 @@ private let otherNet = RouteRequest(prefix: prefix("198.51.100.0/25"), gateway: 
 private let serverHost = RouteRequest(prefix: prefix("198.51.100.53/32"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
 
 private func routedMetadata(includes: [String] = ["203.0.113.0/24", "198.51.100.0/25"], dns: [String] = ["198.51.100.53"],
-                            overflow: EngineNetworkOverflow = [], split: [String] = [], defaultDomain: String? = nil, excludes: [String] = []) throws -> EngineNetworkMetadata {
+                            overflow: EngineNetworkOverflow = [], split: [String] = [], defaultDomain: String? = nil, excludes: [String] = [],
+                            offer: AllTrafficOffer = .unclear) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
         dnsServers: dns.map(address), defaultDomain: defaultDomain.map { DNSDomain(rawValue: $0)! }, splitDNSDomains: split.map { DNSDomain(rawValue: $0)! },
         ipv4SplitInclude: includes.map(prefix), ipv4SplitExclude: excludes.map(prefix), ipv6SplitInclude: [], ipv6SplitExclude: [],
-        gatewayAddress: fixtureGateway, overflow: overflow)
+        gatewayAddress: fixtureGateway, overflow: overflow, allTrafficIPv4: offer)
 }
 
 private func sliceStatus(_ fixture: EngineFixture, _ lease: CreatedLease, profile: ProfileID = profileA, attempt n: Int = 1) -> EngineStatusResult? {
@@ -724,6 +725,34 @@ struct RouteSliceApplyTests {
         let (second, _) = try await startSlice(bare, metadata: try routedMetadata(), usesRoutes: false)
         #expect(sliceStatus(bare, second)?.engineState == .up && sliceStatus(bare, second)?.network?.installedRouteCount == 0)
         #expect(!bare.harness.routes.operations.contains(.add(gatewayNet)) && !bare.harness.routes.operations.contains(.add(otherNet)))
+    }
+
+    /// M2a of PRD #5: a fact for the user, never a reason to change anything.
+    @Test("a reconnect with another offer of all traffic is reported and changes nothing")
+    func reconnectOffer() async throws {
+        let fixture = try routedFixture()
+        let (lease, runner) = try await startSlice(fixture, metadata: try routedMetadata(offer: .none))
+        #expect(sliceStatus(fixture, lease)?.metadata?.allTrafficIPv4 == AllTrafficOffer.none)
+        func writes() -> [RouteTableDouble.Operation] {
+            fixture.harness.routes.operations.filter { operation in
+                switch operation {
+                case .add, .change, .delete: true
+                case .get, .routes: false
+                }
+            }
+        }
+        let before = writes()
+        for offer in [AllTrafficOffer.byProtocol, .explicit, .unclear, .none] {
+            runner.push(.reconnecting)
+            runner.push(.metadata(try routedMetadata(offer: offer)))
+            #expect(await eventually {
+                let status = sliceStatus(fixture, lease)
+                return status?.metadata?.allTrafficIPv4 == offer && status?.engineState == .up
+            })
+            let kept = try #require(sliceStatus(fixture, lease))
+            #expect(kept.network?.failure == nil && kept.network?.installedRouteCount == 2 && kept.exitReason == nil)
+        }
+        #expect(!before.isEmpty && writes() == before)
     }
 
     @Test("a reconnect changing only overflow: DNS or search kinds keep the engine up; route truncation ends it with identical prefix lists")

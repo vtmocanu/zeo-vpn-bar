@@ -2,7 +2,7 @@
 
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **Priority:** High
-- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4, M5, M8 and M9 complete in their CI and documentation scope. 2026-10-07: the local live helper lane ran for the first time on an Apple Development signed build: registration, approval, launch, trusted app-helper round trip and one live tunnel passed; see "Live helper lane results". 2026-10-15: concurrent profiles from the signed app and sequential independent teardown passed; the later provisioned combined build has user-reported save/relaunch retrieval/Forget acceptance for one GlobalProtect login credential, not the full credential matrix (see the linked evidence below). 2026-11-20 and 2026-11-27: in an Apple Development signed route-slice build, the installed helper was killed with one IPv4 tunnel up, and its restart left no route, interface, runner or lease; see [the results](../docs/live-helper-verification.md#route-slice-live-result-2026-11-20). 2026-12-31: the matrix was compared with the recorded runs, see "Live daemon matrix". Still open before closing: its unticked lines, a dedicated test account, a notarized app, and macOS 15, the oldest supported version)
+- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4, M5, M8 and M9 complete in their CI and documentation scope. 2026-10-07: the local live helper lane ran for the first time on an Apple Development signed build: registration, approval, launch, trusted app-helper round trip and one live tunnel passed; see "Live helper lane results". 2026-10-15: concurrent profiles from the signed app and sequential independent teardown passed; the later provisioned combined build has user-reported save/relaunch retrieval/Forget acceptance for one GlobalProtect login credential, not the full credential matrix (see the linked evidence below). 2026-11-20 and 2026-11-27: in an Apple Development signed route-slice build, the installed helper was killed with one IPv4 tunnel up, and its restart left no route, interface, runner or lease; see [the results](../docs/live-helper-verification.md#route-slice-live-result-2026-11-20). 2026-12-31: the matrix was compared with the recorded runs, see "Live daemon matrix". Still open: its unticked lines, a dedicated test account, a notarized app, and macOS 15, the oldest supported version). The remaining live checks are tracked in [#149](https://github.com/vtmocanu/zeo-vpn-bar/issues/149), a condition of the first release. Issue #1 is closed; the requirements below still hold.
 - **Target:** Foundation release after 0.0.1
 
 ## Summary
@@ -468,6 +468,8 @@ ProfileStore owns the durable cleanup manifest. CredentialStore returns only ide
 
 This mandatory maintainer fixture validates signed build mechanics without claiming LaunchDaemon registration. It must run without LLDB attachment. Record the test date, macOS version, app/helper build identity, code-signing identity class, effective flags and entitlements, and sanitized result artifact.
 
+What is still open is tracked in [#149](https://github.com/vtmocanu/zeo-vpn-bar/issues/149).
+
 - Confirm the Integration build omits `get-task-allow` and every other debug trust weakening
 - Compile both build-expanded requirement strings with the public Security parser
 - Exercise a non-daemon bilateral XPC fixture: a wrong app ID or signer never reaches the listener delegate, and a wrong service ID or signer invalidates the client connection before trusted traffic
@@ -476,6 +478,8 @@ This mandatory maintainer fixture validates signed build mechanics without claim
 ### Required live daemon integration
 
 This mandatory lane was written as blocked until the app is appropriately signed and notarized for a dedicated test account with administrator approval. The 2026-10-07 decision superseded "Apple Development alone is insufficient" for local verification (results below); notarization remains required for distribution. M4, M5, and M9 remain incomplete until the remaining cases below pass. Record the test date, macOS version, app/helper signing identity class, approval state, and sanitized result artifact.
+
+What is still open is tracked in [#149](https://github.com/vtmocanu/zeo-vpn-bar/issues/149).
 
 #### Live helper lane results (2026-10-07, macOS 26.7, Apple Development, not notarized)
 

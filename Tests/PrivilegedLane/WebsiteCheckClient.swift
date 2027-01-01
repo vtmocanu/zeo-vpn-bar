@@ -106,7 +106,8 @@ struct WebsiteCheckReply: Codable, Equatable {
 }
 
 actor WebsiteCheckClient {
-    private typealias Ended = (outcome: AttemptOutcome, closed: WebsiteCheckMoment, isExact: Bool)
+    /// `end`: why its relay ended. Nil when it never had one.
+    private typealias Ended = (outcome: AttemptOutcome, closed: WebsiteCheckMoment, isExact: Bool, end: PageRelay.End?)
 
     private struct Held {
         let address: String
@@ -178,9 +179,11 @@ actor WebsiteCheckClient {
             running.append((page.address, Task {
                 let relay = OSAllocatedUnfairLock<PageRelay?>(initialState: nil)
                 let outcome = await TunnelSockets(binding: binding).ask(for: site, at: address, anchors: anchors) { mine in relay.withLock { $0 = mine } }
-                let now = WebsiteCheckMoment.now(), closed = relay.withLock { $0 }?.closed.map { now.at(steady: Int64($0 / 1_000)) }
+                let now = WebsiteCheckMoment.now(), mine = relay.withLock { $0 }
                 finished.insert(page.address)
-                return (outcome, closed ?? now, closed != nil)
+                // The request returns only after its relay ended, so nobody waits here.
+                let end = await mine?.whenOver(), closed = mine?.closed.map { now.at(steady: Int64($0 / 1_000)) }
+                return (outcome, closed ?? now, closed != nil, end)
             }))
             return WebsiteCheckReply()
         case .startHeld(let page):
@@ -256,16 +259,21 @@ actor WebsiteCheckClient {
             // The relay's own thread says when it closed, and whether it was told to.
             let end = await held.relay.whenOver()
             guard let closed = held.relay.closed.map({ told.at(steady: Int64($0 / 1_000)) }) else { throw LaneMessageError.malformedHeader }
-            let isLater = closed.steady >= told.steady, wasTold = [.stopped, .periodOver].contains(end)
-            ends.append(.init(address: held.address, closed: closed, isExact: true, wasOver: !isLater || !wasTold, result: nil))
+            let isLater = closed.steady >= told.steady
+            ends.append(.init(address: held.address, closed: closed, isExact: true, wasOver: !isLater || !Self.wasTold(end), result: nil))
         }
         for run in running {
-            let (outcome, closed, isExact) = await run.task.value, isLater = closed.steady >= told.steady
-            ends.append(.init(address: run.address, closed: closed, isExact: isExact, wasOver: !isLater || over.contains(run.address), result: Self.text(outcome)))
+            let (outcome, closed, isExact, end) = await run.task.value, isLater = closed.steady >= told.steady
+            // A server can close right after "told", and the result is "interrupted" all
+            // the same. Without a relay there is only the time to go by.
+            let wasOver = !isLater || over.contains(run.address) || end.map { !Self.wasTold($0) } ?? false
+            ends.append(.init(address: run.address, closed: closed, isExact: isExact, wasOver: wasOver, result: Self.text(outcome)))
         }
         (running, finished) = ([], [])
         return WebsiteCheckReply(isHeld: wasHeld && held?.queue.isHeld == true, told: told, ends: ends)
     }
+
+    private static func wasTold(_ end: PageRelay.End) -> Bool { [.stopped, .periodOver].contains(end) }
 
     private func profile(_ slot: Int) throws -> ProfileID {
         guard let profile = AuthAgentSetup.profiles[slot] else { throw LaneMessageError.malformedHeader }

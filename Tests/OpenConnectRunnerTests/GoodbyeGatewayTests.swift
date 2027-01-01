@@ -266,20 +266,24 @@ private final class GoodbyeGateway: @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: 4_096), pending: [UInt8] = []
         var saidGoodbye = false, nextWaits = false, canSend = sends
         var nextSeen: ContinuousClock.Instant?
-        var lastReadBegan: ContinuousClock.Instant?
+        var drainEnds: ContinuousClock.Instant?
         while true {
             // The runner has ended, so the end of its connection is here or on
             // its way: everything is read up to it. Without that, a short wait
             // that is over proves nothing, because on a busy Mac it can be over
             // before the read began.
             let isLast = isOver
-            if isLast {
+            var wait: Int32 = canSend ? 1 : 20
+            if nextWaits || isLast {
                 // All of it together has this limit, also when bytes keep coming.
-                let began = lastReadBegan ?? .now
-                lastReadBegan = began
-                guard began.duration(to: .now) < .seconds(10) else { return failed(-ETIMEDOUT) }
+                let end = drainEnds ?? .now.advanced(by: .seconds(10))
+                drainEnds = end
+                let left = ContinuousClock.now.duration(to: end) / .milliseconds(1)
+                guard left >= 1 else { return failed(-ETIMEDOUT) }
+                wait = Int32(left)
             }
-            let count = fake_gateway_data_recv(pointer, &buffer, UInt32(buffer.count), nextWaits || isLast ? 10_000 : canSend ? 1 : 20, -1)
+            let count = fake_gateway_data_recv(pointer, &buffer, UInt32(buffer.count), wait, -1)
+            if let drainEnds, ContinuousClock.now >= drainEnds { return failed(-ETIMEDOUT) }
             if count > 0 {
                 pending += buffer[..<Int(count)]
                 while let frame = nextFrame(&pending) {
@@ -296,13 +300,13 @@ private final class GoodbyeGateway: @unchecked Sendable {
                 guard count == 0 || fake_gateway_client_left(pointer) == 1 else { return failed(count) }
                 // Looked at after the end, so one that waits may have come later.
                 let endedFirst = !nextWaits && fake_gateway_wait_next_client(pointer, 0) != 0
-                let wait = nextSeen.map { $0.duration(to: .now) }
-                return note { $0.tunnelEnded = true; $0.tunnelEndedFirst = endedFirst; $0.endAfterNext = wait }
+                let after = nextSeen.map { $0.duration(to: .now) }
+                return note { $0.tunnelEnded = true; $0.tunnelEndedFirst = endedFirst; $0.endAfterNext = after }
             } else if nextWaits || isLast {
                 // Not read to its end: that says nothing about the order.
                 return failed(count)
             }
-            if canSend && !nextWaits {
+            if canSend && !nextWaits && !isLast {
                 let bytes = frame(TunnelPacket.make(1, isLate: saidGoodbye))
                 let result = fake_gateway_data_send(pointer, bytes, UInt32(bytes.count), 10_000, -1)
                 if result == 0 { if saidGoodbye { note { $0.lateSent += 1 } } } else {
@@ -767,7 +771,14 @@ enum StalledAt: CaseIterable, Sendable { case signIn, repair }
         #expect(ending.repairs == 0)
         // Nothing came after that one request.
         #expect(seen.repairs == 0 && seen.repaired == 0 && seen.logouts == 0)
-        #expect(seen.empty == 0 && seen.refusedTLS == 0 && seen.unfinished == 0)
+        #expect(seen.leftWithCookie == 0)
+        if seen.empty + seen.refusedTLS + seen.unfinished > 0 {
+            print("Connections left after the stop, \(kind): empty \(seen.empty), TLS left \(seen.refusedTLS), no request \(seen.unfinished): "
+                + ending.trace.suffix(40).joined(separator: " "))
+        }
+        #expect(seen.empty == 0)
+        #expect(seen.refusedTLS == 0)
+        #expect(seen.unfinished == 0)
         #expect(!ending.showsSecret)
     }
 }
