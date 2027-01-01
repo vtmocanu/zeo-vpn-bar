@@ -38,7 +38,13 @@ private final class Program: @unchecked Sendable {
         setsockopt(helper, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         // Before the runner starts: a read of it would fail on a descriptor
         // that does not wait for this moment.
-        if isFull { try Self.fill(runnerEnd) }
+        if isFull {
+            do { try Self.fill(runnerEnd) } catch {
+                // No runner uses them, and nobody can call `finish()`.
+                for end in ends { close(end) }
+                throw error
+            }
+        }
         let thread = Thread { [self] in
             code = OpenVPNRunnerMain.run(
                 arguments: ["runner", EngineRunnerProtocolContract.tunnelModeArgument], socket: control[1], tunnel: tunnel[1],
