@@ -9,12 +9,18 @@ import VPNCore
 /// live listener does, and keeps each connection's router.
 private final class BindingListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     let listener = NSXPCListener.anonymous()
-    private let coordinator: LeaseCoordinator
+    private let makeRouter: () -> HelperRequestRouter
+    private let gate: OpenRequestGate?
     private let lock = NSLock()
     private var accepted: [HelperRequestRouter] = []
 
-    init(coordinator: LeaseCoordinator) {
-        self.coordinator = coordinator
+    convenience init(coordinator: LeaseCoordinator, gate: OpenRequestGate? = nil) {
+        self.init(gate: gate) { HelperServiceFactory.makeRouter(sharing: coordinator) }
+    }
+
+    init(gate: OpenRequestGate?, makeRouter: @escaping () -> HelperRequestRouter) {
+        self.gate = gate
+        self.makeRouter = makeRouter
         super.init()
         listener.delegate = self
         listener.resume()
@@ -23,9 +29,9 @@ private final class BindingListener: NSObject, NSXPCListenerDelegate, @unchecked
     var routers: [HelperRequestRouter] { lock.withLock { accepted } }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-        let router = HelperServiceFactory.makeRouter(sharing: coordinator)
+        let router = makeRouter()
         lock.withLock { accepted.append(router) }
-        HelperConnectionBinding.bind(connection, router: router)
+        HelperConnectionBinding.bind(connection, router: router, gate: gate)
         return true
     }
 }
@@ -373,5 +379,192 @@ struct EngineRoutingOverConnectionTests {
             return
         }
         #expect(payload.code == .notFound)
+    }
+}
+
+// MARK: Ending after an update
+
+/// Whether the gate counts a request now. Asking ends nothing.
+private func hasOpenRequest(_ gate: OpenRequestGate) -> Bool {
+    var wasAsked = false
+    gate.endIfIdle(mayEnd: { wasAsked = true; return false }, end: {})
+    return !wasAsked
+}
+
+/// Answers only once the test lets it.
+private struct WaitingHealth: HelperHealthProviding {
+    let inside = Locked(0)
+    let release = DispatchSemaphore(value: 0)
+
+    func currentHealth() -> HealthResult {
+        inside.update { $0 += 1 }
+        release.wait()
+        return FoundationHealthProvider().currentHealth()
+    }
+}
+
+private func connect(to server: BindingListener) async throws -> NSXPCConnection {
+    let client = NSXPCConnection(listenerEndpoint: server.listener.endpoint)
+    client.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCService.self)
+    client.resume()
+    _ = try successResult(await perform(client, negotiateFrame()), .negotiate)
+    return client
+}
+
+@Suite("Helper: which requests keep it from ending")
+struct CountedRequestTests {
+    private static func healthFrame() -> Data {
+        WireEnvelopeCodec.encodeRequestFrame(
+            requestID: engineRequestID, protocolVersion: 2, operation: .health, payload: PayloadEncoders.healthRequestPayload())
+    }
+
+    @Test("a request over a real connection counts until it is answered", .timeLimit(.minutes(1)))
+    func untilAnswered() async throws {
+        let gate = OpenRequestGate(), health = WaitingHealth()
+        let server = BindingListener(gate: gate) { HelperRequestRouter(healthProvider: health) }
+        defer { server.listener.invalidate() }
+        let client = try await connect(to: server)
+        defer { client.invalidate() }
+        #expect(await eventually(timeout: .seconds(50)) { !hasOpenRequest(gate) })
+
+        async let reply = perform(client, Self.healthFrame())
+        let isInside = await eventually(timeout: .seconds(50)) { health.inside.value == 1 }
+        let counts = hasOpenRequest(gate)
+        health.release.signal()
+        #expect(isInside && counts)
+        _ = try successResult(await reply, .health)
+        #expect(await eventually(timeout: .seconds(50)) { !hasOpenRequest(gate) })
+    }
+
+    @Test("a request counts until its reply has left, not only until it was given")
+    func untilSent() {
+        let gate = OpenRequestGate(), answers = Locked(0), sent = Locked<(@Sendable () -> Void)?>(nil)
+        let export = HelperConnectionExport(router: HelperRequestRouter(), requests: ConnectionRequests(gate: gate)) { sent.set($0) }
+        export.perform(negotiateFrame()) { _, _ in answers.update { $0 += 1 } }
+        #expect(answers.value == 1 && hasOpenRequest(gate))
+        sent.value?()
+        #expect(!hasOpenRequest(gate))
+    }
+
+    /// The handler holds the router's lock, which the end of the connection
+    /// waits for. So here the end always comes second; the other order is in
+    /// `endedWhileHandled`.
+    @Test("a request whose app goes away while it is handled is counted down in the end", .timeLimit(.minutes(1)))
+    func appGone() async throws {
+        let gate = OpenRequestGate(), health = WaitingHealth()
+        let server = BindingListener(gate: gate) { HelperRequestRouter(healthProvider: health) }
+        defer { server.listener.invalidate() }
+        let client = try await connect(to: server)
+
+        async let reply = perform(client, Self.healthFrame())
+        let isInside = await eventually(timeout: .seconds(50)) { health.inside.value == 1 }
+        client.invalidate()
+        let counts = hasOpenRequest(gate)
+        health.release.signal()
+        #expect(isInside && counts)
+        #expect(await reply == nil)
+        #expect(await eventually(timeout: .seconds(50)) { !hasOpenRequest(gate) })
+    }
+
+    @Test("a reply that never leaves stops counting when the connection ends, and only once")
+    func replyNeverLeft() throws {
+        let gate = OpenRequestGate(), requests = ConnectionRequests(gate: gate)
+        let entry = try #require(requests.begin())
+        requests.answered(entry)
+        #expect(hasOpenRequest(gate))
+        requests.connectionEnded()
+        #expect(!hasOpenRequest(gate))
+        // It leaves after all, while another connection's request is open.
+        let other = try #require(gate.enter())
+        requests.sent(entry)
+        requests.connectionEnded()
+        #expect(hasOpenRequest(gate))
+        other.leave()
+        #expect(!hasOpenRequest(gate))
+    }
+
+    @Test("what the end of a connection asks of the helper counts until it is done, and is not begun once the helper is ending")
+    func endCounts() {
+        let gate = OpenRequestGate(), requests = ConnectionRequests(gate: gate)
+        var counted: [Bool] = []
+        requests.connectionEnded { counted.append(hasOpenRequest(gate)) }
+        #expect(counted == [true] && !hasOpenRequest(gate))
+        #expect(gate.endIfIdle(mayEnd: { true }, end: {}))
+        requests.connectionEnded { counted.append(false) }
+        #expect(counted == [true])
+    }
+
+    @Test("the end of the connection does not count down a request that is being handled")
+    func endedWhileHandled() throws {
+        let gate = OpenRequestGate(), requests = ConnectionRequests(gate: gate)
+        let entry = try #require(requests.begin())
+        requests.connectionEnded()
+        #expect(hasOpenRequest(gate))
+        requests.answered(entry)
+        #expect(!hasOpenRequest(gate))
+    }
+
+    @Test("once the helper is ending, a request is neither handled nor answered")
+    func afterTheEnd() {
+        let gate = OpenRequestGate(), health = WaitingHealth(), answers = Locked(0)
+        let export = HelperConnectionExport(router: HelperRequestRouter(healthProvider: health), requests: ConnectionRequests(gate: gate))
+        export.perform(negotiateFrame()) { _, _ in answers.update { $0 += 1 } }
+        #expect(answers.value == 1)
+        #expect(gate.endIfIdle(mayEnd: { true }, end: {}), "a call outside a connection has nothing to wait for")
+        health.release.signal()
+        export.perform(Self.healthFrame()) { _, _ in answers.update { $0 += 1 } }
+        #expect(answers.value == 1 && health.inside.value == 0)
+    }
+}
+
+@Suite("Helper: it ends after an update, put together as the daemon does it")
+struct HelperUpdateWatchTests {
+    @Test("a new app in place of the old one ends it, but only once its app is gone and the new one is complete", .timeLimit(.minutes(1)))
+    func endToEnd() async throws {
+        let app = try ReplacementBundleCheckTests.App()
+        // Keeps the old file's inode in use, as the running program does.
+        let running = try FileHandle(forReadingFrom: app.helper)
+        defer { try? running.close() }
+        let watch = try #require(HelperUpdateWatch(path: app.helper.path))
+        let check = try #require(ReplacementBundleCheck(
+            helperPath: watch.path, appRequirement: "identifier \"com.example.zeo-test\"",
+            helperRequirement: "identifier \"\(PeerCodeSigningRequirements.helperIdentifier)\""))
+        let sandbox = try LeaseStoreSandbox(), coordinator = sandbox.coordinator()
+        let clock = Locked(ContinuousClock.now), ends = Locked(0)
+        let exit = watch.makeExit(check: check, coordinator: coordinator, now: { clock.value }, end: { ends.update { $0 += 1 } })
+        let server = BindingListener(coordinator: coordinator, gate: watch.gate)
+        defer { server.listener.invalidate() }
+        let client = try await connect(to: server)
+        let create = WireEnvelopeCodec.encodeRequestFrame(
+            requestID: engineRequestID, protocolVersion: 2, operation: .leaseCreate, payload: createPayload(profileA, operationID(1)))
+        _ = try successResult(await perform(client, create), .leaseCreate)
+        clock.update { $0 = $0.advanced(by: .seconds(60)) }
+        #expect(exit.step() == .original)
+
+        // The new helper's file comes first, the rest of the app later.
+        let next = app.folder.appendingPathComponent("next")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/false"), to: next)
+        try app.sign(next, PeerCodeSigningRequirements.helperIdentifier)
+        try #require(rename(next.path, app.helper.path) == 0)
+        #expect(exit.step() == .waitingForApp)
+        clock.update { $0 = $0.advanced(by: HelperUpdateWatch.settleTime) }
+        #expect(exit.step() == .waitingForWork, "its app still has a lease")
+        _ = try successResult(await perform(client, negotiateFrame()), .negotiate)
+
+        client.invalidate()
+        #expect(await eventually(timeout: .seconds(50)) { coordinator.hasNothingToLose() })
+        #expect(exit.step() == .waitingForApp, "the app is not complete")
+        #expect(ends.value == 0)
+        try app.sign(app.bundle, "com.example.zeo-test")
+        clock.update { $0 = $0.advanced(by: ReplacedHelperExit.firstRecheck) }
+        #expect(await eventually(timeout: .seconds(50)) { exit.step() == .ended })
+        #expect(ends.value == 1)
+        #expect(watch.gate.enter() == nil)
+    }
+
+    @Test("without a known file of its own it never ends itself")
+    func unknownFile() {
+        #expect(HelperUpdateWatch(path: nil) == nil)
+        #expect(HelperUpdateWatch(path: "/nonexistent/helper") == nil)
     }
 }

@@ -872,7 +872,7 @@ private final class DNSFixture: @unchecked Sendable {
     /// A VPN's entry that macOS does not render goes after 10 seconds, so a test
     /// with two VPNs names the second one's (`renderedForSecond`) as well.
     init(alsoRendered: [String] = [], renderedForSecond: [String] = [], body: ((String) -> String)? = nil, reapTimeout: Duration = .seconds(10), withholdKill: Bool = false,
-         routeCheckInterval: Duration? = nil, networkApplyTimeout: Duration? = nil) throws {
+         routeCheckInterval: Duration? = nil, networkApplyTimeout: Duration? = nil, scheduler: (any EngineScheduler)? = nil) throws {
         directory = TestFolders.run.appendingPathComponent("zeo-dns-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let more = alsoRendered.map { ($0, "198.51.100.53") } + renderedForSecond.map { ($0, "203.0.113.153") }
@@ -921,6 +921,7 @@ private final class DNSFixture: @unchecked Sendable {
         let offset = clockOffset, onNow = self.onNow, wallOffset = self.wallOffset
         fixture = try EngineFixture(configure: { environment in
             if let routeCheckInterval { environment.routeCheckInterval = routeCheckInterval }
+            if let scheduler { environment.scheduler = scheduler }
             environment.now = {
                 onNow.value?()
                 return ContinuousClock.now + offset.value
@@ -1654,6 +1655,8 @@ struct RouteSliceScopedDNSTests {
         #expect(await eventually(timeout: .seconds(20)) { rig.store.keys.isEmpty && rig.table.rows.isEmpty })
         try await Task.sleep(for: .milliseconds(1_500))
         #expect(try rig.fixture.journalEngine(lease) != nil)
+        // The driver is still there, so the helper must not end.
+        #expect(!rig.fixture.supervisor.isIdle)
         let first = send(rig.fixture.coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))
         #expect(errorCode(first) == .internalFailure)
         try await Task.sleep(for: .milliseconds(1_500))
@@ -1662,6 +1665,7 @@ struct RouteSliceScopedDNSTests {
         #expect(kill(try #require(pid_t(text)), SIGKILL) == 0)
         _ = send(rig.fixture.coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+        #expect(await eventually { rig.fixture.supervisor.isIdle })
     }
 
     @Test("a stop seen before the first guard write: nothing is written, the attempt ends cleanly")
@@ -2399,6 +2403,10 @@ struct RouteSliceScopedDNSTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(rig.store.keys.count == 1 && rig.table.rows.count == 1 && staging.heldGenerations == 1)
         #expect(try rig.fixture.journalEngine(lease)?.network?.resolvers?.count == 1)
+        let supervisor = rig.fixture.supervisor, idleDuringRelease = Locked<[Bool]>([])
+        #expect(!supervisor.isIdle)
+        // Asked from inside the release, which also shows that no lock is held.
+        staging.onRelease.set { idleDuringRelease.update { $0.append(supervisor.isIdle) } }
         let text = try String(contentsOfFile: pidPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         let pid = try #require(pid_t(text))
         #expect(kill(pid, SIGKILL) == 0)
@@ -2406,8 +2414,10 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
         // The staged runner is released once, by whichever path cleared the record.
         #expect(await eventually { staging.heldGenerations == 0 })
+        #expect(await eventually { supervisor.isIdle })
         try await Task.sleep(for: .milliseconds(200))
         #expect(staging.heldGenerations == 0)
+        #expect(idleDuringRelease.value == [false])
     }
 }
 
@@ -3126,6 +3136,49 @@ struct RouteSliceNamesWhileConnectedTests {
         #expect(await eventually { rig.status(lease)?.engineState == .exited })
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
         #expect(rig.status(lease)?.network?.dnsLastStart == nil && adds(rig) == 0 && rig.table.installs == 0)
+    }
+
+    @Test("a start that gets its turn only after its engine is gone keeps the helper from ending until then")
+    func outlivesItsEngine() async throws {
+        let scheduler = HoldingScheduler(), rig = try DNSFixture(scheduler: scheduler), supervisor = rig.fixture.supervisor
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        let digest = try waiting(rig, lease)
+        scheduler.hold()
+        #expect(approve(rig, lease, digest) == .starting)
+        scheduler.letPass()
+        #expect(scheduler.heldCount == 1)
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { rig.status(lease)?.engineState == .exited && (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+        // Long enough for whatever else the teardown still had to do.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!supervisor.isIdle)
+        scheduler.release()
+        #expect(await eventually { supervisor.isIdle })
+        #expect(adds(rig) == 0 && rig.table.installs == 0 && rig.serverHostAdds == 0)
+    }
+
+    /// Its teardown waits for the network section, which the look holds.
+    @Test("a look at the routes that is under way keeps the helper from ending, also when its VPN stops meanwhile")
+    func lookUnderWay() async throws {
+        let rig = try DNSFixture(routeCheckInterval: .milliseconds(20)), supervisor = rig.fixture.supervisor
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.engineState == .up })
+        let isInside = Locked(false), release = DispatchSemaphore(value: 0)
+        // Also when the test ends early: the look would wait for good.
+        defer { release.signal() }
+        // The double runs this once, so the teardown's own reads do not wait.
+        rig.fixture.harness.snapshot.afterAttachedRead = {
+            isInside.set(true)
+            release.wait()
+        }
+        #expect(await eventually { isInside.value })
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        // Long enough for all of the teardown that does not need the section.
+        try await Task.sleep(for: .milliseconds(300))
+        let wasIdle = supervisor.isIdle
+        release.signal()
+        #expect(!wasIdle)
+        #expect(await eventually { supervisor.isIdle && (try? rig.fixture.journalEngine(lease)) == .some(nil) })
     }
 
     @Test("a stop during the start, before its first write or after its last: nothing stays, and no end is told", arguments: [false, true], Kind.allCases)
