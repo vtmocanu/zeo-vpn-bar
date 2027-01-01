@@ -37,6 +37,8 @@ private final class GoodbyeGateway: @unchecked Sendable {
         var logouts = 0, logoutsWithCookie = 0
         /// Connections that ended without a byte of TLS.
         var empty = 0
+        /// Those of them that were closed without a byte of anything.
+        var unsent = 0
         /// Those that began TLS and left before it was complete, and those that
         /// ended after it without a whole request.
         var refusedTLS = 0, unfinished = 0
@@ -345,7 +347,11 @@ private final class GoodbyeGateway: @unchecked Sendable {
                 let hasCookie = has(secret)
                 if hasCookie { note { $0.leftWithCookie += 1 } }
                 let hasHello = fake_gateway_saw_client_hello(pointer) == 1, hasTLS = fake_gateway_stage(pointer) > 3
-                note { if hasTLS { $0.unfinished += 1 } else if hasHello { $0.refusedTLS += 1 } else { $0.empty += 1 } }
+                let isUnsent = fake_gateway_closed_without_a_byte(pointer) == 1
+                note {
+                    if hasTLS { $0.unfinished += 1 } else if hasHello { $0.refusedTLS += 1 }
+                    else { $0.empty += 1; if isUnsent { $0.unsent += 1 } }
+                }
                 continue
             }
             if has("POST /ssl-vpn/logout.esp") {
@@ -776,12 +782,14 @@ enum StalledAt: CaseIterable, Sendable { case signIn, repair }
             print("Connections left after the stop, \(kind): empty \(seen.empty), TLS left \(seen.refusedTLS), no request \(seen.unfinished): "
                 + ending.trace.suffix(40).joined(separator: " "))
         }
-        // The library can have begun one more connection before it noticed the
-        // stop. It connects right after it has handed over the socket, and only
-        // then looks for the cancel, so the gateway may get a connection that
-        // carries nothing. The trace says so: without that there is none.
-        let begunAfterTheStop = ending.trace.contains("socket.capturedAfterCancel")
-        #expect(seen.empty <= (begunAfterTheStop ? 1 : 0))
+        // A GlobalProtect repair that fails, here by the stop, goes on to the
+        // library's sign-out, which opens a new connection. The library hands the
+        // socket over, connects and only then looks for the cancel, so the
+        // gateway may get one connection without a byte. AnyConnect opens none.
+        let taken = ending.trace.filter { $0 == "socket.capturedAfterCancel" }.count
+        let afterTheStop = ending.trace.drop { $0 != "watcher.endInput" }.contains("socket.capturedAfterCancel")
+        #expect(seen.empty <= (kind == .globalProtect && taken == 1 && afterTheStop ? 1 : 0))
+        #expect(seen.unsent == seen.empty)
         #expect(seen.refusedTLS == 0)
         #expect(seen.unfinished == 0)
         #expect(!ending.showsSecret)

@@ -19,6 +19,8 @@ int fake_gateway_client_closing(const fake_gateway *gateway);
 int fake_gateway_client_left(const fake_gateway *gateway);
 /* 1 when the connection of the last read has begun a TLS handshake. */
 int fake_gateway_saw_client_hello(const fake_gateway *gateway);
+/* 1 when the connection of the last read was closed before it sent a byte. */
+int fake_gateway_closed_without_a_byte(const fake_gateway *gateway);
 /* 0 when a connection waits to be taken, -ETIMEDOUT when none comes. Takes nothing. */
 int fake_gateway_wait_next_client(fake_gateway *gateway, int timeout_ms);
 int fake_gateway_request_contains(const fake_gateway *gateway, const char *text);
