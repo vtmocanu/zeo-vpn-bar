@@ -616,11 +616,14 @@ struct RouteSliceNetworkReportTests {
                 // 32 bytes each: every name and every byte that the list may have.
                 DNSDomain(rawValue: "s\(index + 10)\(String(repeating: "c", count: 24)).test")!
             }, moreUnusedSearchDomains: false, // one character longer than true
-            allTrafficIPv4: longest(), allTrafficIPv6: longest())
+            // Not `longest()`: an offer may not stand beside "routePrefixes".
+            // That entry takes 16 bytes with its quotes and comma, and two
+            // times "byProtocol" instead of "unclear" would give only 6.
+            allTrafficIPv4: .unclear, allTrafficIPv6: .unclear)
         let approved = try #require(DNSDomain(rawValue: "p10\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 56)).test"))
         #expect((domains + [longDomain, approved] + own).allSatisfy { $0.rawValue.utf8.count == DNSDomain.maximumBytes })
         #expect(metadata.unusedSearchDomains.reduce(0) { $0 + $1.rawValue.utf8.count } == EngineNetworkMetadata.maximumUnusedSearchDomainBytes)
-        let diagnostics = (0..<EngineWireLimits.diagnosticsMaximumLines).map { _ in EngineDiagnosticLine(rawValue: String(repeating: "\"", count: 256))! } // twice as long in JSON
+        let diagnostics = (0..<EngineWireLimits.diagnosticsMaximumLines).map { _ in EngineDiagnosticLine(rawValue: String(repeating: "\"", count: EngineDiagnosticLine.maximumBytes))! } // twice as long in JSON
         // Owner skips are the largest entries.
         let owned = (0..<EngineNetworkReport.maximumSkipped).map {
             EngineNetworkReport.Skipped.owned(prefix("2001:db8:ffff:ffff:ffff:ffff:fffd:\(String(0xf000 + $0, radix: 16))/128"), by: ownerProfile)

@@ -238,7 +238,7 @@ Field rules:
 - `engineState`: `starting`, `up`, `reconnecting`, `stopping` or `exited`. `interfaceName` matches `utun(25[6-9]|2[6-9][0-9]|[3-9][0-9]{2}|10[01][0-9]|102[0-3])` or is null.
 - `exitReason`: null (stopped by `engine.stop`) or one of `runnerUntrusted`, `interfaceUnavailable`, `identityUnavailable`, `identityFileFailed`, `launchFailed`, `pinMismatch`, `gatewayUnreachable`, `gatewayRouteUnusable`, `sessionRejected`, `invalidMetadata`, `ipChangedOnReconnect`, `engineCrashed`, `engineExited`, `helperStopped`.
 - Each operation records the protocol version that introduced it; an engine operation on a session negotiated at v1 answers `unknownOperation`. v2 adds no error code. `engine.status` and `engine.stop` verify the lease tuple first and then look up by (lease, attempt), so another lease's attempt ID answers `notFound`.
-- `diagnostics`: at most 16 strings of at most 256 bytes of printable ASCII.
+- `diagnostics`: at most 16 strings of at most 128 bytes of printable ASCII (256 until 2027-01-01; every line is a fixed text of Zeo's own, and the largest status has to fit its frame).
 
 Envelope budget for `engine.start` (encoded bytes): chunks 40,960 + passphrase 1,366 + cookie 4,096 + URL 2,048 + gateway 39 + pin 55 + three UUIDs 108 + capability 43 + keys, quotes and envelope under 1,000, a total under 50,000 of the 65,536-byte frame. Every value is escape-free by grammar. Node count is under 40, and the chunk array holds at most 10 elements.
 

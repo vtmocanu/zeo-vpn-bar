@@ -168,7 +168,7 @@ struct LiveSlotServerTests {
         let cookie = try #require(form.loginCookie)
         let complete = try #require(try exchange(harness.port, post(replyBody(username: "fixture-user", password: "fixture-password"), cookie: cookie)))
         let token = try #require(complete.sessionToken)
-        #expect(token.count == 32)
+        #expect(token.hasPrefix("zeofixturecookie") && token.count == 48)
 
         let client = try LiveTestClient(port: harness.port)
         #expect(client.peerPin == harness.server.pin)

@@ -237,7 +237,7 @@ func failedCommandPipeCreationDoesNotCloseDescriptorZero() async {
             try probe.emit(Int32(code), secret: secret)
             let line = try probe.line()
             #expect(line.rawValue == expected[code - 1])
-            #expect(line.rawValue.utf8.count <= 256)
+            #expect(line.rawValue.utf8.count <= EngineDiagnosticLine.maximumBytes)
             #expect(line.rawValue.utf8.allSatisfy { (0x20...0x7e).contains($0) })
             for forbidden in markers { #expect(!line.rawValue.contains(forbidden)) }
         }

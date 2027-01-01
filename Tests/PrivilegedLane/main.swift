@@ -305,6 +305,7 @@ func selfTest() async throws {
     try await control("only-host-rows-controls") { try LaneRoutes.onlyHostRowsControls() }
     try await control("network-seam-controls") { try RootRuntimeEnvironment.selfTest() }
     try await control("neighbour-controls") { try LaneRoutes.neighbourControls() }
+    try await control("own-address-controls") { try LaneRoutes.ownAddressControls() }
     try await control("reject-flag-controls") { try LaneRoutes.rejectFlagControls() }
     try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
     try await control("agent-status-sampler-controls") { try await AgentStatusSampler.selfTest() }

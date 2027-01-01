@@ -219,6 +219,13 @@ and R remains observable except on link-layer neighbours off any tunnel. This hi
 other flag-only changes on foreign host-cache rows. Their destination, gateway
 and interface remain observable. Additions/removals and every change to the test interface,
 protected destinations or default routes still fail, with planted controls.
+This Mac's own IPv6 addresses on an `en`, `awdl`, `llw` or `nan` card are the other
+exception: macOS adds and drops them by itself. Such a row is on lo0 with only the
+flags UHL or UHLI (a small `i` is ignored), no expiry and the card's hardware address,
+and `getifaddrs` shows that address on that card before or after the table is read. If
+it cannot be read, the row counts. Documentation addresses and those of any other
+interface never count as such. A changed one fails nothing and is named in a
+`route-delta` record whose site ends in `-own-addresses`.
 The optional desktop route probe calls this exact normalization. A 2026-10-05
 sample (120 snapshots, 60 seconds) recorded zero non-tunnel changed snapshots
 and one other-tunnel changed snapshot; no spurious non-tunnel change remained.

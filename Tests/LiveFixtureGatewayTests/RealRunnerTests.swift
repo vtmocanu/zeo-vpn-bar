@@ -213,7 +213,7 @@ struct LiveFixtureRealRunnerTests {
         case .failed(let code): Issue.record("auth failed with \(code)"); return
         }
         try auth.finish()
-        #expect(cookie.count == 32)
+        #expect(cookie.starts(with: "zeofixturecookie".utf8) && cookie.count == 48)
 
         let tunnel = try TunnelRun()
         try tunnel.start(port: harness.port, pin: harness.server.pin, cookie: cookie)
