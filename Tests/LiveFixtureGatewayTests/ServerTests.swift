@@ -47,6 +47,21 @@ struct LiveSlotBTests {
         #expect(harness.log.events == [.loginAccepted])
     }
 
+    @Test func aSessionCookieBeginsWithAKnownWordAndIsRandomAfterIt() throws {
+        let harness = try LiveHarness(slot: .slotB)
+        var rest: Set<String> = []
+        for _ in 0..<2 {
+            let (_, cookie) = try #require(try Self.challenge(harness))
+            let done = try #require(try exchange(harness.port, post(challengeBody(answer: "fixture-code"), cookie: cookie)))
+            let token = try #require(done.sessionToken)
+            #expect(token.hasPrefix("zeofixturecookie"))
+            rest.insert(String(token.dropFirst("zeofixturecookie".count)))
+        }
+        #expect(rest.count == 2)
+        #expect(rest.allSatisfy { $0.count == 32 && $0.allSatisfy(\.isHexDigit) })
+        #expect(harness.stop() == .requested)
+    }
+
     @Test func aWrongAnswerGetsTheFailureFormAndNoSession() throws {
         let harness = try LiveHarness(slot: .slotB)
         let (_, cookie) = try #require(try Self.challenge(harness))
