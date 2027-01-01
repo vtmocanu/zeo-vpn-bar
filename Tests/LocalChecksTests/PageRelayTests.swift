@@ -179,7 +179,10 @@ struct PageRelayTests {
         withUnsafeMutableBytes(of: &address.sun_path) { target in bytes.withUnsafeBytes { target.copyMemory(from: $0) } }
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         var on: Int32 = 1
-        try #require(setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0)
+        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            close(descriptor)
+            throw POSIXError(.EINVAL)
+        }
         var limit = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         let code = withUnsafePointer(to: &address) {
@@ -277,10 +280,10 @@ struct PageRelayTests {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
         process.arguments = ["-U", relay.path]
         (process.standardInput, process.standardOutput, process.standardError) = (input, FileHandle.nullDevice, FileHandle.nullDevice)
+        // The relay may have turned it away before the write, and then it is gone.
+        try #require(fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0)
         try process.run()
         defer { process.terminate() }
-        // The relay may have turned it away already, and then it is gone.
-        try #require(fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0)
         try? input.fileHandleForWriting.write(contentsOf: Data("stranger\r\n\r\n".utf8))
         #expect(await Self.isAdmitted(relay) == false)
         #expect(await relay.finish() == .failed)
