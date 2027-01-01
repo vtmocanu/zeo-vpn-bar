@@ -222,6 +222,35 @@ final class ConnectionTests {
         #expect(first.waitForEnd() == .stopped)
     }
 
+    /// What the report says today about a server that wants all traffic: one
+    /// wish for both families, also for a part of the addresses.
+    @Test(arguments: [
+        ([], false),
+        (["redirect-gateway def1"], true),
+        (["redirect-gateway def1 ipv6", "ifconfig-ipv6 2001:db8:ffff::2/64 2001:db8:ffff::1"], true),
+        (["redirect-gateway ipv6 !ipv4", "ifconfig-ipv6 2001:db8:ffff::2/64 2001:db8:ffff::1"], true),
+        // The tunnel has no IPv6 address, so nothing is left of it.
+        (["redirect-gateway ipv6 !ipv4"], false),
+        (["redirect-private def1"], false),
+        (["redirect-private def1", "redirect-gateway def1"], false),
+        (["route 0.0.0.0 0.0.0.0"], true),
+        (["route 0.0.0.0 128.0.0.0", "route 128.0.0.0 128.0.0.0"], true),
+        // Half of the addresses, which is no offer of everything.
+        (["route 0.0.0.0 128.0.0.0"], true),
+    ] as [([String], Bool)])
+    func aServerSaysWhetherItCarriesAllTraffic(pushed: [String], wantsAllTraffic: Bool) throws {
+        let server = try TestServer(keys, options: pushed.map { "push \"\($0)\"" })
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        let report = try #require(client.waitForConnection()?.0)
+        #expect(report.wantsAllTraffic == wantsAllTraffic)
+        #expect(report.metadata.ipv4?.address.family == .ipv4)
+        #expect(report.metadata.ipv6?.address.rawValue == (pushed.contains { $0.hasPrefix("ifconfig-ipv6") } ? "2001:db8:ffff::2" : nil))
+        #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
+        #expect(report.unreadableRoutes == 0)
+    }
+
     @Test(arguments: ["tls-auth", "tls-crypt"])
     func aControlKeyWorksAndAWrongOneGetsNoAnswer(kind: String) throws {
         let server = try TestServer(keys, options: [kind == "tls-auth" ? "tls-auth control.key 0" : "tls-crypt control.key"])
