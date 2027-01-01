@@ -431,7 +431,7 @@ struct PopoverRenderTests {
         // The gateway's other names: one ticked, one each with a warning and a reason.
         let attempt = AttemptID()
         var sent = RuntimeConnectionDetails(attemptID: attempt)
-        sent.metadata = try OfferedNamesTests.metadata(["work.example.com", "branch.example.net", "co.uk", "vpn.first.example"], more: true)
+        sent.metadata = try OfferedNamesTests.metadata(["work.example.com", "branch.example.net", "co.uk", "vpn.first.example"])
         h.model.runtimeStates[profile.id] = .connected(attempt)
         h.model.connectionDetails[profile.id] = sent
         let offered = editor()
