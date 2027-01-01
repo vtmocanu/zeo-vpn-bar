@@ -151,9 +151,10 @@ extension NetworkOwnership.Table {
         return result
     }
 
-    /// Prunes what earlier removals left open, for every attempt here.
-    func pruneRemoved(facts: NetworkOwnership.ReleaseFacts) {
-        for holder in attempts { _ = NetworkOwnership.pruneRemoved(holder: holder, facts: facts) }
+    /// Prunes what earlier removals left open, for every attempt here and for
+    /// `leaving`, which a first release took out already.
+    func pruneRemoved(facts: NetworkOwnership.ReleaseFacts, leaving: NetworkOwnership.Attempt? = nil) {
+        for holder in attempts.union([leaving].compactMap { $0 }) { _ = NetworkOwnership.pruneRemoved(holder: holder, facts: facts) }
     }
 }
 

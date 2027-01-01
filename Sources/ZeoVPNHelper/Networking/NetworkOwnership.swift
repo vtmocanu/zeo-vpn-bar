@@ -655,7 +655,7 @@ extension NetworkOwnership.Table {
         // stale: it changes nothing here.
         if let held = attempt(of: leaseID), held != attemptID { return .init(clean: false, takeovers: []) }
         let ledger = facts.ledger
-        pruneRemoved(facts: facts)
+        pruneRemoved(facts: facts, leaving: .init(leaseID: leaseID, attemptID: attemptID))
         let records = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID)
         // The releasing lease, connected or still connecting.
         let connected = lease(leaseID)

@@ -823,7 +823,14 @@ struct NetworkReleaseExecutorTests {
         #expect(outcome == .init(clean: false, takeovers: []))
         #expect(rig.journaled(a).compactMap(\.request) == [hostProtection("198.51.100.10")])
         #expect(rig.journaled(b).compactMap(\.request) == [hostProtection("203.0.113.53")])
-        #expect(rig.routes.rows.contains(RouteTableDouble.row(for: hostProtection("198.51.100.10"))))
+        let left = RouteTableDouble.row(for: hostProtection("198.51.100.10"))
+        #expect(rig.routes.rows.contains(left))
+        // A retry while B stays: nothing as long as the row stands, clean once it has gone.
+        let kept = rig.journaled(b)
+        #expect(!rig.release(a, attempt: rig.attemptID(a)).clean && rig.routes.rows.contains(left))
+        rig.routes.drop(left)
+        #expect(rig.release(a, attempt: rig.attemptID(a)).clean && rig.journaled(a).isEmpty)
+        #expect(rig.journaled(b) == kept && rig.network.snapshot.leases.map(\.leaseID) == [b.id])
     }
 
     @Test("a delete without an answer, and then a row like ours from somebody else: it is never deleted; its record goes once the key is empty")
