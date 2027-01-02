@@ -90,6 +90,18 @@ private final class GoodbyeFixture {
     #expect(fixture.control.hasBegunGoodbye)
 }
 
+/// Nobody reads the channel after the stop: its end neither forces anything
+/// nor keeps the limit from coming.
+@Test(arguments: [false, true]) func aHelperThatEndsAfterTheStopChangesNothingOfTheLimit(isShort: Bool) throws {
+    let fixture = try GoodbyeFixture(limit: isShort ? .milliseconds(200) : .seconds(600))
+    let gateway = try fixture.connect()
+    fixture.control.setStanding(true)
+    try fixture.stop()
+    #expect(shutdown(fixture.helper, SHUT_RDWR) == 0)
+    #expect(fixture.control.hasBegunGoodbye)
+    #expect(fixture.isShut(gateway, within: isShort ? 10_000 : 200) == isShort)
+}
+
 @Test func aStopWithoutAStandingConnectionIsForcedAtOnce() throws {
     let fixture = try GoodbyeFixture(limit: .seconds(600))
     let gateway = try fixture.connect()
@@ -106,6 +118,28 @@ private final class GoodbyeFixture {
     try fixture.stop()
     #expect(!fixture.control.hasBegunGoodbye)
     #expect(fixture.isShut(gateway, within: 10_000))
+}
+
+/// The pause has been taken, and the reconnect that follows has not begun.
+@Test func aStopAfterATakenPauseIsForcedAtOnce() throws {
+    let fixture = try GoodbyeFixture(limit: .seconds(600))
+    let gateway = try fixture.connect()
+    fixture.control.setStanding(true)
+    fixture.control.pause { true }
+    #expect(fixture.control.takePause() != nil)
+    try fixture.stop()
+    #expect(!fixture.control.hasBegunGoodbye)
+    #expect(fixture.isShut(gateway, within: 10_000))
+}
+
+/// Looking for a pause that nobody asked for changes nothing.
+@Test func aStopWithoutAPauseStillSaysGoodbye() throws {
+    let fixture = try GoodbyeFixture(limit: .seconds(600))
+    _ = try fixture.connect()
+    fixture.control.setStanding(true)
+    #expect(fixture.control.takePause() == nil)
+    try fixture.stop()
+    #expect(fixture.control.hasBegunGoodbye)
 }
 
 /// GlobalProtect signs out on a new connection; AnyConnect opens one only to

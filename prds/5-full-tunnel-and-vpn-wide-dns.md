@@ -3,7 +3,7 @@
 - **Issue:** [#5](https://github.com/vtmocanu/zeo-vpn-bar/issues/5)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** Medium
-- **Status:** Draft, compared with the code on 2027-01-01: see "What is there already". One choice for the whole app instead of a switch in each profile (2026-12-30). The user's four decisions are recorded. No code of this PRD is written; tests for the measurement (M1) are, and have not run.
+- **Status:** Draft, compared with the code on 2027-01-01: see "What is there already". One choice for the whole app instead of a switch in each profile (2026-12-30). The user's four decisions are recorded. M0's text and M2a's offer are in the code since 2027-01-01, not yet proven on a Mac with a server, so neither box is ticked; nothing of this PRD changes a route. Tests for the measurement (M1) are written and have not run.
 - **Depends on:** PRD #4. Its routing parts are in every build since 2027-01-01. Each milestone below names what it still waits for, so PRD #4 need not be finished first.
 - **Related:** PRD #53 (checks bound to a tunnel), PRD #47 (automatic reconnect), and the OpenVPN engine, whose servers often offer to carry all traffic.
 
@@ -42,7 +42,7 @@ Compared with `main` on 2027-01-01, by reading.
 | Reject routes | Only to add and delete one for a pair of IPv4 addresses (`/31`, unscoped, on the loopback interface), for DNS. The helper's route writer refuses every other one | For IPv6 from M2b on, for both halves of IPv4 with M3, with a record in the journal. An older helper refuses a journal that it does not know, so the way back to an older version needs a look |
 | Excludes | Cut out of the VPN's own routes | Routes of their own on the physical path |
 | Routes that the user leaves out | Yes, and a VPN is ended when one of its routes covers such a range | **New: together, the four quarter routes of a family overlap every such range of that family, so this check would end the chosen VPN**, also when a more specific route takes the traffic elsewhere. They must count as excludes here, and the check itself has to change (M2d) |
-| The server's offer as a fact | No. The report shows only routes that were left out. OpenVPN's runner has a wish for all traffic, which is also set for half of the addresses | For each family: explicit, by the protocol, none, unclear |
+| The server's offer as a fact | Yes for each family since 2027-01-01 (M2a), in the app's details. Nothing acts on it. OpenVPN's runner also keeps its wish for all traffic, which is set for half of the addresses too | For each family: explicit, by the protocol, none, unclear |
 | A request through the tunnel before the traffic moves | Sockets bound to a tunnel, for a VPN's own checks, IPv4 only | A route for bound sockets only. Those checks are skipped when other programs reach the address another way. That is the usual case before the switch, so this test needs a rule of its own |
 | Notifications, app-wide settings, automatic reconnect | Yes | The new texts and the choice |
 

@@ -106,7 +106,8 @@ struct LoginConnectPlan: Equatable, Sendable {
         return waiting.isEmpty ? .finished([]) : .wait(until: deadline)
     }
 
-    /// The runtime refused the start because cleanup is still owed: it waits
+    /// The start did not happen, because cleanup is still owed or the network
+    /// has gone: it waits
     /// again, first in line, for the rest of its time.
     mutating func putBack(_ profileID: ProfileID) {
         guard running == profileID else { return }

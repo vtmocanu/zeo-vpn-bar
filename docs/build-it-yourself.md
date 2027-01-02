@@ -112,6 +112,19 @@ If the old app is deleted first, its helper can stay registered with macOS and k
 
 Removing the helper keeps its records in `/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper`.
 
+## Build with a changed library
+
+The runner links OpenConnect, GnuTLS, nettle, GMP and libtasn1 as static libraries that the build makes from source ([the list with versions and licences](../ThirdParty/LICENSES.md)). To use your own version of one of them, for example with a fix, you build from a commit of your own on top of `main`. Read your change as carefully as the code: what you build runs in part as the system administrator (root). These steps follow from the build script and have not been tried:
+
+1. Pack your changed source again under the file name of the original, with the same top folder, for example `gnutls-3.8.13.tar.xz` with the folder `gnutls-3.8.13`. Leave the library's licence files as they are; the build compares them.
+2. Keep your file somewhere of your own, and put a copy in `~/Library/Caches/zeo-vpn-bar/openconnect/sources/`, in place of the downloaded one, right before you build. Create the folder if it is not there yet. Every copy of the repository on your account shares this folder.
+3. In [ThirdParty/openconnect-stack.pins](../ThirdParty/openconnect-stack.pins), replace the SHA-256 in that library's line with the one of your file (`shasum -a 256 FILE`). Leave the rest of the line.
+4. Commit the change. The app is built from a commit, not from the files in your folder.
+5. [Build](#4-build) and [install](#5-install) as above. A changed line makes the build build all the libraries again, which takes as long as the first build, unless it has built exactly this state before.
+6. Delete your copy from that folder, so that a build of the unchanged source downloads the original again.
+
+When the file in that folder does not match the line, a build that needs it deletes it and stops; that also happens to your file when you build an unchanged copy of the repository. When the folder has no file of that name, the build downloads the original, which does not match your line.
+
 ## Every 7 days, and to update
 
 Remove the helper **before** the 7 days end, while the app still starts. Step 3 shows the date. Then:
