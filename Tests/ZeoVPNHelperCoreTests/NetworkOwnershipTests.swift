@@ -939,6 +939,8 @@ struct NetworkReleaseExecutorTests {
         #expect(rig.journaled(a) == [tracked[1]] && rig.network.snapshot.view.protections.isEmpty)
         rig.routes.drop(RouteTableDouble.row(for: tracked[1].request!))
         #expect(rig.release(a, attempt: rig.attemptID(a)).clean && rig.journaled(a).isEmpty)
+        // As the supervisor does after a clean release: until then no VPN is admitted.
+        #expect(rig.fixture.coordinator.clearEngine(leaseID: a.id, attemptID: rig.attemptID(a), quarantining: nil))
         let c = try rig.lease(3, profileC)
         #expect(try rig.connect(c, .init(v4: ["198.51.100.0/25"])).installed == [link("198.51.100.0/25", c)])
         #expect(rig.journaled(c).compactMap(\.request) == [hostProtection("198.51.100.53")])
@@ -1176,12 +1178,13 @@ struct NetworkReleaseExecutorTests {
         #expect(rig.network.snapshot.view.tunnelRoutes.isEmpty)
     }
 
-    @Test("beside other leases, a record the table does not track is kept, fail closed")
+    @Test("beside other leases, a record the table does not track is kept while its route stands, fail closed")
     func untrackedRecordKept() throws {
         let (rig, a, _) = try sharedResolver()
         let stray = Route(destination: "203.0.113.99/32", gatewayKind: .address, gateway: "192.0.2.1", gatewayIndex: nil, gatewayScope: 0,
                           interfaceIndex: 4, scoped: false, phase: .intent)
         #expect(rig.fixture.coordinator.updateProtectionRoutes(leaseID: a.id, attemptID: rig.attemptID(a), routes: rig.journaled(a) + [stray]))
+        try rig.routes.add(#require(stray.request))
         let mark = rig.routes.operations.count
         #expect(try rig.release(a) == .init(clean: false, takeovers: []))
         #expect(rig.journaled(a).count == 3 && deletes(rig.routes, from: mark).count == 2)
