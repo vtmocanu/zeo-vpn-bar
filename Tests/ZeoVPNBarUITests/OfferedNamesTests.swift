@@ -37,6 +37,13 @@ struct OfferedNamesTests {
         #expect(full.isCut && full.selectable.count == 32)
     }
 
+    @Test("Select All takes no name that lies below another one it takes")
+    func selectAllBelow() throws {
+        let shown = try Self.display(["a.parent.example", "parent.example", "other.example"], own: (0..<30).map { "n\($0).test" })
+        #expect(shown.selectable.map(\.rawValue) == ["parent.example", "other.example"])
+        #expect(shown.rows.allSatisfy(\.canChange))
+    }
+
     @Test("a name that the next connection has anyway, or that cannot be added, has the reason and no tick")
     func reasons() throws {
         func note(_ name: String, own: [String] = [], split: [String] = [], usesNames: Bool = true) throws -> String? {

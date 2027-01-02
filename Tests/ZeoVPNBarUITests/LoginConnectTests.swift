@@ -37,8 +37,15 @@ private final class FakeNetworkPath: @unchecked Sendable {
     private let lock = NSLock()
     private var usable: Bool
     init(_ usable: Bool) { self.usable = usable }
+    private var asked: (@Sendable () -> Void)?
     func set(_ value: Bool) { lock.withLock { usable = value } }
-    var isUsable: Bool { lock.withLock { usable } }
+    /// Runs at the next question, before its answer.
+    func onNextQuestion(_ body: @escaping @Sendable () -> Void) { lock.withLock { asked = body } }
+    var isUsable: Bool {
+        let body = lock.withLock { defer { asked = nil }; return asked }
+        body?()
+        return lock.withLock { usable }
+    }
 }
 
 /// PRD #54: connecting at login through the real model, runtime and store,
@@ -164,6 +171,20 @@ struct LoginConnectTests {
         #expect(w.attempts(w.a) == 0 && w.attempts(w.b) == 0)
     }
 
+    @Test("the login item turned off in System Settings after the plan's look starts nothing")
+    func itemOffBeforeTheStart() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        let item = w.item
+        // The plan asks about the network after it has read the login item.
+        w.network.onNextQuestion { item.set(.off) }
+        w.login()
+        #expect(await eventually { w.model.loginItemStatus == .off })
+        await w.pass(2)
+        await Self.settle()
+        #expect(w.attempts(w.a) == 0 && w.attempts(w.b) == 0)
+    }
+
     @Test("stop() returns only after a recover that was asked for a login")
     func stopWaitsForTheRecover() async throws {
         let w = try await Self.world()
@@ -173,12 +194,13 @@ struct LoginConnectTests {
         defer { hold.release() }
         w.h.rig.helper.holdNextRecover { await hold.sleep(.zero) }
         w.login()
-        #expect(await eventually { Self.recovers(w) == before + 1 })
+        #expect(await eventually { hold.requested.count == 1 && Self.recovers(w) == before + 1 })
         var stopped = false
         let stop = Task {
             await w.model.stop()
             stopped = true
         }
+        #expect(await eventually { w.model.isStopped })
         await Self.settle()
         #expect(!stopped)
         hold.release()
@@ -311,7 +333,7 @@ struct LoginConnectTests {
         // The held one answers late, with that failure.
         w.h.rig.helper.holdNextRecover { await hold.sleep(.zero) }
         w.login()
-        #expect(await eventually { Self.recovers(w) == before + 1 })
+        #expect(await eventually { hold.requested.count == 1 && Self.recovers(w) == before + 1 })
         w.h.rig.helper.setReleaseReply(.removed)
         switch action {
         case .connect:

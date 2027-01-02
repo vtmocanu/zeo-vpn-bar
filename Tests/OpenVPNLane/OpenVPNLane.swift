@@ -46,8 +46,7 @@ enum OpenVPNLane {
                 exit(EX_CONFIG)
             }
             for await line in lines { say(await proof.answer(line)) }
-            await proof.end()
-            exit(EX_OK)
+            exit(await proof.end() ? EX_OK : EX_SOFTWARE)
         }
         dispatchMain()
     }
@@ -234,7 +233,14 @@ actor OpenVPNProof {
         }
     }
 
-    func end() async { _ = await disconnect([openVPN, silent, other]) }
+    /// False while a connection of this run still owes cleanup.
+    func end() async -> Bool {
+        _ = await disconnect([openVPN, silent, other])
+        for id in [openVPN, silent, other] {
+            if case .cleanupPending = await coordinator.state(of: id) { return false }
+        }
+        return true
+    }
 
     /// The first request after the helper ended fails, because it goes over the
     /// connection that died with it.

@@ -49,15 +49,18 @@ struct OpenRequestGateTests {
     @Test("a request that comes during the check waits for its answer", arguments: [false, true])
     func waitsForTheCheck(ends: Bool) {
         let gate = OpenRequestGate()
-        let entered = DispatchSemaphore(value: 0)
+        let arrived = DispatchSemaphore(value: 0), entered = DispatchSemaphore(value: 0)
         let admitted = Locked<Bool?>(nil)
         let ended = gate.endIfIdle(mayEnd: {
             Thread {
+                arrived.signal()
                 let entry = gate.enter()
                 admitted.set(entry != nil)
                 entry?.leave()
                 entered.signal()
             }.start()
+            // A thread that starts late would look like one that waits.
+            #expect(arrived.wait(timeout: .now() + 10) == .success)
             // The check holds the gate, so the request cannot get past it.
             #expect(entered.wait(timeout: .now() + 0.2) == .timedOut)
             return ends

@@ -147,6 +147,9 @@ extension AppModel {
         let attemptID = AttemptID()
         guard let permit = reconnect.requestLoginStart(profileID, attemptID) else { return }
         Task {
+            // System Settings can have changed since the loop's read. Off
+            // withdraws this start, and its permit with it.
+            await refreshLoginItem()
             let start = await startAttempt(
                 profileID, promptingFor: [], attemptID: attemptID, permit: permit, automatic: true, before: deadline
             )
