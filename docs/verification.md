@@ -631,6 +631,36 @@ the port and pin from its readiness line.
 | C | IPv4 loopback, port 18445 | username and password, then the code `first-code`, then a second question with the code `second-code` | 203.0.113.17/28, split-include 203.0.113.16/28 |
 | D | IPv4 loopback, port 18446 | username and password, then a list, where only "Fixture message" is accepted, and the code `fixture-code` | 203.0.113.33/28, split-include 203.0.113.32/28 |
 
+### Slot with a client certificate
+
+`--serve-live-certificate DIR` serves one slot, E, on IPv4 loopback, port
+18447. It asks for a client certificate, then for the username and password of
+slot A, and pushes 203.0.113.49/28 with split-include 203.0.113.48/28. The only
+option is `--stop-on-eof`. The lines are of the same kinds, and the ones below.
+
+It accepts one certificate: `slot-e-client.pem` in the state directory (mode
+0600), without its private key. Without that file the start is refused with
+status 78. Make the certificate and its key for the run in another private
+directory, and copy only the certificate:
+
+```bash
+umask 077
+KEYS="$(mktemp -d)"
+/usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=client.example.com \
+    -keyout "$KEYS/client-key.pem" -out "$KEYS/client.pem"
+/usr/bin/openssl pkcs12 -export -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES \
+    -inkey "$KEYS/client-key.pem" -in "$KEYS/client.pem" -out "$KEYS/client.p12"
+cp "$KEYS/client.pem" DIR/slot-e-client.pem
+```
+
+Import `client.p12` in the app. After the run, delete that directory and
+`slot-e-client.pem`.
+
+For each connection with the right certificate, the slot prints
+`certificate-accepted` with the SHA-256 of the one that the client sent. Any
+other one ends the connection with `certificate-refused`, and none with
+`certificate-missing`. The slot never has the private key or the passphrase.
+
 ### One-time setup
 
 Start Zeo VPN Bar, then run this once from a terminal, as yourself:

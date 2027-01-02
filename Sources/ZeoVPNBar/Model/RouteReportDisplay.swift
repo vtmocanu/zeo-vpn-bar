@@ -151,7 +151,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .tooMany: "over the domain limit"
         case .serversUnreachable: "no usable server"
         case .notApproved: "not approved as a name of its own"
-        case .heldByOtherVPN: "another VPN had this name when this one connected; reconnect after the other VPN releases this name"
+        case .heldByOtherVPN: "another VPN already had this name, or one above or below it, when this one connected; to use it here, disconnect that VPN and reconnect this one"
         }
     }
 

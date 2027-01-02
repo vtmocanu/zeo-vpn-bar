@@ -89,10 +89,14 @@ struct ProfileEditorView: View {
             // cancel a certificate import that waits for its passphrase.
             ZStack {
                 ForEach(editor.tabs, id: \.self) { item in
-                    ScrollView {
-                        content(of: item)
-                            .padding(.horizontal, 28)
-                            .padding(.vertical, 22)
+                    ScrollViewReader { scroll in
+                        ScrollView {
+                            content(of: item)
+                                .padding(.horizontal, 28)
+                                .padding(.vertical, 22)
+                        }
+                        // Many routes can stand above the names.
+                        .onAppear { if item == .routes, editor.opensAtNames { scroll.scrollTo(Self.names, anchor: .top) } }
                     }
                     .opacity(item == tab ? 1 : 0)
                     // Nothing changes under a running import or save.
@@ -190,6 +194,8 @@ struct ProfileEditorView: View {
 
     // MARK: Tabs
 
+    private static let names = "names"
+
     @ViewBuilder
     private func content(of item: ProfileEditorTab) -> some View {
         switch item {
@@ -198,7 +204,7 @@ struct ProfileEditorView: View {
         case .routes:
             VStack(alignment: .leading, spacing: 22) {
                 LeftOutRoutesSection(editor: editor)
-                AddedNamesSection(editor: editor)
+                AddedNamesSection(editor: editor).id(Self.names)
                 OwnServersSection(editor: editor)
             }
         case .checks: EditorChecksTab(editor: editor)
@@ -247,6 +253,13 @@ struct ProfileEditorView: View {
                 Toggle("Start a new connection automatically if this one ends", isOn: $editor.reconnectAutomatically)
                 EditorNote(Self.reconnectNote)
             }
+            if editor.offersConnectAtLogin {
+                EditorGroup(title: "At login") {
+                    Toggle("Connect when I log in to this Mac", isOn: $editor.connectAtLogin)
+                        .disabled(!editor.canChangeConnectAtLogin)
+                    EditorNote(editor.canChangeConnectAtLogin ? Self.loginNote : Self.loginItemNote)
+                }
+            }
         }
     }
 
@@ -266,6 +279,16 @@ struct ProfileEditorView: View {
             }
         }
     }
+
+    static let loginItemNote = "Turn on \"Open Zeo VPN Bar when I log in\" in Settings first."
+    static let loginNote: String = {
+        let start = "Starts once the helper is ready, one VPN after the other. "
+        #if ZEOVPN_ROUTE_SLICE
+        return start + "It can ask for your password or send a sign-in request to your phone, and it changes routes and DNS without anyone at the Mac."
+        #else
+        return start + "It can ask for your password or send a sign-in request to your phone."
+        #endif
+    }()
 
     /// The numbers come from the policy, so the note cannot drift from it.
     static let reconnectNote = "When the network fails and the connection ends: up to \(ReconnectPolicy.maximumTries) tries with a growing pause, and a Cancel in the menu bar. "

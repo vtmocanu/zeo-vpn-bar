@@ -68,6 +68,32 @@ struct RouteSliceSessionTests {
         #expect(try negotiated(helper: [1, 2], app: [1, 2, slice, openVPN]) == 2)
     }
 
+    @Test("internet through one VPN is not offered: a well-formed request is refused with that word, and any other as everywhere")
+    func internetIsNotOffered() throws {
+        let tuple = #""attemptID":"\#(requestIDString)","capability":"\#(String(repeating: "A", count: 43))","leaseID":"\#(requestIDString)","profileID":"\#(requestIDString)""#
+        for version in [PrivilegedIPCWireContract.routeSliceProtocolVersion, PrivilegedIPCWireContract.openVPNProtocolVersion] {
+            let helper = router([1, 2, version])
+            #expect(try negotiate(helper, [version]) == version)
+            func answer(_ members: String) throws -> ResponseBody {
+                let reply = helper.handle(raw("engine.internet", "{\(tuple),\(members)}", version: version))
+                let frame = try WireEnvelopeCodec.decodeResponseFrame(#require(reply.0))
+                #expect(frame.operation == .engineInternet && frame.protocolVersion == version)
+                return frame.body
+            }
+            let rest = #""preparation":0,"testAddress":null"#
+            for members in [#""action":"on","number":1,"# + rest, #""action":"off","number":1,"# + rest,
+                            #""action":"prepare","number":1,"preparation":0,"testAddress":"192.0.2.7""#] {
+                guard case .success(let value) = try answer(members) else { Issue.record("no answer"); return }
+                #expect(try ResultPayloadDecoders.decodeEngineInternet(value) == .refused(.notOffered))
+            }
+            for (members, code) in [(#""action":"on","# + rest, PrivilegedIPCErrorCode.invalidRequest),
+                                    (#""action":"on","number":0,"# + rest, .invalidArgument)] {
+                guard case .failure(let error) = try answer(members) else { Issue.record("a bad request was answered"); return }
+                #expect(error.code == code)
+            }
+        }
+    }
+
     @Test("engine.startOpenVPN is unknown without OpenVPN, and refused by the method that carries no descriptor")
     func openVPNStartWithoutADescriptor() throws {
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion, openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
@@ -91,10 +117,10 @@ struct RouteSliceSessionTests {
         #expect(try negotiate(HelperRequestRouter(), [1, 2, slice]) == slice)
         // An older app without routes offers only v1 and v2.
         #expect(try negotiate(HelperRequestRouter(), [1, 2]) == 2)
-        // An app with an earlier version (0x7F0F, before the offers of all traffic; 0x7F0E, before the kinds and the unused search names of the metadata; 0x7F0C, before the switches for what the gateway reports; 0x7F0B, before the approval in the app; 0x7F0A, before the names the user adds; 0x7F09, M5 without engine.reconnect; 0x7F08, before both; 0x7F07, before left-out routes; 0x7F06, before the lost-route failures; 0x7F05, before the DNS hold reasons; 0x7F04, before the DNS diagnosis;
+        // An app with an earlier version (0x7F11, before the traffic could be tested first; 0x7F10, before internet through one VPN; 0x7F0F, before the offers of all traffic; 0x7F0E, before the kinds and the unused search names of the metadata; 0x7F0C, before the switches for what the gateway reports; 0x7F0B, before the approval in the app; 0x7F0A, before the names the user adds; 0x7F09, M5 without engine.reconnect; 0x7F08, before both; 0x7F07, before left-out routes; 0x7F06, before the lost-route failures; 0x7F05, before the DNS hold reasons; 0x7F04, before the DNS diagnosis;
         // 0x7F03, before the DNS plan and skips; 0x7F02, before network.dns)
         // falls to v2, as does one from a later build.
-        #expect(slice == 0x7F10)
+        #expect(slice == 0x7F12)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F02]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F03]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F04]) == 2)
@@ -109,6 +135,8 @@ struct RouteSliceSessionTests {
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0D]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0E]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0F]) == 2)
+        #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F10]) == 2)
+        #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F11]) == 2)
     }
 
     @Test("a route-slice start refuses beside a live engine of the other kind; slice engines start beside each other, nothing else beside them")

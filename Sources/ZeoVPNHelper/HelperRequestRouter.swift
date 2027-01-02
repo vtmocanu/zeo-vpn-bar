@@ -153,7 +153,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
                 return handleHealth(frame, disposition)
             case .leaseCreate, .leaseQuery, .leaseRemove, .leaseRecover,
                  .lifecycleBeginUnregister, .lifecycleCancelUnregister,
-                 .engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect,
+                 .engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect, .engineInternet,
                  .dnsApproval, .dnsApprove, .dnsWithdraw:
                 return handleGated(frame, operation: operation, disposition)
             case .error:
@@ -247,6 +247,8 @@ public final class HelperRequestRouter: @unchecked Sendable {
             return engineStop(frame, payload)
         case .engineReconnect:
             return engineReconnect(frame, payload)
+        case .engineInternet:
+            return engineInternet(frame, payload)
         case .dnsApproval, .dnsApprove, .dnsWithdraw:
             return dnsRequest(frame, operation: operation, payload)
         default:
@@ -402,6 +404,20 @@ public final class HelperRequestRouter: @unchecked Sendable {
         case .failure(let code):
             return failure(frame, operation: .engineReconnect, version: negotiatedVersion, code: code)
         }
+    }
+
+    /// Internet through one VPN (PRD #5, M2b) is not offered by any build yet:
+    /// a well-formed request is refused before anything is looked at.
+    private func engineInternet(_ frame: FrameHeader, _ payload: JSONValue) -> Data {
+        do {
+            _ = try RequestPayloadDecoders.decodeEngineInternet(payload)
+        } catch let error as CodecSemanticError {
+            return failure(frame, operation: .engineInternet, version: negotiatedVersion, code: error.code)
+        } catch {
+            return failure(frame, operation: .engineInternet, version: negotiatedVersion, code: .invalidRequest)
+        }
+        return success(frame, operation: .engineInternet, version: negotiatedVersion,
+                       result: PayloadEncoders.engineInternetResultPayload(.refused(.notOffered)))
     }
 
     /// The three requests about the user's approval of names. Which user is

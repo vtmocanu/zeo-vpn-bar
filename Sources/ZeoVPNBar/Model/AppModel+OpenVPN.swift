@@ -96,6 +96,8 @@ extension AppModel {
     }
 
     private func changeOpenVPN(_ id: ProfileID, _ change: (OpenVPNProfiles) async throws -> Void) async {
+        // Before the write, as an edit in the editor does when it opens.
+        reconnect.withdrawLoginStart(id)
         guard let openVPN = dependencies.openVPN, profileEditingBlock == nil else { return }
         do {
             try await change(openVPN)

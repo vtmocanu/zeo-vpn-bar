@@ -484,9 +484,21 @@ public actor RuntimeCoordinator {
                 includingPermanentFailures: includingPermanentFailures
             )
         }
+        try await recoverUnreferenced(profileID, unlessDeleting: false)
+    }
+
+    /// Asks the helper once more to release a live profile's leases of earlier
+    /// attempts, for a caller that no user asked. It leaves a deletion alone,
+    /// also one that begins meanwhile. Never loops.
+    public func recoverOwedLeases(profileID: ProfileID) async throws {
+        try await requireManifestReady()
+        try await recoverUnreferenced(profileID, unlessDeleting: true)
+    }
+
+    private func recoverUnreferenced(_ profileID: ProfileID, unlessDeleting: Bool) async throws {
         let intents = try await unreferencedIntents().filter { $0.profileID == profileID }
         guard !intents.isEmpty || runtimes[profileID] != nil else { return }
-        _ = await runtime(for: profileID).recoverOrphanedIntents(intents)
+        _ = await runtime(for: profileID).recoverOrphanedIntents(intents, unlessDeleting: unlessDeleting)
         await dropIfIdle(profileID)
     }
 

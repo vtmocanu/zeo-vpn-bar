@@ -281,6 +281,7 @@ extension AppModel {
 
     /// Needs no Touch ID: it only takes something away.
     func takeBackNamesApproval(_ profileID: ProfileID) async {
+        reconnect.withdrawLoginStart(profileID)
         // Before the answer: the report about the names can come first.
         namesTakenBack[profileID] = runtimeStates[profileID]?.attemptID
         let answer = await dependencies.namesApproval.takeBack(for: profileID)
