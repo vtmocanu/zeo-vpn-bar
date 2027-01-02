@@ -139,7 +139,7 @@ extension NetworkOwnership.Table {
         // the range, needs no protection; it comes back with that route. An
         // empty list of resolvers is a network in between.
         let gateways = Set(live.map { "\($0.gatewayAddress.rawValue)/\($0.gatewayAddress.bitWidth)" })
-        let limit = NetworkOwnership.removalLimit()
+        let limit = ContinuousClock.now.advanced(by: facts.removalTime)
         for deletion in isComplete ? plan.deletions : [] where !resolvers.isEmpty || gateways.contains(deletion.record.destination) {
             guard let attempt = attempt(of: deletion.holder) else { continue }
             let holder = NetworkOwnership.Attempt(leaseID: deletion.holder, attemptID: attempt)
@@ -173,7 +173,7 @@ extension NetworkOwnership {
     /// after `limit` a failure ends it, since a routing socket without an
     /// answer costs seconds for each, and the section waits meanwhile.
     static func removeProtections(_ keys: Set<String>, holder: Attempt, facts: ReleaseFacts,
-                                  limit: ContinuousClock.Instant = removalLimit()) -> [LeaseJournalSnapshot.ProtectionRoute] {
+                                  limit: ContinuousClock.Instant) -> [LeaseJournalSnapshot.ProtectionRoute] {
         func journaled() -> [LeaseJournalSnapshot.ProtectionRoute] {
             facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
         }
@@ -189,9 +189,6 @@ extension NetworkOwnership {
         // The route can have gone although the removal stopped.
         return isClean ? [] : pruneRemoved(holder: holder, facts: facts).filter { keys.contains($0.key) }
     }
-
-    /// Until when a removal is still tried after another one did not finish.
-    static func removalLimit() -> ContinuousClock.Instant { .now.advanced(by: .seconds(4)) }
 
     /// Takes the holder's `removing` records whose key is proven empty out of
     /// the journal, and returns the records it has then. Whatever stands at

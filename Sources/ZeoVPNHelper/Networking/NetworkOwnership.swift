@@ -328,6 +328,9 @@ extension NetworkOwnership {
         var repointsEnabled = false
         /// Set by `release`: receives each remaining lease's takeover report.
         var refresh: ((TakeoverReport) -> Void)? = nil
+        /// How long after the first removal another one is still tried when
+        /// one did not finish (`removeProtections`).
+        var removalTime = Duration.seconds(4)
     }
 
     /// What one remaining connected lease's takeover did, for its status
@@ -677,7 +680,7 @@ extension NetworkOwnership.Table {
         // Beside other leases, a record the table does not track (an apply
         // that failed before its commit, or an engine known only from the
         // journal) may cover what they need: keep it, fail closed. One whose
-        // route is gone covers nothing.
+        // route is gone covers nothing. The view has none of them: `drop`.
         guard connected != nil || admitted != nil, records.allSatisfy({ tracked.contains($0.key) }) else {
             let kept = NetworkOwnership.pruneRemoved(holder: .init(leaseID: leaseID, attemptID: attemptID), facts: facts, left: true)
             return .init(clean: kept.isEmpty, takeovers: [])
@@ -727,7 +730,7 @@ extension NetworkOwnership.Table {
         for deletion in plan.deletions where !holders.contains(deletion.holder) { holders.append(deletion.holder) }
         var isDeleted = true
         var unresolved: [NetworkOwnership.Attempt] = []
-        let limit = NetworkOwnership.removalLimit()
+        let limit = ContinuousClock.now.advanced(by: facts.removalTime)
         for holder in holders where isDeleted || ContinuousClock.now < limit {
             let attempt = holder == releasing.leaseID ? releasing.attemptID : attempt(of: holder)
             guard let attempt else { isDeleted = false; continue }

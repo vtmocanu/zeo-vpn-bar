@@ -1676,7 +1676,7 @@ struct RouterChangeTests {
         await end(rig, [a], default: other)
     }
 
-    @Test("two old protections have to go and one delete gets no answer: the other one goes in the same look", arguments: [resolver, "198.51.100.55"])
+    @Test("two old protections have to go and one delete gets no answer: the other one goes, and the VPN stays", arguments: [resolver, "198.51.100.55"])
     func unansweredRemovalBesideAnother(failing: String) async throws {
         let rig = try self.rig(), a = try rig.member(1, profileA)
         set(rig, resolvers: [resolver, "198.51.100.55"])
