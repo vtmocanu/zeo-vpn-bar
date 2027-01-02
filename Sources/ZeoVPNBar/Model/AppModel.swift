@@ -78,7 +78,10 @@ final class AppModel {
 
     var storeStatus: StoreStatus = .loading
     /// Fail-closed until the store has been read.
-    var manifestInRecovery = true
+    var manifestInRecovery = true {
+        // A recovery drops what waits to be connected after the login.
+        didSet { if manifestInRecovery { reconnect.withdrawAllLoginStarts() } }
+    }
     var profiles: [VPNProfile] = []
     /// Kept in the file as they are; this version cannot use them. Whatever
     /// removes things of deleted profiles must count them as existing.
@@ -266,6 +269,20 @@ final class AppModel {
 
     /// See ``LaunchMark``.
     @ObservationIgnored var openedAtLogin: Bool?
+    @ObservationIgnored var loginMarkIsMeasured = LaunchMark.isMeasured(MacOSBuild.running)
+    /// The clock and the wait of the starts at login; tests replace them
+    /// before the model starts.
+    @ObservationIgnored var loginNow: @Sendable () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var loginSleep: @Sendable (Duration) async -> Void = {
+        try? await Task.sleep(for: $0, clock: .continuous)
+    }
+    @ObservationIgnored var loginInterval: Duration = .seconds(2)
+    /// How often owed cleanup is asked for again while a profile waits.
+    @ObservationIgnored var loginCleanupInterval: Duration = .seconds(10)
+    @ObservationIgnored var loginCleanup = LoginCleanup()
+    /// Test seam: awaited by a start at login that is on its way, right before
+    /// it goes to the runtime.
+    @ObservationIgnored var loginStartHandedOver: (@MainActor () async -> Void)?
     /// What macOS reported last; nil before the first read.
     var loginItemStatus: LoginItemStatus?
     var loginItemIsChanging = false
@@ -432,6 +449,7 @@ final class AppModel {
     func start() async {
         guard !started else { return }
         started = true
+        let launchedAt = loginNow()
         // A file of its own: checks work in whatever state the profiles are.
         checks?.failuresWereCounted = { [weak self] in self?.applyNotificationChecks() }
         await checks?.start()
@@ -439,6 +457,7 @@ final class AppModel {
         await refreshHelperStatus()
         await refreshLoginItem()
         observeCertificateDates()
+        planLoginConnects(launchedAt: launchedAt)
     }
 
     /// Ends everything this model does, for good: attempts, reconnects, checks,

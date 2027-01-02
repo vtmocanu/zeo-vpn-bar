@@ -41,6 +41,11 @@ public struct LocalPreferences: Equatable, Sendable {
         tree.automaticFlag(.reconnectAutomatically, of: profileID)
     }
 
+    /// Whether this profile is connected after a login. Off by default.
+    public func connectAtLogin(_ profileID: ProfileID) -> Bool {
+        tree.automaticFlag(.connectAtLogin, of: profileID)
+    }
+
     /// Whether the menu bar popup leaves this profile out while it is idle.
     /// Off by default.
     public func isHiddenInPopup(_ profileID: ProfileID) -> Bool {
@@ -99,6 +104,7 @@ struct LocalPreferencesTree: Equatable, Sendable {
     /// restore clears all of them, including any this build does not know.
     enum AutomaticFlag: String {
         case reconnectAutomatically
+        case connectAtLogin
     }
 
     private enum Key {

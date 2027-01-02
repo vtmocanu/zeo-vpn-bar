@@ -263,7 +263,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             case .lifecycleCancelUnregister:
                 _ = try RequestPayloadDecoders.decodeCancelUnregister(payload)
                 return cancelUnregister(connection: connection)
-            case .negotiate, .health, .engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect,
+            case .negotiate, .health, .engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect, .engineInternet,
                  .dnsApproval, .dnsApprove, .dnsWithdraw, .error:
                 // Unreachable through the router: native and engine operations
                 // are never routed here.
@@ -283,6 +283,23 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             leases[index].owner = nil
         }
         if unregisterOwner == connection { unregisterOwner = nil }
+    }
+
+    /// Whether the helper could end now without losing anything that the next
+    /// one does not read from the journal. For a caller that lets no request in
+    /// meanwhile.
+    ///
+    /// A lease without owner and engine does not count: it is in the journal,
+    /// the next helper reads it from there, and nobody loses a connection.
+    ///
+    /// The supervisor is asked first: once every engine has exited, none can
+    /// still get a journal record.
+    func hasNothingToLose() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard engineSupervisor.isIdle else { return false }
+        return isOperational && unregisterOwner == nil && cleanupPending.isEmpty
+            && leases.allSatisfy { $0.engine == nil && $0.owner == nil && $0.phase != .removing }
     }
 
     // MARK: lease.create

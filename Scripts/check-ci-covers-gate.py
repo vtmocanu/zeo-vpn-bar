@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TASK = r"[a-z][a-z0-9:-]*"
-CHECKED = {"test", "test:tsan", "test:openvpn-runner"}
+CHECKED = {"test", "test:tsan", "test:openvpn-runner", "test:openvpn"}
 # Without a run that has tested the same files, the job gate wants success from
 # every job. With one, exactly these may be skipped, and must be.
 SKIPPED = ["app", "compile-checks", "openvpn-runner", "thread-sanitizer", "unit-tests"]

@@ -26,6 +26,15 @@ The internal names of a company or school are usually only in its own phone book
 
 You can hardly tell from looking at them whether DNS servers and keys are right. The safe way is to ask the people who run the VPN to compare the list with theirs. Reach them in a way you already know, such as the phone number of your IT team, and not through a message that asked you to approve.
 
+### When two VPNs want the same names
+
+A name belongs to one VPN at a time. If another connected VPN already has a name, or one above or below it, the VPN that connects later leaves out that name and uses its others. Its page names each one that was left out. Names have an order: `example.com` is above `a.example.com`.
+
+- **The first VPN has `example.com`, the later one wants `a.example.com`:** the first VPN's `example.com` already covers `a.example.com`, so the later one adds nothing for it.
+- **The first VPN has `a.example.com`, the later one wants `example.com`:** all of `example.com` is left out of the later one, so neither VPN answers for `b.example.com`. Your Mac's other DNS settings decide where it looks that name up, and it may not find it.
+
+If a name is missing, disconnect the other VPN and reconnect this one. The name does not come back by itself when the other VPN disconnects. If you connect two VPNs at the same time, the one that is ready first keeps the name, and that can be a different one each time. To decide it yourself, wait until the first one is connected.
+
 ## What your yes covers
 
 - **These names, at these DNS servers.** While this VPN is connected, your Mac asks them about these names and everything under them. They can see which of these names you look up.

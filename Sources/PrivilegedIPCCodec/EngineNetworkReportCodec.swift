@@ -6,7 +6,7 @@ import VPNCore
 /// every count bounded; unknown tokens refused.
 public enum EngineNetworkReportCodec {
     static let keys: Set<String> = [
-        "addedDomains", "addedRoutes", "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "leftOutRoutes", "ownDNSServers", "protectionRouteCount",
+        "addedDomains", "addedRoutes", "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "internet", "leftOutRoutes", "ownDNSServers", "protectionRouteCount",
         "requestedReconnects", "retainedProtectionCount", "reusedHostRouteCount", "skipped", "skippedOverflow",
         "usesGatewayNames", "usesGatewayRoutes",
     ]
@@ -24,6 +24,7 @@ public enum EngineNetworkReportCodec {
             "dnsServersNotApplied": CodecScalars.numberToken(report.dnsServersNotApplied),
             "failure": report.failure.map { .string($0.rawValue) } ?? .null,
             "installedRouteCount": CodecScalars.numberToken(report.installedRouteCount),
+            "internet": EngineInternetReportCodec.payload(report.internet),
             "leftOutRoutes": .array(report.leftOutRoutes.map { .string($0.rawValue) }),
             "ownDNSServers": .array(report.ownDNSServers.map { .string($0.rawValue) }),
             "protectionRouteCount": CodecScalars.numberToken(report.protectionRouteCount),
@@ -49,6 +50,7 @@ public enum EngineNetworkReportCodec {
               case .array(let rawNames)? = value.member("addedDomains"), rawNames.count <= NetworkPolicy.maximumExtraDomains,
               case .array(let rawServers)? = value.member("ownDNSServers"), rawServers.count <= NetworkPolicy.maximumDNSServers,
               let failureValue = value.member("failure"), let dnsValue = value.member("dns"),
+              let internet = value.member("internet").flatMap(EngineInternetReportCodec.decode),
               case .bool(let usesNames)? = value.member("usesGatewayNames"), case .bool(let usesRoutes)? = value.member("usesGatewayRoutes")
         else { return nil }
         let dns: EngineNetworkReport.DNSState?, dnsPlan: EngineNetworkReport.DNSPlan?
@@ -116,7 +118,7 @@ public enum EngineNetworkReportCodec {
                                         dnsStarting: dnsStarting, dnsLastStart: dnsLastStart,
                                         leftOutRoutes: leftOut, addedRoutes: added, addedDomains: names, ownDNSServers: ownServers,
                                         usesGatewayNames: usesNames, usesGatewayRoutes: usesRoutes,
-                                        requestedReconnects: reconnects)
+                                        requestedReconnects: reconnects, internet: internet)
     }
 
     /// `owner` is present exactly for `ownedByOtherProfile`, as a canonical

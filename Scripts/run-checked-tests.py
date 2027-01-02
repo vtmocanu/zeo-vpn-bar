@@ -10,8 +10,8 @@ has no test, or when a run is missing: SwiftPM reports one run for each test
 target of the package, and test:tsan one more for each target whose suites it
 runs apart. In a workflow it passes on the number of
 tests, so that two jobs can be compared. After a failure it repeats the lines of
-the failed tests at the end. Those checks are for test,
-test:tsan and test:openvpn-runner; any other task only has to succeed.
+the failed tests at the end. Those checks are for test, test:tsan,
+test:openvpn-runner and test:openvpn; any other task only has to succeed.
 
 A run that prints nothing for the time in SILENCE is frozen: this prints which
 functions the test processes are in, ends them and fails.
@@ -29,11 +29,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 # The package whose test targets the target runs, and the reports that come on
 # top of one for each: TSAN_FORK_SELECTOR in the Taskfile names two targets.
-RUNS = {"test": (".", 0), "test:tsan": (".", 2), "test:openvpn-runner": ("Packages/OpenVPNRunner", 0)}
+# test:openvpn runs only the targets that its filter names, so it has no package
+# here and their number instead. The self-test holds both against the Taskfile.
+RUNS = {"test": (".", 0), "test:tsan": (".", 2), "test:openvpn-runner": ("Packages/OpenVPNRunner", 0),
+        "test:openvpn": (None, 10)}
 # Seconds. The longest silences of good hosted runs were 42 and, with Thread
 # Sanitizer, 198. The OpenVPN runner's task builds its stack first, silent for
-# a whole library at a time; not yet timed on a hosted Mac.
-SILENCE = {"test": 300, "test:tsan": 600, "test:openvpn-runner": 1200}
+# a whole library at a time; not yet timed on a hosted Mac, and neither is
+# test:openvpn, which builds all modules anew.
+SILENCE = {"test": 300, "test:tsan": 600, "test:openvpn-runner": 1200, "test:openvpn": 600}
 # Seconds for the look at a frozen run, for all its processes together.
 SNAPSHOT = 60
 # Seconds to list the processes of a frozen run, and again to see them end.
@@ -60,6 +64,8 @@ def test_targets(description):
 
 def expected_runs(target):
     package, more = RUNS[target]
+    if package is None:
+        return more
     described = subprocess.run(["swift", "package", "describe", "--package-path", package, "--type", "json"],
                                cwd=ROOT, stdout=subprocess.PIPE, text=True, timeout=SILENCE[target], check=True)
     return test_targets(described.stdout) + more

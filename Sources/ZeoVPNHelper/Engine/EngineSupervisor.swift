@@ -52,6 +52,8 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Leases whose journaled engine from before this helper started is
     /// not cleared yet. Unheld generations are removed once it is empty.
     private var previousHelperEngines: Set<LeaseID> = []
+    /// Releases of staged generations under way, no longer in the two above.
+    private var releasingGenerations = 0
     private var unrecordedReport: UnrecordedResolverReport?
     /// M3 D2c-2: each attempt's DNS driver, from DNS start until its
     /// lifecycle is confirmed clear.
@@ -569,8 +571,10 @@ final class EngineSupervisor: @unchecked Sendable {
         let (parked, previousCleared) = lock.withLock {
             let parked = parkedGenerations.removeValue(forKey: leaseID)
             let removed = previousHelperEngines.remove(leaseID) != nil
+            releasingGenerations += 1
             return (parked, removed && previousHelperEngines.isEmpty)
         }
+        defer { lock.withLock { releasingGenerations -= 1 } }
         if let parked { environment.releaseStagedRunner(at: parked) }
         if previousCleared { environment.removeUnreferencedGenerations() }
     }
@@ -673,6 +677,27 @@ final class EngineSupervisor: @unchecked Sendable {
     /// tests.
     var hasActiveEngines: Bool {
         lock.withLock { !recovering.isEmpty || engines.values.contains { !$0.isExited } }
+    }
+
+    /// Whether the helper could end without losing work of an engine: none
+    /// runs, is torn down or waits for its cleanup. An engine that has exited
+    /// stays in `engines` until its lease is removed, and does not count.
+    ///
+    /// An engine of an earlier helper that is never cleared keeps this at
+    /// false for good. That is intended: an old helper that runs on is safer
+    /// than one that ends with something left over.
+    ///
+    /// The periodic look at routes and protections needs no mark of its own: it
+    /// writes only inside the network section and for an engine that is not
+    /// over, and a teardown enters that section before its engine has exited.
+    var isIdle: Bool {
+        lock.withLock {
+            guard recovering.isEmpty, engines.values.allSatisfy(\.isExited), routeSliceEngines.isEmpty,
+                  previousHelperEngines.isEmpty, parkedGenerations.isEmpty, releasingGenerations == 0 else { return false }
+            // A start of names can come to its turn after its engine is gone,
+            // and the check of a descriptor comes before there is an engine.
+            return dnsDrivers.isEmpty && namesStarts.isEmpty && !checksChannel
+        }
     }
 
     private func requestStop(_ engine: SupervisedEngine, reason: EngineExitReason?) {
@@ -1655,15 +1680,18 @@ final class EngineSupervisor: @unchecked Sendable {
         }
     }
 
+    /// The metadata a scoped DNS authorization depends on (M3 D2c-2). Search
+    /// names that are not used, and their mark, are only shown: a server that
+    /// sends them at one reconnect and not at the next changes no name in use.
+    static func sameDNSPolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
+        Set(a.dnsServers) == Set(b.dnsServers) && Set(a.splitDNSDomains) == Set(b.splitDNSDomains)
+            && a.defaultDomain == b.defaultDomain
+            && a.overflow.subtracting(.searchDomains) == b.overflow.subtracting(.searchDomains)
+    }
+
     /// Whether two metadata values would yield the same route plan inputs
     /// (includes, excludes, assignments, gateway, route truncation). DNS-only
     /// changes, DNS overflow included, are not route-affecting.
-    /// The metadata a scoped DNS authorization depends on (M3 D2c-2).
-    static func sameDNSPolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
-        Set(a.dnsServers) == Set(b.dnsServers) && Set(a.splitDNSDomains) == Set(b.splitDNSDomains)
-            && a.defaultDomain == b.defaultDomain && a.overflow == b.overflow
-    }
-
     static func sameRoutePolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
         Set(a.ipv4SplitInclude) == Set(b.ipv4SplitInclude) && Set(a.ipv4SplitExclude) == Set(b.ipv4SplitExclude)
             && Set(a.ipv6SplitInclude) == Set(b.ipv6SplitInclude) && Set(a.ipv6SplitExclude) == Set(b.ipv6SplitExclude)
@@ -2065,9 +2093,10 @@ final class EngineSupervisor: @unchecked Sendable {
         // earlier run or attempt) names no domain, so it holds every
         // name. The approval was matched above with every name, so leaving
         // out the ones another VPN publishes never looks like a change of it.
-        // A name inside or around another VPN's still holds them all: which
-        // of the two resolvers macOS asks then is not measured.
-        let taken = Set(others.filter(\.holdsNames).flatMap(\.publishedDomains)), held = wantedPlan.matchDomains.filter(taken.contains)
+        // One inside or around another VPN's name is left out like the same
+        // name: which of the two resolvers macOS asks then is not measured.
+        let taken = Set(others.filter(\.holdsNames).flatMap(\.publishedDomains))
+        let held = wantedPlan.matchDomains.filter { mine in taken.contains { DNSDomainOverlap.overlaps(mine, $0) } }
         let plan = wantedPlan.without(held)
         // Asked for only after the proposal: what the user can approve does
         // not depend on which VPN is on.
@@ -2075,6 +2104,7 @@ final class EngineSupervisor: @unchecked Sendable {
             otherDrivers[lease].map { $0.attempt == attempt && $0.driver.holdsNames } ?? false
         })
             && !plan.matchDomains.isEmpty
+            // Nothing is left of these above; asked again of what goes in.
             && !taken.contains(where: { theirs in plan.matchDomains.contains { DNSDomainOverlap.overlaps($0, theirs) } })
         // Asked of the user's list itself, before any pin or guard, whichever
         // way a server or a partner would otherwise be admitted.
@@ -2337,9 +2367,12 @@ final class EngineSupervisor: @unchecked Sendable {
               ledger.clearEngine(leaseID: leaseID, attemptID: attemptID, quarantining: swept ? nil : reservation.uid)
         else { return }
         releaseRouteSliceEngine(leaseID: leaseID, attemptID: attemptID)
-        if let parked = lock.withLock({ parkedGenerations.removeValue(forKey: leaseID) }) {
-            environment.releaseStagedRunner(at: parked)
+        let parked = lock.withLock {
+            releasingGenerations += 1
+            return parkedGenerations.removeValue(forKey: leaseID)
         }
+        defer { lock.withLock { releasingGenerations -= 1 } }
+        if let parked { environment.releaseStagedRunner(at: parked) }
     }
 
     /// Drops the engine's ownership and releases its protection routes in

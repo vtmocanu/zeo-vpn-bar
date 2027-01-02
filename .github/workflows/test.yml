@@ -122,6 +122,8 @@ jobs:
         uses: ./.github/actions/set-up-mac
       - name: Run the OpenVPN runner's tests
         run: Scripts/run-checked-tests.py test:openvpn-runner
+      - name: Run the app's and the helper's tests with OpenVPN on
+        run: Scripts/run-checked-tests.py test:openvpn
 
   unit-tests:
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}

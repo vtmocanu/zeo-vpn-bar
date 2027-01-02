@@ -2,6 +2,7 @@
 """Self-test of run-checked-tests.py: the count of runs, and the end of a frozen run."""
 import importlib.util
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -90,6 +91,12 @@ def main():
     ], checked.functions(REPORT)
     assert checked.functions("") == []
     assert set(checked.SILENCE) == set(checked.RUNS)
+
+    taskfile = SCRIPT.parent.parent.joinpath("Taskfile.yml").read_text()
+    named = re.search(r"--filter '([A-Za-z|]+Tests)'", taskfile)[1].split("|")
+    assert checked.expected_runs("test:openvpn") == len(named), named
+    forking = re.search(r"TSAN_FORK_SELECTOR: '\^\((.+)\)/'", taskfile)[1].split("|")
+    assert checked.RUNS["test:tsan"][1] == len(forking), forking
 
     described = '{"targets": [{"type": "library"}, {"type": "test"}, {"type": "executable"}, {"type": "test"}]}'
     assert checked.test_targets(described) == 2

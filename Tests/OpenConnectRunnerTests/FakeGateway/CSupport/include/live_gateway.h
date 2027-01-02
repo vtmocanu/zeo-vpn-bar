@@ -10,7 +10,8 @@
  * relative timeout the caller derives from its own absolute deadline, and
  * returns -ECANCELED as soon as stop_fd is readable. Results are 0 or a byte
  * count on success, otherwise a negative errno: TLS library failures are all
- * reported as -EPROTO, so callers never see library text or codes. */
+ * reported as -EPROTO, so callers never see library text or codes. The one
+ * exception is a handshake without the required client certificate: -EACCES. */
 
 typedef struct live_gateway_tls live_gateway_tls;
 typedef struct live_gateway_conn live_gateway_conn;
@@ -29,6 +30,10 @@ live_gateway_tls *live_gateway_tls_new(const unsigned char *server_key, size_t s
                                        const unsigned char *ca_key, size_t ca_size,
                                        unsigned int validity_seconds, int *error);
 const char *live_gateway_tls_pin(const live_gateway_tls *tls);
+/* From now on every connection must present exactly this certificate (PEM, the
+ * public part only) and prove that it has its key. Call it before the first
+ * live_gateway_conn_new. */
+int live_gateway_tls_require_client(live_gateway_tls *tls, const unsigned char *pem, size_t size);
 void live_gateway_tls_free(live_gateway_tls *tls);
 
 /* A non-blocking, close-on-exec TCP listener on the IPv4 loopback address.
@@ -48,6 +53,9 @@ live_gateway_conn *live_gateway_conn_new(live_gateway_tls *tls, int descriptor, 
  * stop listening and the rest of the backlog is never accepted. */
 int live_gateway_conn_handshake(live_gateway_conn *conn, int timeout_ms, int listener, int stop_fd,
                                 unsigned int refuse_limit, unsigned int *refused);
+/* After the handshake: 0 when the client presented the required certificate,
+ * with the SHA-256 of the certificate it sent; -EACCES for any other one. */
+int live_gateway_conn_client_certificate(const live_gateway_conn *conn, unsigned char sha256[32]);
 /* Returns at most size bytes (0 on end of stream). */
 ssize_t live_gateway_conn_recv(live_gateway_conn *conn, void *buffer, size_t size, int timeout_ms,
                                int listener, int stop_fd, unsigned int refuse_limit, unsigned int *refused);
@@ -65,6 +73,8 @@ void live_gateway_conn_free(live_gateway_conn *conn);
  * server certificate and reports the server's SPKI pin. */
 int live_gateway_tcp_connect(uint16_t port, int timeout_ms);
 live_gateway_client *live_gateway_client_connect(uint16_t port, int timeout_ms, int *error);
+/* The same with only TLS 1.2 or 1.3; `minor` is 2 or 3. */
+live_gateway_client *live_gateway_client_connect_tls(uint16_t port, int minor, int timeout_ms, int *error);
 const char *live_gateway_client_peer_pin(const live_gateway_client *client);
 int live_gateway_client_send(live_gateway_client *client, const void *buffer, size_t size, int timeout_ms);
 ssize_t live_gateway_client_recv(live_gateway_client *client, void *buffer, size_t size, int timeout_ms);
