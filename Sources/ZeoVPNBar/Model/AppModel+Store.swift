@@ -337,7 +337,9 @@ extension AppModel {
                     backendExtension: validation.backendExtension,
                     networkPolicyExtension: NetworkPolicy.leavingOut(Array(draft.leftOutRoutes), adding: Array(draft.addedRoutes),
                                                                      names: Array(draft.addedNames), servers: draft.dnsServers,
-                                                                     usesGatewayRoutes: draft.usesGatewayRoutes, usesGatewayNames: draft.usesGatewayNames)
+                                                                     usesGatewayRoutes: draft.usesGatewayRoutes, usesGatewayNames: draft.usesGatewayNames,
+                                                                     // No editor for them yet: a save keeps them.
+                                                                     hosts: existing.networkPolicyExtension?.hostEntries ?? [])
                 )
             }
             readinessGeneration &+= 1

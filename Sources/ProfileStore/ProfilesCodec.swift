@@ -86,6 +86,9 @@ enum ProfilesCodec {
             struct DNS: Encodable { let extraDomains: [String], servers: [String], usePushedDomains: Bool? }
             /// Nil writes no member at all.
             let dns: DNS?
+            struct Host: Encodable { let address: String, name: String }
+            /// Nil writes no member at all.
+            let hosts: [Host]?
             let routes: Routes
         }
 
@@ -93,11 +96,13 @@ enum ProfilesCodec {
         let schemaVersion: UInt16
 
         init(_ policy: NetworkPolicy) {
-            let version = policy.storedSchemaVersion, hasSwitches = version == NetworkPolicy.schemaVersion
+            let version = policy.storedSchemaVersion, hasSwitches = version >= NetworkPolicy.schemaVersion
             payload = Payload(
                 dns: version >= NetworkPolicy.addingNamesSchemaVersion
                     ? .init(extraDomains: policy.extraDomains.map(\.rawValue), servers: policy.dnsServers.map(\.rawValue),
                             usePushedDomains: hasSwitches ? policy.usesGatewayNames : nil) : nil,
+                hosts: version >= NetworkPolicy.hostsSchemaVersion
+                    ? policy.hostEntries.map { .init(address: $0.address.rawValue, name: $0.name.rawValue) } : nil,
                 routes: .init(exclude: policy.excludedRoutes.map(\.rawValue),
                               include: version == NetworkPolicy.leavingOutSchemaVersion ? nil : policy.includedRoutes.map(\.rawValue),
                               usePushed: hasSwitches ? policy.usesGatewayRoutes : nil))
@@ -257,7 +262,7 @@ enum ProfilesCodec {
             }
         }
         var networkPolicy: NetworkPolicy?
-        if isNewerEnvelope(object["networkPolicyExtension"], than: Int(NetworkPolicy.schemaVersion)) {
+        if isNewerEnvelope(object["networkPolicyExtension"], than: Int(NetworkPolicy.hostsSchemaVersion)) {
             isNewer = true
         } else {
             switch mapNetworkPolicy(object["networkPolicyExtension"]) {
@@ -362,10 +367,24 @@ enum ProfilesCodec {
                 servers = list(dns["servers"], IPAddressLiteral.init(rawValue:))
                 if dnsKeys.contains("usePushedDomains") { usesNames = flag(dns["usePushedDomains"]) }
             }
-            guard let excludes = list(routes["exclude"], IPPrefix.init(rawValue:)), let names, let servers, let usesRoutes, let usesNames,
+            var hosts: [HostEntry]? = []
+            if let value = payload["hosts"] {
+                guard case .array(let elements) = value else { return .failure(.validationFailed(.invalidExtension)) }
+                for element in elements {
+                    guard case .object(let host) = element else { return .failure(.validationFailed(.invalidExtension)) }
+                    guard Set(host.keys) == ["address", "name"] else { return .failure(.unknownKeys) }
+                    // Kept only in the one form that is written.
+                    guard case .string(let name)? = host["name"], case .string(let address)? = host["address"],
+                          let entry = try? HostEntry(name: name, address: address),
+                          entry.name.rawValue == name, entry.address.rawValue == address
+                    else { hosts = nil; break }
+                    hosts?.append(entry)
+                }
+            }
+            guard let hosts, let excludes = list(routes["exclude"], IPPrefix.init(rawValue:)), let names, let servers, let usesRoutes, let usesNames,
                   let includes = keys.contains("include") ? list(routes["include"], IPPrefix.init(rawValue:)) : [],
                   let policy = try? NetworkPolicy(excludedRoutes: excludes, includedRoutes: includes, extraDomains: names, dnsServers: servers,
-                                                 usesGatewayRoutes: usesRoutes, usesGatewayNames: usesNames),
+                                                 usesGatewayRoutes: usesRoutes, usesGatewayNames: usesNames, hostEntries: hosts),
                   policy.storedSchemaVersion == version
             else {
                 return .failure(.validationFailed(.invalidExtension))
