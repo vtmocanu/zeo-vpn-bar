@@ -161,7 +161,9 @@ extension AppModel {
             return .refused(.connectUnavailable(.profileSaveBusy))
         }
         connectionStarts[profileID, default: 0] += 1
-        attemptsStarted[profileID, default: 0] &+= 1
+        // A start withdrawn before it got here starts nothing, so the result
+        // of a prompt answered by hand still gets its say.
+        if permit.isValid { attemptsStarted[profileID, default: 0] &+= 1 }
         defer {
             let remaining = connectionStarts[profileID, default: 1] - 1
             connectionStarts[profileID] = remaining > 0 ? remaining : nil

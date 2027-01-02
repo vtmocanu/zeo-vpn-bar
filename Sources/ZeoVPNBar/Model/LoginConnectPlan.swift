@@ -108,11 +108,14 @@ struct LoginConnectPlan: Equatable, Sendable {
 
     /// The start did not happen, because cleanup is still owed or the network
     /// has gone: it waits
-    /// again, first in line, for the rest of its time.
-    mutating func putBack(_ profileID: ProfileID) {
-        guard running == profileID else { return }
+    /// again, first in line, for the rest of its time. False when the plan
+    /// has given up on it meanwhile.
+    @discardableResult
+    mutating func putBack(_ profileID: ProfileID) -> Bool {
+        guard running == profileID else { return false }
         running = nil
         waiting.insert(profileID, at: 0)
+        return true
     }
 
     /// The user took over this profile or changed what it should do. One that

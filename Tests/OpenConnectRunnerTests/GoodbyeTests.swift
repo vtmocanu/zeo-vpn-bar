@@ -93,13 +93,15 @@ private final class GoodbyeFixture {
 /// Nobody reads the channel after the stop: its end neither forces anything
 /// nor keeps the limit from coming.
 @Test(arguments: [false, true]) func aHelperThatEndsAfterTheStopChangesNothingOfTheLimit(isShort: Bool) throws {
-    let fixture = try GoodbyeFixture(limit: isShort ? .milliseconds(200) : .seconds(600))
+    // Long enough that the helper has ended before the short one comes.
+    let fixture = try GoodbyeFixture(limit: isShort ? .seconds(3) : .seconds(600))
     let gateway = try fixture.connect()
     fixture.control.setStanding(true)
     try fixture.stop()
     #expect(shutdown(fixture.helper, SHUT_RDWR) == 0)
     #expect(fixture.control.hasBegunGoodbye)
-    #expect(fixture.isShut(gateway, within: isShort ? 10_000 : 200) == isShort)
+    #expect(!fixture.isShut(gateway, within: 200))
+    if isShort { #expect(fixture.isShut(gateway, within: 10_000)) }
 }
 
 @Test func aStopWithoutAStandingConnectionIsForcedAtOnce() throws {

@@ -152,7 +152,7 @@ extension AppModel {
             await refreshLoginItem()
             // The network can have gone during that read.
             if !dependencies.isOnline() {
-                if reconnect.loginStartSettled(profileID, attemptID) { reconnect.loginPlan?.putBack(profileID) }
+                if reconnect.loginStartSettled(profileID, attemptID) { waitAgainAtLogin(profileID, .noNetwork) }
                 return
             }
             let start = await startAttempt(
@@ -162,10 +162,16 @@ extension AppModel {
             // False once the user took over: then this start says nothing.
             guard reconnect.loginStartSettled(profileID, attemptID) else { return }
             switch start {
-            case .refused(.runtime(.cleanupOwed)): reconnect.loginPlan?.putBack(profileID)
+            case .refused(.runtime(.cleanupOwed)): waitAgainAtLogin(profileID, .cleanupOwed)
             case .withdrawn: profileMessages[profileID] = .notConnectedAtLogin(.tooLate)
             case .started, .refused: break
             }
         }
+    }
+
+    /// Back into the plan. Says why not, when the plan gave up while the
+    /// start was still on its way.
+    private func waitAgainAtLogin(_ profileID: ProfileID, _ reason: LoginConnectPlan.Reason) {
+        if reconnect.loginPlan?.putBack(profileID) != true { profileMessages[profileID] = .notConnectedAtLogin(reason) }
     }
 }
