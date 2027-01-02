@@ -73,7 +73,8 @@ struct HelperAndConcurrencyAcceptanceTests {
         #expect(await rig.signIn(profile.id, attemptID))
 
         rig.status.set(HelperObservation(registration: .requiresApproval, probe: nil))
-        await rig.model.refreshHelperStatus()
+        // A new read: one still out from the connect would answer as before.
+        await rig.model.refreshHelperStatus(startingNewRead: true)
         #expect(rig.model.connectControl(for: profile) == .disconnect)
         await rig.model.disconnect(profile.id)
         #expect(await rig.wait(profile.id) { $0 == .disconnected })
