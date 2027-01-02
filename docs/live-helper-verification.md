@@ -371,7 +371,7 @@ must reach the gateway, with the same process, tunnel and routes. It does not
 show that a real gateway still accepts the first sign-in, how the app decides
 that a VPN is frozen, or that data comes back.
 
-### Another router lane case (not yet run)
+### Another router lane case (passed 1 January 2027)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-router-change`
 runs one case alone (PRD #4 M5), with stand-in gateways and documentation
@@ -385,24 +385,25 @@ tunnel, is measured. With a way out again, the protection must name it within
 15 seconds, both VPNs must stay, and none is left at the end. It does not show
 a real change of network or of the default route.
 
-### Refused removal lane case (not yet run)
+### Refused removal lane case (passed 1 January 2027)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-removal-refused`
 runs one case alone (PRD #4, issue #144), with stand-in gateways and
 documentation addresses. Two VPNs cover two documentation resolvers, and each
-resolver has a protection route. Then one of the two is no longer a resolver
-of the Mac, and the test refuses the one removal that the helper asks for. The
-refusal is the only thing that is not real. The route must stay as it was and
-its record must say `removing`; the other protection must still follow the way
-out to another router within 15 seconds, and both VPNs must stay. A third VPN
-must be refused, and the helper must not write at the old route's address
-again. After the case has taken the route away, the record must go; the third
-VPN is still refused until the VPN that holds the record disconnects, and then
-it must connect, without a clean-up by hand. Before the VPNs, the case proves
-that such a route goes with its interface. It does not cover two removals that
-fail at once, nor why a real removal would fail.
+resolver has a protection route. Then one of the two is no longer a resolver of
+the Mac. The test supplies the list of the Mac's resolvers, refuses the one
+removal that the helper asks for, and later takes that route away itself. The
+route must stay as it was and its record must say `removing`; the other
+protection must still follow the way out to another router within 15 seconds,
+and both VPNs must stay. A third VPN must be refused, and the helper must not
+write at the old route's address again. After the case has taken the route
+away, the record must go; the third VPN is still refused until the VPN that
+holds the record disconnects, and then it must connect, without a clean-up by
+hand. Before the VPNs, the case proves that such a route goes with its
+interface. It does not cover two removals that fail at once, nor why a real
+removal would fail.
 
-### Names while connected lane case (not yet run)
+### Names while connected lane case (passed 1 January 2027)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases names-while-connected`
 runs one case alone (PRD #4). A VPN connects without an approval for its DNS,
@@ -415,7 +416,7 @@ with the run's files. The case measures the time from the signal that asks the
 agent for the yes. It reads the system's state and does not
 show that a program's lookup was answered.
 
-### Silent DNS server lane case (not yet run)
+### Silent DNS server lane case (run 1 January 2027, not decided)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-silent-dns`
 runs one case alone (PRD #4, acceptance example 6), with one stand-in gateway.
@@ -442,7 +443,16 @@ took. The case does not show an encrypted question, one over TCP that is cut in
 two packets, the app's window or the
 output of `zeovpn`.
 
-### Approved names lane case (not yet run)
+Seen on 1 January 2027: with the server answering, a name of the VPN was
+answered, and the question for the other name was seen outside the tunnel. Its
+answer came at once as "no data", which the case did not count as an answer,
+so the case ended as not decided. While the server was silent, the warning came
+in its time, and a name of the VPN ended after 30 seconds without an address
+(`getaddrinfo` said "no such host", which is only measured); after the server
+answered again, the name did too. The other name was not asked during the
+silence, so that part has not run.
+
+### Approved names lane case (passed 1 January 2027)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases names-approved`
 runs one case alone (PRD #4): four connections, one after the other, through
