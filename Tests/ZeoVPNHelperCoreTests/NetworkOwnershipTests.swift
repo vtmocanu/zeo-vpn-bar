@@ -833,6 +833,67 @@ struct NetworkReleaseExecutorTests {
         #expect(rig.journaled(b) == kept && rig.network.snapshot.leases.map(\.leaseID) == [b.id])
     }
 
+    /// Two protections that nobody needs once A leaves: the resolver's, and the one of a gateway, A's own or B's.
+    private func twoToDelete(ofB: Bool) throws -> (ReleaseRig, F.Lease, F.Lease) {
+        let rig = try ReleaseRig(resolvers: ["198.51.100.53"])
+        let b = try rig.lease(2, profileB, gateway: ofB ? "198.51.100.10" : nil), a = try rig.lease(1, profileA, gateway: ofB ? nil : "198.51.100.10")
+        try rig.connect(b, .init(v4: ["203.0.113.128/25"]))
+        try rig.connect(a, .init(v4: ["198.51.100.0/25"]))
+        #expect(Set(rig.journaled(a).compactMap(\.request)) == (ofB ? [hostProtection("198.51.100.53")] : [hostProtection("198.51.100.53"), hostProtection("198.51.100.10")]))
+        #expect(rig.journaled(b).compactMap(\.request) == (ofB ? [hostProtection("198.51.100.10")] : []))
+        return (rig, a, b)
+    }
+
+    @Test("a removal that does not finish stops no other one, whoever holds it, and a retry is clean once the routes have gone, also while B stays",
+          arguments: [["198.51.100.53"], ["198.51.100.10"], ["198.51.100.53", "198.51.100.10"]], [false, true])
+    func everyDeletionIsTried(failing: [String], ofB: Bool) throws {
+        let (rig, a, b) = try twoToDelete(ofB: ofB)
+        let all = ["198.51.100.53", "198.51.100.10"].map(hostProtection), refused = failing.map(hostProtection)
+        for request in refused { rig.routes.failures[.delete(request)] = .unavailable(errno: EPERM) }
+        let heldByB = ofB && failing.contains("198.51.100.10"), heldByA = !ofB || failing.contains("198.51.100.53")
+        let outcome = try rig.release(a)
+        #expect(outcome == .init(clean: false, takeovers: [], pending: heldByB ? [rig.pending(b)] : []))
+        for request in all {
+            #expect(deletes(rig.routes).filter { $0 == request }.count == 1)
+            #expect(rig.routes.rows.contains(RouteTableDouble.row(for: request)) == refused.contains(request))
+        }
+        let left = rig.journaled(a) + rig.journaled(b)
+        #expect(Set(left.compactMap(\.request)) == Set(refused) && left.allSatisfy { $0.phase == .removing })
+        // Nothing is deleted a second time, and the rows that stand keep their holder's record.
+        #expect(rig.release(a, attempt: rig.attemptID(a)).clean == !heldByA)
+        #expect(Set((rig.journaled(a) + rig.journaled(b)).compactMap(\.request)) == Set(refused))
+        for request in refused { rig.routes.drop(RouteTableDouble.row(for: request)) }
+        #expect(rig.release(a, attempt: rig.attemptID(a)).clean && rig.journaled(a).isEmpty && rig.journaled(b).isEmpty)
+        #expect(all.allSatisfy { request in deletes(rig.routes).filter { $0 == request }.count == 1 })
+        #expect(rig.network.snapshot.leases.map(\.leaseID) == [b.id])
+    }
+
+    @Test("a removal that could not be written down leaves its route alone; the other one goes, and a retry is clean once that route has gone too")
+    func unwrittenIntentIsPrunedOnceAbsent() throws {
+        let (rig, a, b) = try twoToDelete(ofB: false)
+        let first = rig.journaled(a)[0], second = rig.journaled(a)[1]
+        rig.fixture.sandbox.fileSystem.inject(.rename, times: 1)
+        #expect(try rig.release(a) == .init(clean: false, takeovers: []))
+        #expect(rig.journaled(a) == [first] && first.phase == .applied)
+        #expect(!deletes(rig.routes).contains(first.request!) && deletes(rig.routes).contains(second.request!))
+        #expect(!rig.release(a, attempt: rig.attemptID(a)).clean && rig.journaled(a) == [first])
+        #expect(!deletes(rig.routes).contains(first.request!))
+        rig.routes.drop(RouteTableDouble.row(for: first.request!))
+        #expect(rig.release(a, attempt: rig.attemptID(a)).clean && rig.journaled(a).isEmpty)
+        #expect(rig.network.snapshot.leases.map(\.leaseID) == [b.id])
+    }
+
+    @Test("after the limit a removal that does not finish is the last one; without a failure the limit ends nothing", arguments: [true, false])
+    func removalsEndAtTheLimit(fails: Bool) throws {
+        let (rig, a, _) = try twoToDelete(ofB: false)
+        let records = rig.journaled(a)
+        if fails { rig.routes.failures[.delete(records[0].request!)] = .timedOut }
+        let facts = NetworkOwnership.ReleaseFacts(ledger: rig.fixture.coordinator, routes: rig.routes, snapshot: rig.fixture.harness.snapshot)
+        let left = NetworkOwnership.removeProtections(Set(records.map(\.key)), holder: rig.pending(a), facts: facts, limit: .now)
+        #expect(left == (fails ? [records[0].settled(.removing), records[1]] : []) && rig.journaled(a) == left)
+        #expect(deletes(rig.routes).contains(records[1].request!) == !fails)
+    }
+
     @Test("a key whose removal is still open goes to nobody, though it is empty: a VPN that stays does not take it over")
     func openRemovalIsNoFreeKey() throws {
         let rig = try ReleaseRig()

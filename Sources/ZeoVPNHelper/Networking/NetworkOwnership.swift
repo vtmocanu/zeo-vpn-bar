@@ -649,7 +649,8 @@ extension NetworkOwnership.Table {
     /// only, and only with no record pending), installs, then takeovers in
     /// connection order. The first failed or unverified journal or kernel
     /// step, a takeover's included, stops the release with cleanup pending
-    /// and no further change; a failed takeover never ends a lease.
+    /// and no further change, except that every deletion is tried; a failed
+    /// takeover never ends a lease.
     mutating func release(leaseID: LeaseID, attemptID: AttemptID, facts: NetworkOwnership.ReleaseFacts) -> NetworkOwnership.ReleaseOutcome {
         // A release for another attempt than the one the table holds is
         // stale: it changes nothing here.
@@ -675,9 +676,11 @@ extension NetworkOwnership.Table {
         }
         // Beside other leases, a record the table does not track (an apply
         // that failed before its commit, or an engine known only from the
-        // journal) may cover what they need: keep it, fail closed.
+        // journal) may cover what they need: keep it, fail closed. One whose
+        // route is gone covers nothing.
         guard connected != nil || admitted != nil, records.allSatisfy({ tracked.contains($0.key) }) else {
-            return .init(clean: records.isEmpty, takeovers: [])
+            let kept = NetworkOwnership.pruneRemoved(holder: .init(leaseID: leaseID, attemptID: attemptID), facts: facts, left: true)
+            return .init(clean: kept.isEmpty, takeovers: [])
         }
         let routes = facts.routes
         let kernel: [KernelRoute]? = {
@@ -717,19 +720,27 @@ extension NetworkOwnership.Table {
                                                  to: transfer.to, attempt: target) else { return stopped }
             view.protections.append(.init(holder: transfer.to, record: transfer.record, references: references(transfer.record)))
         }
-        // 2. Deletions, per holder, through the guarded cleanup.
+        // 2. Deletions, per holder, through the guarded cleanup. They do not
+        // depend on each other, so one that does not finish stops only what
+        // comes after all of them.
         var holders: [LeaseID] = []
         for deletion in plan.deletions where !holders.contains(deletion.holder) { holders.append(deletion.holder) }
-        for holder in holders {
+        var isDeleted = true
+        var unresolved: [NetworkOwnership.Attempt] = []
+        let limit = NetworkOwnership.removalLimit()
+        for holder in holders where isDeleted || ContinuousClock.now < limit {
             let attempt = holder == releasing.leaseID ? releasing.attemptID : attempt(of: holder)
-            guard let attempt else { return stopped }
+            guard let attempt else { isDeleted = false; continue }
             let keys = Set(plan.deletions.filter { $0.holder == holder }.map(\.record.key))
             let all = ledger.protectionRoutes(leaseID: holder, attemptID: attempt)
-            guard keys.isSubset(of: Set(all.map(\.key))) else { return stopped }
-            let left = NetworkOwnership.removeProtections(keys, holder: .init(leaseID: holder, attemptID: attempt), facts: facts)
+            guard keys.isSubset(of: Set(all.map(\.key))) else { isDeleted = false; continue }
+            let left = NetworkOwnership.removeProtections(keys, holder: .init(leaseID: holder, attemptID: attempt), facts: facts, limit: limit)
             view.protections.removeAll { $0.holder == holder && keys.contains($0.record.key) && !left.contains($0.record) }
-            guard left.isEmpty else { return stoppedAffecting(holder) }
+            guard !left.isEmpty else { continue }
+            isDeleted = false
+            if holder != releasing.leaseID { unresolved.append(.init(leaseID: holder, attemptID: attempt)) }
         }
+        guard isDeleted else { return .init(clean: false, takeovers: [], pending: unresolved) }
         // 3. Re-points of retained records, each verified before the table
         // names the target. Not while a record stays pending (as takeovers
         // are deferred then), and never one that is not `Repoint.executable`

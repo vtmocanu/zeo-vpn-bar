@@ -5,8 +5,8 @@ import VPNCore
 struct ProtectionFollow: Equatable, Sendable {
     /// Records that now name another way, or stand again.
     var settled = 0
-    /// Its record has a write whose result is not known.
-    var unresolvedHolder: NetworkOwnership.Attempt?
+    /// Each has a record with a write whose result is not known.
+    var unresolvedHolders: [NetworkOwnership.Attempt] = []
     /// The leases that must end: they need the protection of that write, or
     /// their route has a protected address in the tunnel.
     var unproven: Set<LeaseID> = []
@@ -25,7 +25,8 @@ extension NetworkOwnership.Table {
     /// kind under a standing record is not made: that is not proven in place
     /// (`Repoint.executable`), and a delete first would leave the key empty.
     ///
-    /// The first write that is not proven stops the look.
+    /// The first write that is not proven stops the look. Only the removals,
+    /// which come last, do not depend on each other: each is tried by itself.
     ///
     /// Whatever was written or not, the kernel's own choice counts at the
     /// end: an address that it routes into a tunnel at two looks of
@@ -97,7 +98,7 @@ extension NetworkOwnership.Table {
             case .placed: result.settled += 1
             case .nothingWritten: isComplete = false
             case .unresolved:
-                result.unresolvedHolder = holder
+                result.unresolvedHolders = [holder]
                 result.unproven = Set(references).union([holder.leaseID])
                 return false
             }
@@ -138,15 +139,18 @@ extension NetworkOwnership.Table {
         // the range, needs no protection; it comes back with that route. An
         // empty list of resolvers is a network in between.
         let gateways = Set(live.map { "\($0.gatewayAddress.rawValue)/\($0.gatewayAddress.bitWidth)" })
+        let limit = NetworkOwnership.removalLimit()
         for deletion in isComplete ? plan.deletions : [] where !resolvers.isEmpty || gateways.contains(deletion.record.destination) {
             guard let attempt = attempt(of: deletion.holder) else { continue }
             let holder = NetworkOwnership.Attempt(leaseID: deletion.holder, attemptID: attempt)
-            let left = NetworkOwnership.removeProtections([deletion.record.key], holder: holder, facts: facts)
+            let left = NetworkOwnership.removeProtections([deletion.record.key], holder: holder, facts: facts, limit: limit)
             // Nobody needs it, so no VPN ends for it. A record that is still
             // `applied` was not touched and is looked at again.
-            if left.contains(deletion.record) { return result }
-            view.protections.removeAll { $0.record == deletion.record }
-            guard left.isEmpty else { result.unresolvedHolder = holder; return result }
+            if !left.contains(deletion.record) {
+                view.protections.removeAll { $0.record == deletion.record }
+                if !left.isEmpty, !result.unresolvedHolders.contains(holder) { result.unresolvedHolders.append(holder) }
+            }
+            guard left.isEmpty || ContinuousClock.now < limit else { return result }
         }
         return result
     }
@@ -164,22 +168,40 @@ extension NetworkOwnership {
     /// any more is no installed protection: the caller's table must drop it,
     /// or every later plan is refused. Its delete is never sent again; it is
     /// pruned once its key is empty (`pruneRemoved`).
-    static func removeProtections(_ keys: Set<String>, holder: Attempt, facts: ReleaseFacts) -> [LeaseJournalSnapshot.ProtectionRoute] {
-        let all = facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
-        let outcome = ProtectionCleanup.run(all, keys: keys, table: facts.routes) {
-            facts.ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: $0)
+    ///
+    /// Each is tried by itself: one that does not finish stops no other. Only
+    /// after `limit` a failure ends it, since a routing socket without an
+    /// answer costs seconds for each, and the section waits meanwhile.
+    static func removeProtections(_ keys: Set<String>, holder: Attempt, facts: ReleaseFacts,
+                                  limit: ContinuousClock.Instant = removalLimit()) -> [LeaseJournalSnapshot.ProtectionRoute] {
+        func journaled() -> [LeaseJournalSnapshot.ProtectionRoute] {
+            facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
+        }
+        var isClean = true
+        for key in journaled().map(\.key) where keys.contains(key) {
+            let outcome = ProtectionCleanup.run(journaled(), keys: [key], table: facts.routes) {
+                facts.ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: $0)
+            }
+            if outcome.isClean { continue }
+            isClean = false
+            guard ContinuousClock.now < limit else { break }
         }
         // The route can have gone although the removal stopped.
-        return outcome.isClean ? [] : pruneRemoved(holder: holder, facts: facts).filter { keys.contains($0.key) }
+        return isClean ? [] : pruneRemoved(holder: holder, facts: facts).filter { keys.contains($0.key) }
     }
+
+    /// Until when a removal is still tried after another one did not finish.
+    static func removalLimit() -> ContinuousClock.Instant { .now.advanced(by: .seconds(4)) }
 
     /// Takes the holder's `removing` records whose key is proven empty out of
     /// the journal, and returns the records it has then. Whatever stands at
     /// such a key may be somebody else's, also a row like ours: it is kept.
-    static func pruneRemoved(holder: Attempt, facts: ReleaseFacts) -> [LeaseJournalSnapshot.ProtectionRoute] {
+    /// With `left`, for a VPN whose program and tunnel are gone, every record
+    /// with an empty key goes: nobody adds its route any more.
+    static func pruneRemoved(holder: Attempt, facts: ReleaseFacts, left: Bool = false) -> [LeaseJournalSnapshot.ProtectionRoute] {
         let before = facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
         let next = before.filter { record in
-            guard record.phase == .removing, let request = record.request,
+            guard left || record.phase == .removing, let request = record.request,
                   let rows = try? facts.routes.routes(of: request.prefix.address.family) else { return true }
             return ProtectionRouteMatcher.observe(request, in: rows) != .absent
         }
