@@ -281,14 +281,8 @@ struct ProfileEditorView: View {
     }
 
     static let loginItemNote = "Turn on \"Open Zeo VPN Bar when I log in\" in Settings first."
-    static let loginNote: String = {
-        let start = "Starts once the helper is ready, one VPN after the other. "
-        #if ZEOVPN_ROUTE_SLICE
-        return start + "It can ask for your password or send a sign-in request to your phone, and it changes routes and DNS without anyone at the Mac."
-        #else
-        return start + "It can ask for your password or send a sign-in request to your phone."
-        #endif
-    }()
+    static let loginNote = "Starts once the helper is ready, one VPN after the other. "
+        + "It can ask for your password or send a sign-in request to your phone, and it changes routes and DNS without anyone at the Mac."
 
     /// The numbers come from the policy, so the note cannot drift from it.
     static let reconnectNote = "When the network fails and the connection ends: up to \(ReconnectPolicy.maximumTries) tries with a growing pause, and a Cancel in the menu bar. "
