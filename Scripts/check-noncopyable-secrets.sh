@@ -339,10 +339,13 @@ if in_parallel control_job 8; then fail 'control: a worker that ended early was 
 [[ -e "$temp_dir/workers/2" && -e "$temp_dir/workers/6" ]] || fail 'control: the wait did not cover a slow worker'
 [[ ! -e "$temp_dir/workers/5" ]] || fail 'control: a worker went on after its job failed'
 
-(cd "$root" && Scripts/native-swift/swift build >/dev/null) || fail 'swift build failed'
-bin="$(cd "$root" && Scripts/native-swift/swift build --show-bin-path)"
-modules="$bin/Modules"
-[[ -d "$modules" ]] || fail "no module directory at $modules"
+(cd "$root" && swift build >/dev/null) || fail 'swift build failed'
+bin="$(cd "$root" && swift build --show-bin-path)"
+# Swift Build puts the Swift modules beside the products and the module maps of
+# the C targets with its intermediate files.
+modules="$bin"
+[[ -d "$modules/VPNCore.swiftmodule" || -f "$modules/VPNCore.swiftmodule" ]] || fail "no Swift modules in $modules"
+maps="$bin/../../Intermediates.noindex/GeneratedModuleMaps"
 
 # The hand list must equal the package's product targets.
 package="$(cd "$root" && swift package dump-package)"
@@ -356,7 +359,7 @@ listed="$(printf '%s\n' "${production_modules[@]}" | sort -u)"
 c_module_flags=()
 while IFS=$'\t' read -r target directory; do
     if [[ -z "$(find "$root/$directory" -name '*.swift' -print -quit)" ]]; then
-        map="$bin/$target.build/module.modulemap"
+        map="$maps/$target.modulemap"
         [[ -f "$map" ]] || fail "C target $target has no module map at $map"
         c_module_flags+=(-Xcc "-fmodule-map-file=$map")
     fi

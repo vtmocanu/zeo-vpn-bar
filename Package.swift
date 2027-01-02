@@ -318,6 +318,9 @@ let package = Package(
                 "TestFolders",
                 "OpenConnectEngine", "VPNRuntime", "EngineRunnerProtocol", "RunnerTrust", "HelperClient",
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedIPC", "VPNCore",
+                // The fake gateway calls into this module and the stack it links.
+                // FakeGateway cannot depend on this package, so its users do.
+                "COpenConnect",
                 .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
             ],
             exclude: ["Fixtures/Driver"]
@@ -340,6 +343,8 @@ let package = Package(
                 "CredentialStoreTestSupport", "PrivilegedIPC", "PrivilegedIPCCodec", "VPNCore", "EngineRunnerProtocol",
                 "RunnerTrust", "OpenConnectEngine",
                 "ZeoVPNBarUI", "PrivilegedLaneSupport",
+                // For the fake gateway, as in OpenConnectEngineTests.
+                "COpenConnect",
                 .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
                 .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
             ]

@@ -368,9 +368,9 @@ codex [fork <thread-uuid>] \
 ```
 
 - Writable roots: the worktree (listed explicitly, so it holds even if the working directory differs), the main checkout's `.git` (a worktree's git data lives there), the OpenConnect stack cache, the clang/Swift module cache, DerivedData and the SwiftPM caches. `network_access` allows loopback bind and UDP `connect()`.
-- SwiftPM and Xcode start their own `sandbox-exec`, which cannot nest inside Codex's sandbox, so `task build`/`task test` fail there. The worker's inner loop uses `Scripts/native-swift/swift build|test --disable-sandbox` and `xcodebuild … -IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES`. The lead runs the `task` targets outside any sandbox at each check-in and before merge.
+- SwiftPM and Xcode start their own `sandbox-exec`, which cannot nest inside Codex's sandbox, so `task build`/`task test` fail there. The worker's inner loop uses `swift build|test --disable-sandbox` and `xcodebuild … -IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES`. The lead runs the `task` targets outside any sandbox at each check-in and before merge.
 - Observed (Codex 0.160.0): `git update-ref` works inside the sandbox, but `git add` cannot create the worktree index lock even with the main `.git` listed; the worker commits through an approval-escalated command (explicit paths only).
-- Before any code, the worker probes: loopback bind, writes to each root, `git update-ref`, `task deps:openconnect`, a filtered `Scripts/native-swift/swift test --disable-sandbox`.
+- Before any code, the worker probes: loopback bind, writes to each root, `git update-ref`, `task deps:openconnect`, a filtered `swift test --disable-sandbox`.
 
 ## Project signals
 

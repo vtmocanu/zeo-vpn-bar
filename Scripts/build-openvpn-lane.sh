@@ -110,7 +110,7 @@ if [[ "$mode" == compile ]]; then
     # their hashes alone. The program uses inner parts of the app's modules.
     (
         cd "$source"
-        Scripts/native-swift/swift build -c release --scratch-path "$output/scratch" --product "$program" -Xswiftc -enable-testing \
+        swift build -c release --scratch-path "$output/scratch" --product "$program" -Xswiftc -enable-testing \
             -Xswiftc -DZEOVPN_LIVE_XPC -Xswiftc -DZEO_SIGNED_INTEGRATION \
             -Xswiftc -DZEOVPN_OPENVPN -Xswiftc -DZEOVPN_OPENVPN_LANE
     ) >"$output/build.log" 2>&1 || { unfinished=''; fail "the program was not built; see $output/build.log"; }

@@ -17,7 +17,7 @@ task build
 task test
 ```
 
-The `PATH` holds only for this Terminal window; set it again in a new one. If you call Swift yourself, use [Scripts/native-swift/swift](Scripts/native-swift/swift) in place of `swift`, as the tasks do: the default build system of Xcode 27 does not link these tests yet ([#7](https://github.com/vtmocanu/zeo-vpn-bar/issues/7)).
+The `PATH` holds only for this Terminal window; set it again in a new one.
 
 The x86_64 half of the stack build runs a self-test under Rosetta 2. The stack build is `Scripts/build-openconnect.sh`; [ThirdParty/LICENSES.md](ThirdParty/LICENSES.md) lists every component it links, with its licence.
 

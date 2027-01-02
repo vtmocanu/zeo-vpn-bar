@@ -32,8 +32,8 @@ mkdir -p "$output"
 slices=()
 for arch in arm64 x86_64; do
     build=("${options[@]}" --triple "$arch-apple-macosx" --scratch-path "$scratch/$arch")
-    "$root/Scripts/native-swift/swift" build "${build[@]}" --product OpenVPNRunner
-    products="$("$root/Scripts/native-swift/swift" build "${build[@]}" --show-bin-path)"
+    swift build "${build[@]}" --product OpenVPNRunner
+    products="$(swift build "${build[@]}" --show-bin-path)"
     [[ -x "$products/OpenVPNRunner" ]] || fail "the $arch build has no runner"
     slices+=("$products/OpenVPNRunner")
 done
