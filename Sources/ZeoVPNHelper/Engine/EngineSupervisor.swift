@@ -1367,7 +1367,7 @@ final class EngineSupervisor: @unchecked Sendable {
                                               ledger: ledger) else { return }
             let facts = NetworkOwnership.ReleaseFacts(ledger: ledger, routes: routes, snapshot: snapshot, repointsEnabled: network.repointsEnabled)
             let followed = table.follow(facts: facts, helperTunnels: tunnels, observer: .init(leaseID: engine.leaseID, attemptID: engine.attemptID))
-            if let holder = followed.unresolvedHolder { ledger.markCleanupPending(leaseID: holder.leaseID, attemptID: holder.attemptID) }
+            for holder in followed.unresolvedHolders { ledger.markCleanupPending(leaseID: holder.leaseID, attemptID: holder.attemptID) }
             guard !followed.unproven.isEmpty else { return }
             let affected = lock.withLock { engines.values.filter { followed.unproven.contains($0.leaseID) } }
             for engine in affected where engine.claimEnd(unproven: .routesUnverified) { engine.killChild(processes) }

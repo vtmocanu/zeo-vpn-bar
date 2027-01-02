@@ -1676,6 +1676,44 @@ struct RouterChangeTests {
         await end(rig, [a], default: other)
     }
 
+    @Test("two old protections have to go and one delete gets no answer: the other one goes, and the VPN stays", arguments: [resolver, "198.51.100.55"])
+    func unansweredRemovalBesideAnother(failing: String) async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        set(rig, resolvers: [resolver, "198.51.100.55"])
+        try await rig.connect(a, v4: [covering])
+        let old = [resolver, "198.51.100.55"].map { hostProtection($0) }, open = hostProtection(failing), new = hostProtection("198.51.100.54")
+        #expect(try rig.journaled(a) == old.map { record($0) })
+        rig.routes.fail(.delete(open), with: .timedOut)
+        set(rig, resolvers: ["198.51.100.54"])
+        #expect(await eventually { (try? rig.journaled(a)) == [record(open).settled(.removing), record(new)] })
+        #expect(await looks(rig))
+        #expect(rig.health == .quiescing && rig.status(a)?.engineState == .up)
+        #expect(old.allSatisfy { request in rig.deletes.filter { $0 == request }.count == 1 && has(rig, request) == (request == open) })
+        rig.routes.drop(RouteTableDouble.row(for: open))
+        #expect(await eventually { (try? rig.journaled(a)) == [record(new)] })
+        await end(rig, [a], default: defaultRoute)
+    }
+
+    @Test("an address is needed again while the removal of its protection is open: no second route, and a new one once the key is empty")
+    func neededAgainDuringRemoval() async throws {
+        let rig = try self.rig(), a = try rig.member(1, profileA)
+        outside(rig, resolver)
+        try await rig.connect(a, v4: [covering])
+        let old = hostProtection(resolver), new = hostProtection("198.51.100.54")
+        rig.routes.fail(.delete(old), with: .timedOut)
+        set(rig, resolvers: ["198.51.100.54"])
+        #expect(await eventually { (try? rig.journaled(a)) == [record(old).settled(.removing), record(new)] })
+        rig.routes.fail(.delete(old), with: nil)
+        let mark = rig.routes.operations.count
+        set(rig, resolvers: [resolver])
+        #expect(await looks(rig))
+        #expect(writes(rig, after: mark).isEmpty && has(rig, old) && rig.status(a)?.engineState == .up)
+        rig.routes.drop(RouteTableDouble.row(for: old))
+        #expect(await eventually { (try? rig.journaled(a)) == [record(old)] })
+        #expect(has(rig, old) && !has(rig, new) && rig.status(a)?.engineState == .up)
+        await end(rig, [a], default: defaultRoute)
+    }
+
     @Test("a removal whose last journal writes fail: a later look prunes the record without another delete, and the others follow the router")
     func unwrittenRemoval() async throws {
         let rig = try self.rig(), a = try rig.member(1, profileA)
