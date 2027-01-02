@@ -46,8 +46,7 @@ enum OpenVPNLane {
                 exit(EX_CONFIG)
             }
             for await line in lines { say(await proof.answer(line)) }
-            await proof.end()
-            exit(EX_OK)
+            exit(await proof.end() ? EX_OK : EX_SOFTWARE)
         }
         dispatchMain()
     }
@@ -234,7 +233,36 @@ actor OpenVPNProof {
         }
     }
 
-    func end() async { _ = await disconnect([openVPN, silent, other]) }
+    /// False unless every connection of this run has ended and owes no cleanup.
+    func end() async -> Bool {
+        _ = await disconnect([openVPN, silent, other])
+        var isClean = true
+        for id in [openVPN, silent, other] {
+            switch await coordinator.state(of: id) {
+            case .disconnected, .failed: break
+            case let state:
+                isClean = false
+                try? FileHandle.standardError.write(contentsOf: Data("not ended: \(Self.word(state))\n".utf8))
+            }
+        }
+        return isClean
+    }
+
+    /// The state's case alone: what it carries stays out of the output.
+    private static func word(_ state: ProfileRuntimeState) -> String {
+        switch state {
+        case .disconnected: "disconnected"
+        case .connecting: "connecting"
+        case .finalizingCredentials: "finalizing credentials"
+        case .disconnecting: "disconnecting"
+        case .waitingForAuthentication: "waiting for authentication"
+        case .waitingForCredentialAccess: "waiting for credential access"
+        case .connected: "connected"
+        case .connectedWithPersistenceWarning: "connected with a persistence warning"
+        case .cleanupPending: "cleanup pending"
+        case .failed: "failed"
+        }
+    }
 
     /// The first request after the helper ended fails, because it goes over the
     /// connection that died with it.

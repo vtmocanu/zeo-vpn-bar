@@ -66,6 +66,17 @@ struct OfferedNamesTests {
         #expect(full.rows[2].note == "This VPN already has 32 names that you added, the most it can have.")
     }
 
+    @Test("Select All takes the upper of two offered names, not also the one below it")
+    func oneOfTwo() throws {
+        let names = ["a.wide.example", "wide.example", "b.example"]
+        let shown = try Self.display(names)
+        #expect(shown.selectable.map(\.rawValue) == ["wide.example", "b.example"])
+        // Each can still be ticked alone.
+        #expect(shown.rows.allSatisfy { $0.canChange })
+        let one = try Self.display(names, own: (0..<31).map { "n\($0).test" })
+        #expect(one.selectable.map(\.rawValue) == ["wide.example"])
+    }
+
     @Test("a name that another VPN has, or that lies above or below one, and one above its server: a warning, a tick, and not in Select All")
     func otherVPNs() throws {
         let other = Display.OtherVPN(name: "Lab", names: [try Self.name("lab.example")], gatewayHosts: ["gw.gate.example"])

@@ -521,7 +521,8 @@ struct OpenVPNStartTests {
         fixture.harness.processes.launchFailure = true
         let ends = try Ends()
         let answers = try fixture.start(ends)
-        #expect(await eventually { ends.isOver && fixture.status()?.engineState == .exited })
+        // The answer leaves after the start is registered: the engine can have ended before it.
+        #expect(await eventually { answers.count == 1 && ends.isOver && fixture.status()?.engineState == .exited })
         #expect(answers.number != nil)
         #expect(fixture.status()?.exitReason == .launchFailed)
     }
@@ -627,7 +628,8 @@ struct OpenVPNAttemptTests {
         })
         let ends = try Ends()
         let answers = try fixture.start(ends)
-        #expect(await eventually { ends.isOver && fixture.status()?.engineState == .exited })
+        // The answer leaves after the start is registered: the engine can have ended before it.
+        #expect(await eventually { answers.count == 1 && ends.isOver && fixture.status()?.engineState == .exited })
         #expect(answers.number != nil)
         #expect(fixture.status()?.exitReason == .gatewayUnreachable)
         #expect(fixture.harness.processes.launches.isEmpty)

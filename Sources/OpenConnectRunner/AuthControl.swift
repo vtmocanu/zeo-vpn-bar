@@ -327,9 +327,12 @@ final class AuthControl: @unchecked Sendable {
     /// a cancel or a protocol violation never does.
     func takePause() -> Pause? {
         condition.lock(); defer { condition.unlock() }
-        guard !finished, !cancelled, !violation else { return nil }
-        defer { pauseWritten = nil }
-        return pauseWritten
+        guard !finished, !cancelled, !violation, let pause = pauseWritten else { return nil }
+        pauseWritten = nil
+        // The library has closed its connection for it: a stop from now on
+        // finds nothing to say goodbye to.
+        isStanding = false
+        return pause
     }
 
     func abortProtocol() { endInput(protocolViolation: true) }
