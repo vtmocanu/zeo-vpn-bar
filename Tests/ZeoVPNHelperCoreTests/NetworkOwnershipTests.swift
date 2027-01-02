@@ -868,6 +868,39 @@ struct NetworkReleaseExecutorTests {
         #expect(rig.network.snapshot.leases.map(\.leaseID) == [b.id])
     }
 
+    @Test("the only VPN leaves: a removal without an answer stops no other one, and a retry is clean once that route has gone", arguments: [0, 1])
+    func lastVPNTriesEveryDeletion(failing: Int) throws {
+        let rig = try ReleaseRig(resolvers: ["198.51.100.53", "198.51.100.55"]), a = try rig.lease(1, profileA)
+        try rig.connect(a, .init(v4: ["198.51.100.0/25"]))
+        let records = rig.journaled(a), requests = records.compactMap(\.request), open = records[failing], gone = records[1 - failing]
+        #expect(Set(requests) == [hostProtection("198.51.100.53"), hostProtection("198.51.100.55")])
+        rig.routes.failures[.delete(open.request!)] = .timedOut
+        #expect(try rig.release(a) == .init(clean: false, takeovers: []))
+        #expect(requests.allSatisfy { request in deletes(rig.routes).filter { $0 == request }.count == 1 })
+        #expect(rig.journaled(a) == [open.settled(.removing)])
+        #expect(rig.routes.rows.contains(RouteTableDouble.row(for: open.request!)))
+        #expect(!rig.routes.rows.contains(RouteTableDouble.row(for: gone.request!)))
+        // The one that stands is not deleted a second time.
+        #expect(!rig.release(a, attempt: rig.attemptID(a)).clean)
+        rig.routes.drop(RouteTableDouble.row(for: open.request!))
+        #expect(rig.release(a, attempt: rig.attemptID(a)).clean && rig.journaled(a).isEmpty)
+        #expect(requests.allSatisfy { request in deletes(rig.routes).filter { $0 == request }.count == 1 })
+    }
+
+    @Test("the only VPN leaves: past the limit the first removal that does not finish is the last one, and a retry does the other")
+    func lastVPNKeepsTheLimit() throws {
+        let rig = try ReleaseRig(resolvers: ["198.51.100.53", "198.51.100.55"]), a = try rig.lease(1, profileA)
+        try rig.connect(a, .init(v4: ["198.51.100.0/25"]))
+        let records = rig.journaled(a)
+        rig.routes.failures[.delete(records[0].request!)] = .timedOut
+        try rig.routes.delete(link("198.51.100.0/25", a))
+        var facts = NetworkOwnership.ReleaseFacts(ledger: rig.fixture.coordinator, routes: rig.routes, snapshot: rig.fixture.harness.snapshot)
+        facts.removalTime = .zero
+        #expect(!rig.network.release(leaseID: a.id, attemptID: rig.attemptID(a), facts: facts, evidence: rig.evidence).clean)
+        #expect(rig.journaled(a) == [records[0].settled(.removing), records[1]])
+        #expect(!rig.release(a, attempt: rig.attemptID(a)).clean && rig.journaled(a) == [records[0].settled(.removing)])
+    }
+
     @Test("a removal that could not be written down leaves its route alone; the other one goes, and a retry is clean once that route has gone too")
     func unwrittenIntentIsPrunedOnceAbsent() throws {
         let (rig, a, b) = try twoToDelete(ofB: false)

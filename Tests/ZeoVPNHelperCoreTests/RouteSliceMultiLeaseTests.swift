@@ -1702,7 +1702,8 @@ struct RouterChangeTests {
         let old = hostProtection(resolver), new = hostProtection("198.51.100.54")
         rig.routes.fail(.delete(old), with: .timedOut)
         set(rig, resolvers: ["198.51.100.54"])
-        #expect(await eventually { (try? rig.journaled(a)) == [record(old).settled(.removing), record(new)] })
+        // `removing` is written before the delete, which must have failed by then.
+        #expect(await eventually { rig.deletes.contains(old) && (try? rig.journaled(a)) == [record(old).settled(.removing), record(new)] })
         rig.routes.fail(.delete(old), with: nil)
         let mark = rig.routes.operations.count
         set(rig, resolvers: [resolver])
@@ -1763,7 +1764,7 @@ struct RouterChangeTests {
         #expect(try rig.journaled(a) == [record(hostProtection(resolver)), record(kept)])
         rig.routes.fail(.delete(kept), with: .timedOut)
         await rig.disconnect(b)
-        #expect(await eventually { (try? rig.journaled(a)) == [record(hostProtection(resolver)), left] })
+        #expect(await eventually { rig.deletes.contains(kept) && (try? rig.journaled(a)) == [record(hostProtection(resolver)), left] })
         rig.routes.fail(.delete(kept), with: nil)
         changeRouter(rig)
         #expect(await eventually { (try? rig.journaled(a)) == [record(moved), left] })

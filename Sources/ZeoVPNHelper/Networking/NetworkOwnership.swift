@@ -646,8 +646,8 @@ extension NetworkOwnership.Table {
     /// Releases one engine after its runner is reaped, its UID swept and its
     /// interface proven absent (its tunnel routes went with the interface).
     /// Ownership is dropped first. Alone in the table, every record it
-    /// holds goes through the guarded cleanup, exactly as a single-lease
-    /// teardown always did. Beside other leases, the release plan is
+    /// holds goes through the guarded cleanup, each by itself as the
+    /// deletions below are. Beside other leases, the release plan is
     /// executed in order: transfers, deletions, re-points (`Repoint.executable`
     /// only, and only with no record pending), installs, then takeovers in
     /// connection order. The first failed or unverified journal or kernel
@@ -672,10 +672,9 @@ extension NetworkOwnership.Table {
         drop(leaseID)
         guard live.contains(where: { $0.leaseID != leaseID }) else {
             guard !records.isEmpty else { return .init(clean: true, takeovers: []) }
-            let outcome = ProtectionCleanup.run(records, table: facts.routes) {
-                ledger.updateProtectionRoutes(leaseID: leaseID, attemptID: attemptID, routes: $0)
-            }
-            return .init(clean: outcome.isClean, takeovers: [])
+            let left = NetworkOwnership.removeProtections(Set(records.map(\.key)), holder: .init(leaseID: leaseID, attemptID: attemptID),
+                                                          facts: facts, limit: .now.advanced(by: facts.removalTime))
+            return .init(clean: left.isEmpty, takeovers: [])
         }
         // Beside other leases, a record the table does not track (an apply
         // that failed before its commit, or an engine known only from the
