@@ -72,7 +72,7 @@ struct OfferedNamesTests {
         let shown = try Self.display(names)
         #expect(shown.selectable.map(\.rawValue) == ["wide.example", "b.example"])
         // Each can still be ticked alone.
-        #expect(shown.rows.allSatisfy(\.canChange))
+        #expect(shown.rows.allSatisfy { $0.canChange })
         let one = try Self.display(names, own: (0..<31).map { "n\($0).test" })
         #expect(one.selectable.map(\.rawValue) == ["wide.example"])
     }
