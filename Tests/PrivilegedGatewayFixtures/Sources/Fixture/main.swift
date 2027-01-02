@@ -647,7 +647,7 @@ func selfTest() async throws {
     for (extra, isValid) in [(["silencesDNS": true], true), (["silencesDNS": false], false), (["silencesDNS": true, "connections": 2], false),
                              (["silencesDNS": true, "answerDNS": true], false)] as [([String: Any], Bool)] {
         let decoded = try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: pushed.merging(extra) { $1 }))
-        guard (decoded?.silencesDNS == true) == isValid else { throw FixtureFailure.protocolViolation }
+        guard (decoded != nil) == isValid, decoded == nil || decoded?.silencesDNS == true else { throw FixtureFailure.protocolViolation }
     }
     guard (try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: base.merging(["silencesDNS": true]) { $1 }))) == nil else {
         throw FixtureFailure.protocolViolation

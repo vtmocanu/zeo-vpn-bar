@@ -62,9 +62,8 @@ struct OfferedNamesDisplay: Equatable, Sendable {
         }
         isCut = metadata.moreUnusedSearchDomains
         let free = rows.filter { !$0.isChosen && $0.note == nil && $0.warnings.isEmpty }.map(\.name)
-        // A name below another one of these needs no place of its own.
-        let widest = free.filter { name in !free.contains { $0 != name && Self.covers($0, name) } }
-        selectable = Array(widest.prefix(max(0, room)))
+        // A name in the same press covers the ones below it, as a ticked one does.
+        selectable = Array(free.filter { name in !free.contains { $0 != name && Self.covers($0, name) } }.prefix(max(0, room)))
     }
 
     /// The same names that the user could type.

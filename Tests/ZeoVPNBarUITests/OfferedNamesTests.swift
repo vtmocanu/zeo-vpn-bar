@@ -37,13 +37,6 @@ struct OfferedNamesTests {
         #expect(full.isCut && full.selectable.count == 32)
     }
 
-    @Test("Select All takes no name that lies below another one it takes")
-    func selectAllBelow() throws {
-        let shown = try Self.display(["a.parent.example", "parent.example", "other.example"], own: (0..<30).map { "n\($0).test" })
-        #expect(shown.selectable.map(\.rawValue) == ["parent.example", "other.example"])
-        #expect(shown.rows.allSatisfy(\.canChange))
-    }
-
     @Test("a name that the next connection has anyway, or that cannot be added, has the reason and no tick")
     func reasons() throws {
         func note(_ name: String, own: [String] = [], split: [String] = [], usesNames: Bool = true) throws -> String? {
@@ -71,6 +64,17 @@ struct OfferedNamesTests {
         let full = try Self.display(["a.example", "b.example", "c.example"], own: own + ["a.example", "b.example"])
         #expect(full.rows.map(\.isChosen) == [true, true, false] && full.rows.map(\.canChange) == [true, true, false] && full.selectable.isEmpty)
         #expect(full.rows[2].note == "This VPN already has 32 names that you added, the most it can have.")
+    }
+
+    @Test("Select All takes the upper of two offered names, not also the one below it")
+    func oneOfTwo() throws {
+        let names = ["a.wide.example", "wide.example", "b.example"]
+        let shown = try Self.display(names)
+        #expect(shown.selectable.map(\.rawValue) == ["wide.example", "b.example"])
+        // Each can still be ticked alone.
+        #expect(shown.rows.allSatisfy(\.canChange))
+        let one = try Self.display(names, own: (0..<31).map { "n\($0).test" })
+        #expect(one.selectable.map(\.rawValue) == ["wide.example"])
     }
 
     @Test("a name that another VPN has, or that lies above or below one, and one above its server: a warning, a tick, and not in Select All")
