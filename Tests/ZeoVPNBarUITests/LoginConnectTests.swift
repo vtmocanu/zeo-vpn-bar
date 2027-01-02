@@ -196,7 +196,10 @@ struct LoginConnectTests {
         #expect(await eventually { w.item.heldReads == 1 })
         w.network.set(false)
         w.item.releaseReads()
-        await Self.settle()
+        // The start has given up and waits in the plan again: only then is the network back.
+        #expect(await eventually {
+            !w.model.reconnect.hasLoginStart(w.a) && w.model.reconnect.loginPlan?.waiting.first == w.a
+        })
         #expect(w.attempts(w.a) == 0 && w.attempts(w.b) == 0)
         w.network.set(true)
         await w.pass(2)
