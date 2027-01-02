@@ -5,12 +5,21 @@ import Foundation
 @testable import OpenConnectRunnerCore
 import Testing
 
+/// When each step of the control happened, as its own thread said.
+private final class TraceTimes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var times: [String: ContinuousClock.Instant] = [:]
+    func record(_ label: String) { lock.withLock { times[label] = .now } }
+    subscript(_ label: String) -> ContinuousClock.Instant? { lock.withLock { times[label] } }
+}
+
 /// Whether a stop forces the end at once or leaves the library time to tell
 /// the gateway. The gateway tests show that the goodbye arrives.
 private final class GoodbyeFixture {
     let helper: Int32
     let runner: Int32
     let control: AuthControl
+    let times = TraceTimes()
     private let commandReader: Int32
     private let commandWriter: Int32
     private var others: [Int32] = []
@@ -22,7 +31,10 @@ private final class GoodbyeFixture {
         try #require(pipe(&pipes) == 0)
         for end in pipes { try #require(fcntl(end, F_SETFL, O_NONBLOCK) == 0) }
         commandReader = pipes[0]; commandWriter = pipes[1]
-        control = try AuthControl(descriptor: runner, goodbyeLimit: limit, newConnectionIsRepair: newConnectionIsRepair)
+        control = try AuthControl(
+            descriptor: runner, goodbyeLimit: limit, newConnectionIsRepair: newConnectionIsRepair,
+            trace: { [times] in times.record($0) }
+        )
         control.attachCommandPipe(commandWriter)
         control.start(budget: RunnerStreamBudget())
     }
@@ -97,15 +109,15 @@ private final class GoodbyeFixture {
     let fixture = try GoodbyeFixture(limit: isShort ? .seconds(3) : .seconds(600))
     let gateway = try fixture.connect()
     fixture.control.setStanding(true)
-    // Before the stop, so that the limit begins later than this.
-    let began = ContinuousClock.now
     try fixture.stop()
     #expect(shutdown(fixture.helper, SHUT_RDWR) == 0)
     #expect(fixture.control.hasBegunGoodbye)
     #expect(!fixture.isShut(gateway, within: 200))
     if isShort {
         #expect(fixture.isShut(gateway, within: 10_000))
-        #expect(began.duration(to: .now) >= .seconds(3))
+        let begun = try #require(fixture.times["goodbye.begin"])
+        let forced = try #require(fixture.times["watcher.socketShutdown=0"])
+        #expect(begun.duration(to: forced) >= .seconds(3))
     }
 }
 
