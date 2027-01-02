@@ -225,6 +225,11 @@ struct LoginConnectTests {
         #expect(w.attempts(w.a) == 0 && w.attempts(w.b) == 0)
     }
 
+    @Test("the editor says that a start at login changes routes and DNS with nobody there")
+    func loginNoteNamesRoutesAndDNS() {
+        #expect(ProfileEditorView.loginNote.hasSuffix("and it changes routes and DNS without anyone at the Mac."))
+    }
+
     @Test("stop() returns only after a recover that was asked for a login")
     func stopWaitsForTheRecover() async throws {
         let w = try await Self.world()
