@@ -151,7 +151,7 @@ While it is connected:
 | What you see | What to do |
 |---|---|
 | "This server wants to carry all your traffic. Zeo does not do that yet.", also with "IPv4 traffic" or "IPv6 traffic" | See [What goes through the VPN](#what-goes-through-the-vpn) |
-| "This server sends a very wide route. Zeo does not use it yet." | The same, but it is not clear that the server wants all traffic |
+| "This server sent a very wide route. Zeo did not use it." | The same, but it is not clear that the server wants all traffic |
 | "A route of the server could not be read." | One of the VPN's networks may not work. Tell your administrator |
 | "This server asks to block IPv4, IPv6 or DNS outside the VPN. Zeo does not do that." | Do not use Zeo for this VPN if you must keep that rule. Ask your administrator |
 | Connected, but nothing loads, perhaps with a reconnect every few minutes | The server may be an old one that uses another encryption than your file says, without telling Zeo. Ask your administrator which cipher the server uses, and for a file that names it |

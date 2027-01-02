@@ -1102,6 +1102,19 @@ final class EngineSupervisor: @unchecked Sendable {
                 engine.markReconnecting()
                 // Readiness and readback evidence from before the reconnect no longer counts.
                 dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control.reconnectStarted()
+            case .offered(let sent):
+                guard engine.kind == .openVPN else {
+                    violation(engine)
+                    return
+                }
+                switch engine.replaceOffers(with: sent) {
+                // PRD #5 M2b: an offer that goes while the traffic stands in
+                // this VPN is decided here.
+                case .replaced, .notNow: break
+                case .different:
+                    violation(engine)
+                    return
+                }
             case .reconnected(let sent):
                 guard sent.gatewayAddress == engine.gatewayAddress, let metadata = engine.used(sent) else {
                     violation(engine)

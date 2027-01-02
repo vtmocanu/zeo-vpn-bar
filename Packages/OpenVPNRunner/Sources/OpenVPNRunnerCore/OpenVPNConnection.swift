@@ -52,7 +52,7 @@ public enum OpenVPNConnectionEvent: Equatable, Sendable {
     case network(OpenVPNNetworkReport, OpenVPNProtection)
     /// The same settings with another offer of all traffic, which is only
     /// passed on.
-    case offer(EngineNetworkMetadata)
+    case offer(OpenVPNNetworkReport)
     /// A reconnect agreed on another cipher, digest or compression.
     case protection(OpenVPNProtection)
     case connected
@@ -286,7 +286,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
         } else {
             if accepted != report {
                 accepted = report
-                onEvent(.offer(report.metadata))
+                onEvent(.offer(report))
             }
             if announced != protection { onEvent(.protection(protection)) }
         }

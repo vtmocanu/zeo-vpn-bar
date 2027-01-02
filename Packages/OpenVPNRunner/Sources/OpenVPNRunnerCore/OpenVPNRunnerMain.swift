@@ -198,6 +198,8 @@ final class Voice {
     private let brake: Brake
     private var phase = Phase.comingUp
     private var metadata: EngineNetworkMetadata?
+    /// What the helper has.
+    private var told: EngineNetworkMetadata?
     private var noted: Set<OpenVPNNote> = []
 
     var wasUp: Bool { phase != .comingUp }
@@ -224,15 +226,14 @@ final class Voice {
         case .waiting, .answered: break
         case .network(let report, let protection):
             metadata = report.metadata
-            if report.hasWideRoute {
-                try note(.wideRoute)
-                if report.hasOnlyOwnNetworks { try note(.noOtherRoute) }
-            }
+            try noteWideRoute(report)
             if report.unreadableRoutes > 0 { try note(.unreadableRoute) }
             if report.otherOmissions > 0 { try note(.otherSettingsLeftOut) }
             if report.wantsBlocking { try note(.blockingLeftOut) }
             try describe(protection)
-        case .offer(let metadata): self.metadata = metadata
+        case .offer(let report):
+            metadata = report.metadata
+            try noteWideRoute(report)
         case .protection(let protection): try describe(protection)
         case .connected:
             guard let metadata else { return }
@@ -240,8 +241,18 @@ final class Voice {
             case .comingUp:
                 try HelperLine.write(.tlsConnected, to: socket)
                 try HelperLine.write(.up(metadata), to: socket)
-            case .reconnecting: try HelperLine.write(.metadata(metadata), to: socket)
-            case .up: return
+                told = metadata
+            case .reconnecting:
+                try HelperLine.write(.metadata(metadata), to: socket)
+                told = metadata
+            case .up:
+                // A later message of the server brought another offer. The
+                // rest stays as it was last told, also the order of the lists.
+                guard let last = told else { return }
+                let next = last.offering(ipv4: metadata.allTrafficIPv4, ipv6: metadata.allTrafficIPv6)
+                guard next != last else { return }
+                try HelperLine.write(.metadata(next), to: socket)
+                told = next
             }
             phase = .up
         case .reconnecting:
@@ -250,6 +261,13 @@ final class Voice {
             try HelperLine.write(.reconnecting, to: socket)
             phase = .reconnecting
         }
+    }
+
+    /// A line cannot be taken back: it says that such a route came at some time.
+    private func noteWideRoute(_ report: OpenVPNNetworkReport) throws {
+        guard report.hasWideRoute else { return }
+        try note(.wideRoute)
+        if report.hasOnlyOwnNetworks { try note(.noOtherRoute) }
     }
 
     private func describe(_ protection: OpenVPNProtection) throws {

@@ -7,7 +7,7 @@ public struct OpenVPNNetworkReport: Equatable, Sendable {
     /// The server sent a route that is too wide to be applied, or wants to
     /// carry all traffic. Whether it offered that is in the metadata, for each
     /// family; this is also true for half of the addresses.
-    public let hasWideRoute: Bool
+    public private(set) var hasWideRoute: Bool
     /// No route is applied but those to the VPN's own networks, and none was
     /// unreadable. One that was too wide may have come: see `hasWideRoute`.
     public let hasOnlyOwnNetworks: Bool
@@ -19,10 +19,13 @@ public struct OpenVPNNetworkReport: Equatable, Sendable {
     /// The server wants IPv4, IPv6 or DNS outside the VPN blocked. Not applied.
     public let wantsBlocking: Bool
 
-    /// Whether nothing differs but what the server offers about all traffic.
+    /// Whether nothing differs but what the server offers about all traffic. A
+    /// route too wide to be applied, or the wish to carry everything, is part of
+    /// the offer: it changes no route.
     func hasSameSettings(as other: Self) -> Bool {
         var (mine, others) = (self, other)
         (mine.metadata, others.metadata) = (metadata.withoutOffers(), other.metadata.withoutOffers())
+        (mine.hasWideRoute, others.hasWideRoute) = (false, false)
         return mine == others
     }
 }
