@@ -116,6 +116,9 @@ private final class GoodbyeFixture {
     if isShort {
         #expect(fixture.isShut(gateway, within: 10_000))
         let begun = try #require(fixture.times["goodbye.begin"])
+        // Traced after the shutdown that the gateway has just seen.
+        let traced = ContinuousClock.now.advanced(by: .seconds(10))
+        while fixture.times["watcher.socketShutdown=0"] == nil && ContinuousClock.now < traced { usleep(1_000) }
         let forced = try #require(fixture.times["watcher.socketShutdown=0"])
         #expect(begun.duration(to: forced) >= .seconds(3))
     }
