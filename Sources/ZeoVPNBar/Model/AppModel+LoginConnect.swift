@@ -150,6 +150,11 @@ extension AppModel {
             // System Settings can have changed since the loop's read. Off
             // withdraws this start, and its permit with it.
             await refreshLoginItem()
+            // The network can have gone during that read.
+            if !dependencies.isOnline() {
+                if reconnect.loginStartSettled(profileID, attemptID) { reconnect.loginPlan?.putBack(profileID) }
+                return
+            }
             let start = await startAttempt(
                 profileID, promptingFor: [], attemptID: attemptID, permit: permit, automatic: true, before: deadline
             )

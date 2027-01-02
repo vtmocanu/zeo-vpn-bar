@@ -233,13 +233,35 @@ actor OpenVPNProof {
         }
     }
 
-    /// False while a connection of this run still owes cleanup.
+    /// False unless every connection of this run has ended and owes no cleanup.
     func end() async -> Bool {
         _ = await disconnect([openVPN, silent, other])
+        var isClean = true
         for id in [openVPN, silent, other] {
-            if case .cleanupPending = await coordinator.state(of: id) { return false }
+            switch await coordinator.state(of: id) {
+            case .disconnected, .failed: break
+            case let state:
+                isClean = false
+                try? FileHandle.standardError.write(contentsOf: Data("not ended: \(Self.word(state))\n".utf8))
+            }
         }
-        return true
+        return isClean
+    }
+
+    /// The state's case alone: what it carries stays out of the output.
+    private static func word(_ state: ProfileRuntimeState) -> String {
+        switch state {
+        case .disconnected: "disconnected"
+        case .connecting: "connecting"
+        case .finalizingCredentials: "finalizing credentials"
+        case .disconnecting: "disconnecting"
+        case .waitingForAuthentication: "waiting for authentication"
+        case .waitingForCredentialAccess: "waiting for credential access"
+        case .connected: "connected"
+        case .connectedWithPersistenceWarning: "connected with a persistence warning"
+        case .cleanupPending: "cleanup pending"
+        case .failed: "failed"
+        }
     }
 
     /// The first request after the helper ended fails, because it goes over the

@@ -258,12 +258,6 @@ final class NetworkOwnership: @unchecked Sendable {
     private var waiters = 0
     private var table = Table()
 
-    /// Whether a transaction waits for the section now. For tests.
-    var isAwaited: Bool {
-        condition.lock(); defer { condition.unlock() }
-        return waiters > 0
-    }
-
     /// Runs one transaction inside the section. Waiting for the section
     /// counts against `deadline`: nil when it passed before the transaction
     /// could start (nothing ran). Without a deadline it waits until the

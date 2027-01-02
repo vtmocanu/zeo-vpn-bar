@@ -185,6 +185,25 @@ struct LoginConnectTests {
         #expect(w.attempts(w.a) == 0 && w.attempts(w.b) == 0)
     }
 
+    @Test("a network that goes away during the last read of the login item starts nothing, and the start waits")
+    func networkGoesBeforeTheStart() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        let item = w.item
+        // The plan asks about the network after its read: the next read is the start's.
+        w.network.onNextQuestion { item.holdNextRead() }
+        w.login()
+        #expect(await eventually { w.item.heldReads == 1 })
+        w.network.set(false)
+        w.item.releaseReads()
+        await Self.settle()
+        #expect(w.attempts(w.a) == 0 && w.attempts(w.b) == 0)
+        w.network.set(true)
+        await w.pass(2)
+        _ = try await Self.session(w, w.a)
+        #expect(w.attempts(w.a) == 1)
+    }
+
     @Test("stop() returns only after a recover that was asked for a login")
     func stopWaitsForTheRecover() async throws {
         let w = try await Self.world()
