@@ -97,11 +97,16 @@ private final class GoodbyeFixture {
     let fixture = try GoodbyeFixture(limit: isShort ? .seconds(3) : .seconds(600))
     let gateway = try fixture.connect()
     fixture.control.setStanding(true)
+    // Before the stop, so that the limit begins later than this.
+    let began = ContinuousClock.now
     try fixture.stop()
     #expect(shutdown(fixture.helper, SHUT_RDWR) == 0)
     #expect(fixture.control.hasBegunGoodbye)
     #expect(!fixture.isShut(gateway, within: 200))
-    if isShort { #expect(fixture.isShut(gateway, within: 10_000)) }
+    if isShort {
+        #expect(fixture.isShut(gateway, within: 10_000))
+        #expect(began.duration(to: .now) >= .seconds(3))
+    }
 }
 
 @Test func aStopWithoutAStandingConnectionIsForcedAtOnce() throws {
