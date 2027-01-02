@@ -308,8 +308,8 @@ Automated tests cover these rules, and how macOS chooses between such routes was
 
 - Only a login connects. Opening the app by hand, also after it quit, connects nothing.
 - A VPN starts once the helper is ready, this Mac has a network connection, and no cleanup of an earlier connection is owed, also by another profile. While it waits, the app asks the helper for that cleanup again every 10 seconds.
-- The VPNs start one after the other, in the order of the profile list. The next one waits until the one before is connected, has ended, or waits for something you have to type.
-- A VPN that is not ready within 2 minutes is not started, and its page shows "Did not connect at login" with the reason. The 2 minutes start again after each VPN before it. Nothing starts later than 10 minutes after the login.
+- The VPNs that are ready start one after the other, in the order of the profile list, so one that is not ready yet can start after one below it. The next one waits until the one before is connected, has ended, or waits for something you have to type.
+- A VPN that is not ready within 2 minutes is not started, and its page shows "Did not connect at login" with the reason. The 2 minutes start again after each VPN before it. Nothing starts later than 10 minutes after the app started.
 - It can ask for your password or send a sign-in request to your phone. It also changes routes and DNS without anyone at the Mac.
 - Connect, Disconnect, editing, renaming or deleting a profile drops its waiting start. Quitting, removing the helper and turning "Open Zeo VPN Bar when I log in" off, also in System Settings, drop all of them.
 

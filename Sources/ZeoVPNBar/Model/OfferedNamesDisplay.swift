@@ -61,7 +61,10 @@ struct OfferedNamesDisplay: Equatable, Sendable {
             return Row(name: name, isChosen: isChosen, note: note, warnings: note == nil ? Self.warnings(name, others) : [])
         }
         isCut = metadata.moreUnusedSearchDomains
-        selectable = Array(rows.filter { !$0.isChosen && $0.note == nil && $0.warnings.isEmpty }.map(\.name).prefix(max(0, room)))
+        let free = rows.filter { !$0.isChosen && $0.note == nil && $0.warnings.isEmpty }.map(\.name)
+        // A name below another one of these needs no place of its own.
+        let widest = free.filter { name in !free.contains { $0 != name && Self.covers($0, name) } }
+        selectable = Array(widest.prefix(max(0, room)))
     }
 
     /// The same names that the user could type.
