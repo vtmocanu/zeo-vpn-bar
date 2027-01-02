@@ -3115,8 +3115,8 @@ struct RouteSliceNamesWhileConnectedTests {
         }
         #expect(await eventually { isInside.value })
         _ = rig.fixture.stop(lease, profileA, attempt(1))
-        // Long enough for all of the teardown that does not need the section.
-        try await Task.sleep(for: .milliseconds(300))
+        // The teardown has come as far as it can: nothing else asks for the section.
+        #expect(await eventually { supervisor.network.waitingCount == 1 })
         let wasIdle = supervisor.isIdle
         release.signal()
         #expect(!wasIdle)
